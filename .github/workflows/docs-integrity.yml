@@ -36,3 +36,5 @@ jobs:
         run: python scripts/test_package_licenses.py
       - name: Verify license scanner controls
         run: python -O scripts/test_scan_license_notices.py
+      - name: Verify diagnostic-only runtime report controls
+        run: python -O scripts/test_runtime_audit.py

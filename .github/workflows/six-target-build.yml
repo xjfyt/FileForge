@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# Binary archives/uploads are paused; only license audit diagnostics are uploaded.
+# Binary archives/uploads are paused; only license and bounded runtime diagnostics are uploaded.
 # After review, any enabled artifacts are not releases, installers or deployments.
 # MiWork baseline: Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28.
 # Windows/macOS hosted tests run on the listed modern OS, NOT the minimum OS.
@@ -97,7 +97,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
             -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
-            -e TARGET -e RUST_VERSION -e BUILD_FLAVOR "$image" bash -euo pipefail -c '
+            -e TARGET -e RUST_VERSION -e BUILD_FLAVOR -e GITHUB_SHA "$image" bash -euo pipefail -c '
               test "$(stat -f -c %T "$TMPDIR")" = tmpfs
               stat -f -c "filesystem=%T block_size=%S blocks=%b" "$TMPDIR" > dist/test-filesystem.txt
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -120,6 +120,7 @@ jobs:
               license_status=0
               /opt/python/cp312-cp312/bin/python scripts/package_licenses.py --target "$TARGET" --flavor "$BUILD_FLAVOR" --output dist/licenses || license_status=$?
               printf "%s\n" "$license_status" > dist/license-status.txt
+              /opt/python/cp312-cp312/bin/python -O scripts/runtime_audit.py --binary "target/$TARGET/release/fileforge" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$GITHUB_SHA"
             '
           # The container runs as root; subsequent artifact staging uses the runner user.
           sudo chown -R "$(id -u):$(id -g)" dist target
@@ -237,6 +238,10 @@ jobs:
           license_status=0
           python scripts/package_licenses.py --target "$TARGET" --flavor "$BUILD_FLAVOR" --output dist/licenses || license_status=$?
           printf "%s\n" "$license_status" > dist/license-status.txt
+      - name: Collect runtime metadata (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: |
+          python -O scripts/runtime_audit.py --binary "target/$TARGET/release/$BINARY" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$GITHUB_SHA"
       - name: Report binary distribution status
         if: always()
         shell: python
@@ -259,6 +264,13 @@ jobs:
           name: license-audit-${{ matrix.flavor.name }}-${{ matrix.platform.target }}
           path: dist/licenses/license-audit.json
           if-no-files-found: ignore
+          retention-days: 14
+      - name: Preserve runtime metadata only
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-audit-${{ matrix.flavor.name }}-${{ matrix.platform.target }}
+          path: dist/runtime-audit.json
+          if-no-files-found: error
           retention-days: 14
       - name: Package checked binary, checksum and provenance
         if: env.DISTRIBUTION_ENABLED == 'true'

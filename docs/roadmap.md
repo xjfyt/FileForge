@@ -1,5 +1,34 @@
 # 路线图与原始 Milestone 验收
 
+<a id="当前摘要-38b4e40"></a>
+
+## 当前摘要：38b4e40（2026-11-04 08:35 UTC 核验）
+
+本节固定代码基线为 `38b4e40adab77fdace91a14a7138f90894e1bc9d`。以下源码能力和 CI 证据仅属于该提交；本节文档修改及之后的未提交工作不在其验证范围内。下方全部历史、日期及锚点保留，旧章节中的“当前”仅指各自历史时点。
+
+**已交付的有限产品能力：**
+
+- CSV/TSV → CSV/TSV/HTML，以及显式选定 XLSX 工作表 → CSV/TSV/HTML；使用现有输入、输出及公式式文本策略，支持受限不覆盖文件发布与已实现转换路线的精确字节 `verify`。不计算 XLSX 公式或还原显示格式。CSV/TSV 重编码默认也拒绝以公式起始字符开头的负数文本，显式 preserve 不改变原字符串且有风险提示。见[重编码契约](delimited-conversion.md)及[XLSX 转换](xlsx-table-conversion.md)。
+- DOCX 已存储正文可输出 text/md。`a94f522` 新增显式分页/分栏符的 LF 有损表示及来源元数据；`38b4e40` 接纳有限表格边框/内边距声明，使其文字可提取，但明确忽略样式，不计算分页或渲染。见[DOCX 契约](docx-extraction.md)。
+- PPTX 幻灯片本地已存储文字可输出 text、可选页；`aea041e` 新增有限页码/日期字段缓存提取及来源跨度。缓存可能过时，不刷新字段，不合并母版/版式文字，不代表可见或完整演示内容。见[PPTX 契约](pptx-extraction.md)。
+- Agent Skill 与默认关闭的 MCP stdio 已存在；MCP 仅暴露 capabilities/inspect/plan 三个只读工具，不提供提取、转换或渲染执行。PDF 仍只有有限头部证据，不提供正文、页数、渲染或 OCR。
+
+**实验不是产品渲染：** `8e9826e` 增加 RenderJob 参数规划与 notice 审查材料。RenderJob 只做参数检查和自制假引擎测试，`execute_strict` 始终拒绝；PPTX 保真评估器的基线自比较也不是新渲染器通过。资源控制/监督器实验不解除生产隔离门禁。当前主 CLI 仍无 Office/PDF 视觉转换或 render 能力。
+
+**该 SHA 的远端 CI：** 2026-11-04 08:35 UTC 核验，[Rust CI 41799890121](https://github.com/xjfyt/FileForge/actions/runs/41799890121) 12/12 成功，[六目标原生 default/MCP 双变体 41799890109](https://github.com/xjfyt/FileForge/actions/runs/41799890109) 12/12 成功，[文档检查 41799890104](https://github.com/xjfyt/FileForge/actions/runs/41799890104) 成功；三个 run 均为 completed/success。只以这些绑定完整 SHA 的新运行作本节证据，不继承旧提交结果，不把实验测试通过扩大成实际渲染成功。
+
+**原始 A–D 仍均为部分实现，未整体验收：**
+
+- A：正式完整请求/报告协议、通用硬超时/取消/资源隔离与恢复仍缺。
+- B：PDF 正文、广泛旧 Office/ODF/RTF/EPUB、图片资源导出与充分授权真实语料兼容性仍缺；已有受限 DOCX/PPTX/XLSX 不能替代广泛读取要求。
+- C：已有有限表格转换；PPTX/DOCX/XLSX/PDF 的 PDF/图片渲染、页面/资源映射和视觉质量验收仍缺。
+- D：已有窄字节 verify、基本 batch、Skill 与只读 MCP；语义/视觉 verify、转换批处理、OCR、媒体及 PDF 重建等仍缺。
+
+**平台与分发限制不变：** 原生 CI 只证明所用 runner 与测试范围，不是 Windows 10、macOS 12.0 或 glibc 2.28 最低系统/内核实机认证。项目保持私有且没有项目许可证；独立分发授权、源码嵌入 notice 覆盖和原生运行库再分发审查仍未完成，二进制归档/上传关闭。源码与实验通过不能替代分发批准；后续未提交的审查材料不计入本基线。详见[分发门禁](license-packaging.md)和[平台边界](six-target-build.md)。
+
+下一步应优先解除真实转换的隔离、资源/取消与质量验收前提，再验证首条端到端渲染路线；严格隔离不可用时继续拒绝，不把参数计划或外部进程成功退出作为交付。
+
+
 <a id="当前进展-7fa6a23"></a>
 
 ## 一、当前进展（2026-11-04 07:39 UTC，7fa6a23）
