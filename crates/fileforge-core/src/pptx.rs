@@ -7,7 +7,7 @@ use std::{
     path::Path,
     time::Instant,
 };
-use xlsx::Node;
+use xlsx::{ContentTypes, Node};
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_SLIDES: usize = 256;
@@ -639,46 +639,6 @@ fn table(n: &Node, b: &mut Budget) -> Result<Block, Error> {
     }
     Ok(Block::Table { rows })
 }
-struct ContentTypes {
-    overrides: BTreeMap<String, String>,
-    defaults: BTreeMap<String, String>,
-}
-impl ContentTypes {
-    fn parse(n: &Node) -> Result<Self, Error> {
-        let overrides = xlsx::content_types(n).map_err(mapped)?;
-        let mut defaults = BTreeMap::new();
-        for child in &n.children {
-            if child.name == "Default" {
-                let ext = child.required("Extension").map_err(mapped)?;
-                if ext.is_empty() || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
-                    return Err(invalid());
-                }
-                let content_type = child.required("ContentType").map_err(mapped)?;
-                if defaults
-                    .insert(ext.to_ascii_lowercase(), content_type.into())
-                    .is_some()
-                {
-                    return Err(invalid());
-                }
-            }
-        }
-        Ok(Self {
-            overrides,
-            defaults,
-        })
-    }
-    fn declared(&self, part: &str) -> Option<&str> {
-        self.overrides.get(part).map(String::as_str).or_else(|| {
-            let extension = part
-                .rsplit('/')
-                .next()?
-                .rsplit_once('.')?
-                .1
-                .to_ascii_lowercase();
-            self.defaults.get(&extension).map(String::as_str)
-        })
-    }
-}
 struct Pictures<'a> {
     relations: Option<&'a BTreeMap<String, Relation>>,
     content_types: &'a ContentTypes,
@@ -986,7 +946,8 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
             xml.insert(name.clone(), n);
         }
     }
-    let content_types = ContentTypes::parse(xml_part(&xml, "[Content_Types].xml")?)?;
+    let content_types =
+        ContentTypes::parse(xml_part(&xml, "[Content_Types].xml")?).map_err(mapped)?;
     let types = &content_types.overrides;
     let mut graph: BTreeMap<String, BTreeMap<String, Relation>> = BTreeMap::new();
     for (name, n) in &xml {

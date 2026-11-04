@@ -97,3 +97,11 @@ accepted examples, not decoder compatibility or security certification.
 The internal `.png` leaf deliberately remains unchanged to check that the
 verified declaration and byte signature, not the extension, control admission.
 Stored ZIP entries use fixed 2026-11-04 timestamps; no external picture was used.
+
+`python-docx-inline-pictures.docx` is an original synthetic document packaged
+2026-11-04 using already-installed python-docx 1.2.0. A paragraph contains `雪😀`,
+a one-inch inline picture and `é`; one table cell repeats the same picture.
+The image bytes come from this directory's original `picture-reference.pptx`.
+python-docx reads image headers to package dimensions; no pixel decoder,
+renderer, external image or downloaded source was used. This fixture covers
+common inline DrawingML and repeated-media relationships, not Word rendering.

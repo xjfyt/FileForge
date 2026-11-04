@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
 pub mod fields;
+pub mod images;
 pub mod numbering;
 pub mod stories;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
@@ -30,6 +31,8 @@ pub struct Document {
     pub numbering: numbering::Numbering,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header_footer_stories: Option<Vec<stories::Story>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pictures: Option<Vec<images::Picture>>,
 }
 /// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
 /// Paragraph indices include table-cell paragraphs in body encounter order.
@@ -69,6 +72,7 @@ struct Links<'a> {
     layout_breaks: Vec<LayoutBreak>,
     allow_page_fields: bool,
     cached_fields: Vec<fields::CachedField>,
+    pictures: Option<images::Context<'a>>,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -99,7 +103,7 @@ fn unsupported(message: &str) -> Error {
 fn budget() -> Error {
     Error::security("DOCX extraction budget exceeded")
 }
-fn mapped(e: Error) -> Error {
+pub(crate) fn mapped(e: Error) -> Error {
     match e.code {
         "invalid_xlsx" => invalid(),
         "unsupported_xlsx" => unsupported(&e.message),
@@ -354,13 +358,42 @@ fn append_run(
     paragraph_index: usize,
     layout_breaks: &mut Vec<LayoutBreak>,
 ) -> Result<(), Error> {
-    only(
-        c,
-        &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
-    )?;
+    append_run_with_pictures(c, result, paragraph_index, layout_breaks, None)
+}
+fn append_run_with_pictures(
+    c: &Node,
+    result: &mut String,
+    paragraph_index: usize,
+    layout_breaks: &mut Vec<LayoutBreak>,
+    mut pictures: Option<&mut images::Context<'_>>,
+) -> Result<(), Error> {
+    let allowed = if pictures.is_some() {
+        &[
+            "rPr",
+            "t",
+            "tab",
+            "br",
+            "cr",
+            "noBreakHyphen",
+            "softHyphen",
+            "drawing",
+        ][..]
+    } else {
+        &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"][..]
+    };
+    only(c, allowed)?;
     run_properties(c)?;
     for t in &c.children {
         if t.name == "rPr" {
+            continue;
+        }
+        if t.is(W, "drawing") {
+            let marker = pictures.as_deref_mut().ok_or_else(invalid)?.record(
+                t,
+                paragraph_index,
+                result.len(),
+            )?;
+            append(result, &marker)?;
             continue;
         }
         if !t.children.is_empty() {
@@ -496,7 +529,13 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
                 &mut links.layout_breaks,
                 &mut links.cached_fields,
             )?,
-            "r" => append_run(c, &mut result, paragraph_index, &mut links.layout_breaks)?,
+            "r" => append_run_with_pictures(
+                c,
+                &mut result,
+                paragraph_index,
+                &mut links.layout_breaks,
+                links.pictures.as_mut(),
+            )?,
             "hyperlink" => {
                 only(c, &["r"])?;
                 // Do not silently discard alternate destinations or frame semantics.
@@ -786,21 +825,54 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         return Err(budget());
     }
     let parts = xlsx::decode_parts(bytes).map_err(mapped)?;
-    let types =
-        xlsx::content_types(&xlsx::part_xml(&parts, "[Content_Types].xml").map_err(mapped)?)
-            .map_err(mapped)?;
+    parse_parts(&parts, include_stories, false)
+}
+pub(crate) fn parse_parts(
+    parts: &BTreeMap<String, Vec<u8>>,
+    include_stories: bool,
+    include_pictures: bool,
+) -> Result<Document, Error> {
+    if include_stories && include_pictures {
+        return Err(unsupported(
+            "Pictures and auxiliary stories cannot be combined",
+        ));
+    }
+    let extended = include_stories || include_pictures;
+    let mut xml_nodes = 0;
+    // Picture admission and export share this single parsed XML graph. Non-.xml
+    // metadata targets are parsed and charged when their relationship is resolved.
+    let mut parsed = BTreeMap::new();
+    if include_pictures {
+        for (name, data) in parts {
+            if name.ends_with(".xml") || name.ends_with(".rels") {
+                let node = xlsx::xml(data).map_err(mapped)?;
+                stories::count_xml(&node, &mut xml_nodes)?;
+                parsed.insert(name.clone(), node);
+            }
+        }
+    }
+    let type_node = if include_pictures {
+        parsed.remove("[Content_Types].xml").ok_or_else(invalid)?
+    } else {
+        xlsx::part_xml(parts, "[Content_Types].xml").map_err(mapped)?
+    };
+    let picture_types = if include_pictures {
+        Some(xlsx::ContentTypes::parse(&type_node).map_err(mapped)?)
+    } else {
+        None
+    };
+    let types = xlsx::content_types(&type_node).map_err(mapped)?;
     let mut relationship_budget = RelationshipBudget::default();
     let mut document_relations = BTreeMap::new();
-    let mut xml_nodes = 0;
     // Parse .xml-named parts and validate .rels-named relationship parts,
     // including omitted metadata. This is not full package/schema validation.
-    for (name, data) in &parts {
+    for (name, data) in parts {
         if name.to_ascii_lowercase().ends_with("vbaproject.bin") {
             return Err(unsupported("Macro-enabled packages are unsupported"));
         }
-        if name.ends_with(".xml") {
+        if name.ends_with(".xml") && !include_pictures {
             let node = xlsx::xml(data).map_err(mapped)?;
-            if include_stories {
+            if extended {
                 stories::count_xml(&node, &mut xml_nodes)?;
             }
         }
@@ -810,16 +882,20 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
             if !parts.contains_key(&source) {
                 return Err(invalid());
             }
-            let rel_node = xlsx::xml(data).map_err(mapped)?;
-            if include_stories {
+            let rel_node = if include_pictures {
+                parsed.remove(name).ok_or_else(invalid)?
+            } else {
+                xlsx::xml(data).map_err(mapped)?
+            };
+            if extended && !include_pictures {
                 stories::count_xml(&rel_node, &mut xml_nodes)?;
             }
             let rels = relationships(
                 &rel_node,
                 base,
-                &parts,
+                parts,
                 source == "word/document.xml",
-                include_stories,
+                extended,
                 &mut relationship_budget,
             )?;
             for r in rels.values() {
@@ -828,6 +904,7 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
                     .any(|s| r.kind == format!("{R}/{s}"))
                     && r.kind != "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects"
                     && !(source=="word/document.xml" && r.kind==format!("{R}/hyperlink"))
+                    && !(include_pictures && source=="word/document.xml" && r.kind==format!("{R}/image"))
                     && !(include_stories && source=="word/document.xml" && [format!("{R}/header"),format!("{R}/footer")].contains(&r.kind))
                 {
                     return Err(unsupported("Only body text with supported metadata relationships is supported; headers, footers, notes and embedded content are unsupported"));
@@ -838,16 +915,20 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
             }
         }
     }
-    let root_relations = xlsx::part_xml(&parts, "_rels/.rels").map_err(mapped)?;
-    if include_stories {
+    let root_relations = if include_pictures {
+        parsed.remove("_rels/.rels").ok_or_else(invalid)?
+    } else {
+        xlsx::part_xml(parts, "_rels/.rels").map_err(mapped)?
+    };
+    if extended && !include_pictures {
         stories::count_xml(&root_relations, &mut xml_nodes)?;
     }
     let roots = relationships(
         &root_relations,
         "",
-        &parts,
+        parts,
         false,
-        include_stories,
+        extended,
         &mut relationship_budget,
     )?;
     let mut docs = roots
@@ -864,7 +945,11 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
             "Only conventional Transitional DOCX word/document.xml is supported",
         ));
     }
-    let mut root = xlsx::part_xml(&parts, &doc.target).map_err(mapped)?;
+    let mut root = if include_pictures {
+        parsed.remove(&doc.target).ok_or_else(invalid)?
+    } else {
+        xlsx::part_xml(parts, &doc.target).map_err(mapped)?
+    };
     if !root.is(W, "document") {
         return Err(unsupported(
             "Only Transitional WordprocessingML is supported",
@@ -914,8 +999,12 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
                     if types.get(&r.target).map(String::as_str) != Some(content_type) {
                         return Err(invalid());
                     }
-                    let node = xlsx::part_xml(&parts, &r.target).map_err(mapped)?;
-                    if include_stories && !r.target.ends_with(".xml") {
+                    let node = if include_pictures && r.target.ends_with(".xml") {
+                        parsed.remove(&r.target).ok_or_else(invalid)?
+                    } else {
+                        xlsx::part_xml(parts, &r.target).map_err(mapped)?
+                    };
+                    if extended && !r.target.ends_with(".xml") {
                         stories::count_xml(&node, &mut xml_nodes)?;
                     }
                     Ok((r.target.clone(), node))
@@ -943,6 +1032,9 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         layout_breaks: Vec::new(),
         allow_page_fields: false,
         cached_fields: Vec::new(),
+        pictures: picture_types
+            .as_ref()
+            .map(|types| images::Context::new(&document_relations, types)),
     };
     let mut blocks = Vec::new();
     let mut paragraphs = 0;
@@ -991,8 +1083,9 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         .map(|s| s.id.as_str())
         .collect();
     let header_footer_stories = story_requests
-        .map(|requests| stories::extract(requests, &parts, &types, &mut totals, &primary_style_ids))
+        .map(|requests| stories::extract(requests, parts, &types, &mut totals, &primary_style_ids))
         .transpose()?;
+    let pictures = links.pictures.map(images::Context::finish).transpose()?;
     Ok(Document {
         format: "docx",
         blocks,
@@ -1002,6 +1095,7 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         layout_breaks: links.layout_breaks,
         numbering: links.numbering,
         header_footer_stories,
+        pictures,
     })
 }
 /// All-or-error extraction through the confined input handle. Does not write files.
@@ -1020,6 +1114,18 @@ pub(crate) fn extract_opened(
     policy: &Policy,
     path: &Path,
     include_stories: bool,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
+    extract_opened_options(policy, path, include_stories, false, file)
+}
+pub fn extract_with_pictures(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_opened_options(policy, path, false, true, policy.open(path))
+}
+fn extract_opened_options(
+    policy: &Policy,
+    path: &Path,
+    include_stories: bool,
+    include_pictures: bool,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
     let start = Instant::now();
@@ -1041,17 +1147,27 @@ pub(crate) fn extract_opened(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        parse_with_options(&bytes, include_stories)
+        if include_pictures {
+            let parts = xlsx::decode_parts(&bytes).map_err(mapped)?;
+            parse_parts(&parts, false, true)
+        } else {
+            parse_with_options(&bytes, include_stories)
+        }
     })();
     let document = match result {
         Ok(doc) => {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
-            report.fidelity = if include_stories {
+            report.fidelity = if include_pictures {
+                "stored_body_text_and_inline_picture_references"
+            } else if include_stories {
                 "stored_body_and_separate_header_footer_stories"
             } else {
                 "body_text_only"
             };
+            if include_pictures {
+                report.warnings.push(Diagnostic {code:"docx_inline_pictures".into(),message:"Explicit body-inline picture references and generated missing-image text markers only, in XML order; not visual reading order or rendering. Image payloads are not checked, decoded, exported or OCR-read by extraction. Source names/alt text are untrusted metadata, not body text. Layout, size, crop, rotation, effects and visibility are not applied; default extraction and conversion still reject pictures. Raw image export is a separate explicit file command and may expose otherwise invisible pixels and private metadata.".into()});
+            }
             if include_stories {
                 report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }

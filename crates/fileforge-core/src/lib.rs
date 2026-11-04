@@ -4,6 +4,8 @@ pub mod delimited;
 pub mod delimited_table;
 pub mod docx;
 pub mod docx_html;
+pub mod docx_image;
+pub mod embedded_image;
 mod hash;
 pub mod jpeg_structure;
 mod offline_html;

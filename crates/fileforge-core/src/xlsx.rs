@@ -1467,6 +1467,47 @@ pub(crate) fn extract_selected_opened(
     ExtractionReport { report, workbook }
 }
 
+pub(crate) struct ContentTypes {
+    pub(crate) overrides: BTreeMap<String, String>,
+    pub(crate) defaults: BTreeMap<String, String>,
+}
+impl ContentTypes {
+    pub(crate) fn parse(n: &Node) -> Result<Self, Error> {
+        let overrides = content_types(n)?;
+        let mut defaults = BTreeMap::new();
+        for child in &n.children {
+            if child.name == "Default" {
+                let ext = child.required("Extension")?;
+                if ext.is_empty() || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(invalid());
+                }
+                let content_type = child.required("ContentType")?;
+                if defaults
+                    .insert(ext.to_ascii_lowercase(), content_type.into())
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(Self {
+            overrides,
+            defaults,
+        })
+    }
+    pub(crate) fn declared(&self, part: &str) -> Option<&str> {
+        self.overrides.get(part).map(String::as_str).or_else(|| {
+            let extension = part
+                .rsplit('/')
+                .next()?
+                .rsplit_once('.')?
+                .1
+                .to_ascii_lowercase();
+            self.defaults.get(&extension).map(String::as_str)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

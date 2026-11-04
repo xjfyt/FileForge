@@ -1090,3 +1090,130 @@ fn docx_html_escape_expansion_is_bounded_before_publication() {
         .unwrap()
         .contains("Office HTML exceeds"));
 }
+
+#[test]
+fn explicit_inline_picture_catalog_and_original_file_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-inline-pictures.docx");
+    std::fs::write(dir.path().join("doc"), fixture).unwrap();
+    let default = run(
+        dir.path(),
+        &["--json", "extract", "doc", "--format", "docx"],
+    );
+    assert!(!default.status.success());
+    assert!(json(&default)["document"].is_null());
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "doc",
+            "--format",
+            "docx",
+            "--include-pictures",
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let doc = json(&out);
+    let pictures = doc["document"]["pictures"].as_array().unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures[0]["start_byte"], 7);
+    assert_eq!(pictures[1]["paragraph_index"], 1);
+    assert_eq!(pictures[0]["part"], pictures[1]["part"]);
+    assert_eq!(pictures[0]["image_decoded"], false);
+    let args = [
+        "--json",
+        "extract-image",
+        "doc",
+        "--format",
+        "docx",
+        "--picture",
+        "2",
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "chosen.png",
+    ];
+    let out = run(dir.path(), &args);
+    let receipt = json(&out);
+    assert_eq!(
+        receipt["conversion"]["references"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(receipt["conversion"]["png"]["pixel_data_validated"], false);
+    assert!(!out.stdout.windows(8).any(|w| w == b"\x89PNG\r\n\x1a\n"));
+    let path = dir.path().join("chosen.png");
+    if path.exists() {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(
+            receipt["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&bytes)
+        );
+        assert!(!run(dir.path(), &args).status.success());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(receipt["publication"]["published"], false);
+    }
+    assert_eq!(std::fs::read(dir.path().join("doc")).unwrap(), fixture);
+}
+#[test]
+fn inline_picture_options_are_explicit_and_cannot_change_existing_conversions() {
+    let dir = tempfile::tempdir().unwrap();
+    for extra in [
+        vec!["--to", "text"],
+        vec!["--to", "md"],
+        vec!["--include-headers-footers"],
+    ] {
+        let mut args = vec![
+            "extract",
+            "missing",
+            "--format",
+            "docx",
+            "--include-pictures",
+        ];
+        args.extend(extra);
+        assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+    }
+    for format in ["pptx", "xlsx", "csv", "tsv"] {
+        assert_eq!(
+            run(
+                dir.path(),
+                &[
+                    "extract",
+                    "missing",
+                    "--format",
+                    format,
+                    "--include-pictures"
+                ]
+            )
+            .status
+            .code(),
+            Some(2)
+        );
+    }
+    std::fs::write(
+        dir.path().join("doc"),
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-inline-pictures.docx"),
+    )
+    .unwrap();
+    let convert = run(
+        dir.path(),
+        &["convert", "doc", "--format", "docx", "--to", "html"],
+    );
+    assert!(!convert.status.success());
+    assert!(convert.stdout.is_empty());
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["docx_inline_pictures"]["default"], false);
+    assert_eq!(caps["pptx_image_export"]["default_source_format"], "pptx");
+}

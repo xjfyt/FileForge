@@ -1,5 +1,5 @@
 //! Bounded baseline single-scan JPEG marker/table evidence, not entropy decoding.
-use crate::{pptx_image, Error};
+use crate::{embedded_image, Error};
 use serde::Serialize;
 pub const MAX_MARKERS: usize = 4096;
 pub const MAX_METADATA_BYTES: usize = 1024 * 1024;
@@ -117,7 +117,7 @@ fn huffman(data: &[u8], tables: &mut [[bool; 2]; 2]) -> Result<(), Error> {
 }
 /// Does not consume Huffman bits or count MCUs. Arbitrary entropy data can pass.
 pub(crate) fn check(bytes: &[u8]) -> Result<JpegEvidence, Error> {
-    if bytes.len() > pptx_image::MAX_IMAGE_BYTES {
+    if bytes.len() > embedded_image::MAX_IMAGE_BYTES {
         return Err(budget());
     }
     if !bytes.starts_with(&[0xff, 0xd8]) {
@@ -181,9 +181,9 @@ pub(crate) fn check(bytes: &[u8]) -> Result<JpegEvidence, Error> {
                 if data.len() != 6 + 3 * count || width == 0 || height == 0 {
                     return Err(invalid());
                 }
-                if u32::from(width) > pptx_image::MAX_DIMENSION
-                    || u32::from(height) > pptx_image::MAX_DIMENSION
-                    || u64::from(width) * u64::from(height) > pptx_image::MAX_PIXELS
+                if u32::from(width) > embedded_image::MAX_DIMENSION
+                    || u32::from(height) > embedded_image::MAX_DIMENSION
+                    || u64::from(width) * u64::from(height) > embedded_image::MAX_PIXELS
                 {
                     return Err(budget());
                 }

@@ -46,6 +46,11 @@ enum ExtractionFormat {
     Pptx,
 }
 #[derive(Clone, Copy, ValueEnum)]
+enum ImageSource {
+    Pptx,
+    Docx,
+}
+#[derive(Clone, Copy, ValueEnum)]
 enum TableFormat {
     Csv,
     Tsv,
@@ -90,10 +95,13 @@ enum ServeCommand {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Export one original embedded PNG or baseline JPEG from an admitted PPTX to a file only.
+    /// Export one original PNG/baseline JPEG from admitted PPTX or DOCX body-inline pictures to a file only.
     /// Structural checks only: no pixel decoding, safety scan, sanitization or stdout bytes.
     ExtractImage {
         input: PathBuf,
+        /// Explicit source format; default pptx preserves the original interface.
+        #[arg(long, value_enum, default_value = "pptx")]
+        format: ImageSource,
         /// Original one-based picture index from extract --format pptx; no --slides filtering.
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         picture: u32,
@@ -122,6 +130,10 @@ enum Command {
         /// Does not infer pages, section application or visual order. Conflicts with --to.
         #[arg(long)]
         include_headers_footers: bool,
+        /// DOCX only: explicit body-inline picture references and missing-image markers, full report only.
+        /// Conflicts with --to and --include-headers-footers; no decoding or visual layout.
+        #[arg(long)]
+        include_pictures: bool,
         /// PPTX only: 1-based slides, e.g. 1,3-5. Original source order and indices are retained.
         /// The entire presentation is parsed before filtering; hidden/blank selected slides remain included.
         #[arg(long)]
@@ -369,6 +381,9 @@ fn run(cli: Cli) -> io::Result<u8> {
                 .push(json!({"from":["pptx"], "to":["html"], "optional_slides":true}));
             value["pptx_image_export"] = json!({"command":"extract-image", "format":"pptx", "image_formats":["png", "jpeg_baseline_single_scan"], "image_format":"png_or_baseline_jpeg", "selection":"original_one_based_picture_index", "output":"explicit_single_file_only", "structure_checked":true, "image_decoded":false, "pixel_data_validated":false, "sanitized":false, "max_image_bytes":fileforge_core::pptx_image::MAX_IMAGE_BYTES, "max_png_metadata_bytes":fileforge_core::pptx_image::MAX_METADATA_BYTES, "max_png_chunks":fileforge_core::pptx_image::MAX_CHUNKS, "max_dimension":fileforge_core::pptx_image::MAX_DIMENSION, "max_pixels":fileforge_core::pptx_image::MAX_PIXELS, "max_report_bytes":fileforge_core::pptx_image::MAX_REPORT_BYTES});
             value["pptx_image_export"]["jpeg"] = json!({"coding":"8bit_baseline_single_frame_single_scan_no_restarts", "max_markers":fileforge_core::jpeg_structure::MAX_MARKERS, "max_metadata_bytes":fileforge_core::jpeg_structure::MAX_METADATA_BYTES, "entropy_data_validated":false, "metadata_interpreted":false});
+            value["docx_inline_pictures"] = json!({"option":"--include-pictures", "default":false, "conflicts_with":["--to", "--include-headers-footers"], "scope":"body_inline_drawingml_only", "order":"source_xml_not_visual", "offsets":"paragraph_local_half_open_utf8_bytes_of_generated_marker", "max_pictures":docx::images::MAX_PICTURES, "max_reference_metadata_bytes":docx::images::MAX_METADATA_BYTES, "max_total_xml_nodes":docx::stories::MAX_TOTAL_XML_NODES, "image_payload_verified":false, "image_decoded":false, "export_command":"extract-image --format docx --picture N --output-root DIR --output LEAF"});
+            value["pptx_image_export"]["source_formats"] = json!(["pptx", "docx"]);
+            value["pptx_image_export"]["default_source_format"] = json!("pptx");
             value["docx_header_footer_stories"] = json!({
                 "option":"--include-headers-footers", "default":false, "conflicts_with":["--to"],
                 "representation":"separate_stored_stories_with_source_references", "body_outputs_unchanged":true,
@@ -504,7 +519,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "published_not_durable_retains_digest":true,
                 "authenticity_or_durability_guarantee":false
             });
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nPDF inspection reports header declaration evidence only in input.pdf_header; no PDF text extraction, rendering, document validation or safety scan. Inspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. DOCX body to standalone offline HTML conversion is available with convert --format docx --to html: escaped paragraphs/tables only, no active links, external resources, pagination, styles or numbering reconstruction; not visual fidelity. CSV/TSV to CSV/TSV/HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. Delimited re-encoding preserves decoded strings and ragged rows, quotes every field, emits UTF-8 without BOM and CRLF records, and retains embedded field newlines. Every delimited source cell is text, so negative numeric text also requires explicit preserve. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. PPTX extract-image exports one original PNG or limited baseline JPEG by --picture index to mandatory --output-root/--output only; structural checks without pixel decoding or sanitization. PPTX to offline HTML also supports --slides, source-order sections with hidden markers and fixed missing-image placeholders, without visual restoration. Verify supports DOCX/PPTX to HTML with the same options. Verify checks exact regenerated bytes for explicit CSV/TSV to CSV/TSV/HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is unsupported. Optional --slides 1,3-5 filters after full presentation validation and core budgets; source order and original slide/picture indices are retained. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nPDF inspection reports header declaration evidence only in input.pdf_header; no PDF text extraction, rendering, document validation or safety scan. Inspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. DOCX body to standalone offline HTML conversion is available with convert --format docx --to html: escaped paragraphs/tables only, no active links, external resources, pagination, styles or numbering reconstruction; not visual fidelity. CSV/TSV to CSV/TSV/HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. Delimited re-encoding preserves decoded strings and ragged rows, quotes every field, emits UTF-8 without BOM and CRLF records, and retains embedded field newlines. Every delimited source cell is text, so negative numeric text also requires explicit preserve. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. DOCX --include-pictures explicitly admits body-inline references with generated markers in a full report only, conflicting with --to/--include-headers-footers. extract-image --format docx exports one admitted body-inline original image; source defaults to pptx. PPTX extract-image exports one original PNG or limited baseline JPEG by --picture index to mandatory --output-root/--output only; structural checks without pixel decoding or sanitization. PPTX to offline HTML also supports --slides, source-order sections with hidden markers and fixed missing-image placeholders, without visual restoration. Verify supports DOCX/PPTX to HTML with the same options. Verify checks exact regenerated bytes for explicit CSV/TSV to CSV/TSV/HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is unsupported. Optional --slides 1,3-5 filters after full presentation validation and core budgets; source order and original slide/picture indices are retained. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -521,7 +536,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_header_footer_stories": "--include-headers-footers (full report only)", "conversion_input": ["csv", "tsv", "xlsx", "docx", "pptx"], "pptx_conversion_output": ["html"], "docx_conversion_output": ["html"], "conversion_output": ["csv", "tsv", "html"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
+            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_header_footer_stories": "--include-headers-footers (full report only)", "docx_inline_pictures":"--include-pictures (full report only, body-inline subset)", "image_export_source_formats":["pptx","docx"], "conversion_input": ["csv", "tsv", "xlsx", "docx", "pptx"], "pptx_conversion_output": ["html"], "docx_conversion_output": ["html"], "conversion_output": ["csv", "tsv", "html"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
@@ -542,9 +557,23 @@ fn run(cli: Cli) -> io::Result<u8> {
         to,
         slides,
         include_headers_footers,
+        include_pictures,
         ..
     } = &cli.command
     {
+        if *include_pictures
+            && (!matches!(format, ExtractionFormat::Docx)
+                || to.is_some()
+                || *include_headers_footers)
+        {
+            let message = "--include-pictures requires --format docx and a full report without --to or --include-headers-footers";
+            if cli.json {
+                emit(&error_value("invalid_arguments", message, 2), true, "")?;
+            } else {
+                eprintln!("invalid_arguments: {message}");
+            }
+            return Ok(2);
+        }
         if *include_headers_footers && (!matches!(format, ExtractionFormat::Docx) || to.is_some()) {
             let message =
                 "--include-headers-footers requires --format docx and a full report without --to";
@@ -672,10 +701,27 @@ fn run(cli: Cli) -> io::Result<u8> {
     match cli.command {
         Command::ExtractImage {
             input,
+            format,
             picture,
             output_root,
             output,
         } => {
+            if matches!(format, ImageSource::Docx) {
+                let extracted =
+                    fileforge_core::docx_image::extract(&policy, &input, picture as usize);
+                let metadata =
+                    serde_json::to_value(&extracted.metadata).map_err(io::Error::other)?;
+                return file_output::bytes_to_file(
+                    extracted.report,
+                    extracted.bytes.as_deref(),
+                    metadata,
+                    &output_root,
+                    &output,
+                    fileforge_core::embedded_image::MAX_IMAGE_BYTES,
+                    fileforge_core::embedded_image::MAX_REPORT_BYTES,
+                )?
+                .emit(cli.json);
+            }
             let extracted = fileforge_core::pptx_image::extract(&policy, &input, picture as usize);
             let metadata = serde_json::to_value(&extracted.metadata).map_err(io::Error::other)?;
             file_output::bytes_to_file(
@@ -1263,12 +1309,19 @@ fn run(cli: Cli) -> io::Result<u8> {
             input,
             format: ExtractionFormat::Docx,
             include_headers_footers,
+            include_pictures,
             ..
         } => {
-            let report = docx::extract_with_stories(&policy, &input, include_headers_footers);
+            let report = if include_pictures {
+                docx::extract_with_pictures(&policy, &input)
+            } else {
+                docx::extract_with_stories(&policy, &input, include_headers_footers)
+            };
             // Serialize the complete report before touching stdout, including disclosures.
             let preamble = if cli.json {
                 ""
+            } else if include_pictures {
+                "DOCX stored body text plus explicit inline picture references and generated missing-image markers in XML order, not visual order or rendering. Images are not decoded; names and alt text remain untrusted metadata. Layout/crop/visibility are not applied. Unsupported content fails entirely.\n"
             } else if include_headers_footers {
                 "DOCX body plus separate stored header/footer stories; body representations remain body-only. Source references are declarations, not page or section application. No rendering, inheritance or visual order is computed; unsupported content fails entirely. See warnings and per-part metadata.\n"
             } else {

@@ -350,6 +350,7 @@ pub(super) fn extract(
             layout_breaks: Vec::new(),
             allow_page_fields: true,
             cached_fields: Vec::new(),
+            pictures: None,
         };
         let paragraph_base = totals.paragraphs;
         let mut blocks = Vec::new();

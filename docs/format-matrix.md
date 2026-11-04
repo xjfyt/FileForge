@@ -109,3 +109,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 `extract-image` 另支持单张内嵌 PNG 原始字节文件导出，限已接纳的 PPTX 和明确图片索引/目标；受限 PNG 结构及 CRC 检查不代表像素有效、可显示或已安全净化，不自动解码。参见[PNG 导出契约](pptx-extraction.md#单张内嵌-png-原始字节导出)。
 
 同一 `extract-image` 也接受限定 8-bit baseline 单帧单扫描 JPEG；仅标记/表声明检查，不验证熵码或像素，保留 APP/COM 内潜在 EXIF/GPS/缩略图隐私，不应用裁剪/旋转。见[JPEG 子集](pptx-extraction.md#单帧单扫描-baseline-jpeg-原始字节导出)。
+
+DOCX 另有显式 `extract --include-pictures` 正文 inline 图片引用子集与 `extract-image --format docx` 单图原字节导出；默认提取/HTML不扩展，不渲染或解码。见[DOCX 图片契约](docx-extraction.md#显式正文-inline-图片引用与原图导出)。

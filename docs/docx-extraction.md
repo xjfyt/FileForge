@@ -248,3 +248,24 @@ fileforge --root /path/to/files --json extract document.docx --format docx --inc
 - 只接受 `--to html`；`--sheet` / `--sheet-index` / `--range` / `--value-policy` 等不适用参数明确拒绝，不静默忽略。
 
 `fileforge --root ./inputs verify report.docx --format docx --to html --against report.html --json` 从同一受限已打开源句柄重新生成完整 HTML，逐字节比较另一文件并报告两者 SHA-256；不输出重生成内容、不写文件。匹配退出 0，不同退出 6，来源与对照文件同身份、超限或解析失败不返回比较证据。仍是当前版本与明确参数的可重复字节检查，不是语义/视觉/Office 验证，也不是锁定快照；对照文件限 `min(--max-bytes,16 MiB)`。
+
+## 显式正文 inline 图片引用与原图导出
+
+`extract INPUT --format docx --include-pictures` 显式扩展完整报告的正文子集：支持正文及简单表格段落中的有限 DrawingML inline 图片，返回 `document.pictures`，并按 XML 存储顺序插入固定 `[Picture N: image content not extracted]` 文本标记。**默认提取和既有 DOCX→HTML/text/md 路线不变，仍拒绝图片**。此选项与 `--to`、`--include-headers-footers` 冲突，不做组合故事或页面索引推断。
+
+### 接纳范围与来源
+
+- 只接受 `w:drawing/wp:inline/a:graphic/a:graphicData/pic:pic`，graphicData 的 URI 必须是 DrawingML picture。子节点有明确顺序、单例和属性白名单；需要 extent、docPr、图片非视觉属性、内部 `a:blip r:embed`、stretch/fillRect 以及 rect 几何声明。可接受空或缺省 avLst、有限 xfrm、srcRect、effectExtent 和 noChangeAspect 声明，均不用于布局或图像处理。
+- 数值声明仅做当前实现的有界整数检查：尺寸/距离/ID 为 u32，偏移/效果/旋转声明为 i32，裁剪/fillRect 声明限 -100000..100000；这不是完整 OOXML 数值有效性或视觉结果保证。wp:docPr ID 必须非零且全篇唯一；pic:cNvPr ID 只作有界声明，不作为图片索引。
+- 图片关系只能来自 `word/document.xml`，必须内部 `image` 类型且部件存在；没有用户可输入的 ZIP part 读取参数。内容类型必须显式声明 PNG/JPEG，可使用大小写规范化的 Default 或精确 Override。重复声明、大小写冲突，以及选定图片同时存在但不一致的 Default/Override 均保守失败；不依据文件扩展名猜 MIME。未实际使用的主文档 image 关系也失败。
+- 首版拒绝浮动 wp:anchor、VML、AlternateContent、图表、组合形状、OLE、外链 r:link、图片超链接、图片效果扩展、非矩形几何和未知节点/属性；页眉/页脚图片不接纳。普通文本的既有格式限制不变。未知 DrawingML 属性不会被 `mc:Ignorable` 授权忽略。
+- N 是正文 XML 遍历顺序的一基**图片发生序号**，包含表格段落；不是页码或视觉顺序。同部件重复引用有不同 N，但共享包内目标。每项保留来源关系/part、docPr ID、两组不可信名称/title/descr；这些元数据不插入正文，也不生成活动链接。`paragraph_index` 包含表格内段落；`start_byte/end_byte` 是该段落中生成标记的半开 UTF-8 字节跨度。
+- 提取仅返回引用和标记，`image_payload_verified=false`、`image_decoded=false`，不检查图片编码、不导出字节、不渲染或 OCR。名称/alt 内容可能含敏感信息，不能把标记当源图文字或可见文字。
+
+### 共享预算和单张原字节导出
+
+图片模式保持单输入句柄、一次 ZIP 解包，再复用一次已解析 XML 图；所有 `.xml`/`.rels`（包括未选内容）共享 **100000 节点**，实际经关系解析的非 `.xml` styles/numbering XML 也计入。输入 4 MiB、单部件 8 MiB、实际解压总量 32 MiB，原正文文本/Markdown、段落/表格、关系等预算不变。所有图片引用发生数共享 10000 上限，复制的关系 ID/part/MIME/名称与说明字符串合计共享 1 MiB；原始图片不会按引用数复制或重新解包。源码全部接纳后才选择输出，选择不是隐私边界或预算绕过手段。
+
+`extract-image INPUT --format docx --picture N --output-root DIR --output chosen.png --json` 使用同一显式正文图片子集，完整检查文档后移动选定部件的原始字节，调用与 PPTX 相同的[PNG/JPEG 有界检查和单文件发布](pptx-extraction.md#单张内嵌-png-原始字节导出)。`extract-image` 不给 `--format` 时仍默认 `pptx`，保持原接口；DOCX 必须明确指定。输出名始终是用户选择的安全叶文件名，与包内 part 路径无关；JSON/裸 stdout 只有收据，绝不含二进制。收据中的同 part 引用列出图片序号、段落索引及跨度。
+
+这是原始完整图像，不应用文档尺寸、裁剪、旋转、遮挡、隐藏、主题或效果，可能暴露文档中不可见像素。PNG 的元数据或 JPEG APP/COM 可能包含私密文本、EXIF/GPS、设备信息和嵌入缩略图。原样保留，不解析其中 offset/URL，不预览、净化、解码或送给外部视觉工具；压缩像素/熵数据仍可能无效或危险。图片声明成功不代表编码验证成功，严格检查失败不会发布文件。文件碰撞、未知结果及 Windows/macOS 持久性未确认规则完全沿用现有发布契约。

@@ -99,6 +99,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
 | `convert <input> --format csv\|tsv --to csv\|tsv` | 显式分隔符转换或同方言规范化 | UTF-8 无 BOM、全字段引用、CRLF 记录；默认拒绝公式样文本（包括负数文本），不静默改值；[合同](docs/delimited-conversion.md) |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
+| `extract <docx> --format docx --include-pictures` | 显式正文 inline 图片引用、固定缺失占位；`extract-image --format docx` 可导出单图 | 仅严格内部 DrawingML 子集，默认与HTML路线不变；[契约](docs/docx-extraction.md#显式正文-inline-图片引用与原图导出) |
 | `extract-image <pptx> --picture N --output-root DIR --output NAME` | 单个内嵌 PNG/限定 baseline JPEG 原字节到明确文件，原子不覆盖 | 受限结构检查（PNG含CRC），不解码/净化；隐私与下游解码风险见[契约](docs/pptx-extraction.md#单张内嵌-png-原始字节导出) |
 | `convert <input> --format pptx --to html [--slides 1,3-5]` | 按源页序的离线文本/表格 HTML，图片为固定缺失占位；支持同路线 `verify` | 包含隐藏/空白选中页；不还原布局/主题/视觉；[契约](docs/pptx-extraction.md#pptx--独立离线-html) |
 | `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
