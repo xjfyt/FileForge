@@ -1,0 +1,80 @@
+# FileForge
+
+面向可追踪文件处理的 Rust 工程基础。当前交付为 **Milestone A：只读探测与转换规划骨架**，不是已完成的文件转换器。
+
+## 当前能做什么
+
+- 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
+- 在指定输入根目录下读取普通文件，每个文件最多探测 8192 字节。
+- 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
+- 对显式文件列表做有界并发探测，并保持结果顺序。
+- 接受转换规划请求，明确返回 `unsupported`，不创建输出。
+
+**尚未实现：** 任何格式转换、解码、解压、结构验证、ZIP 子类型识别、输出文件、超时和取消。实际文件探测只在 Unix 上可用；其他平台拒绝探测。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+
+## 快速开始
+
+需要 Rust stable 工具链与 Cargo。尚未声明并验证最低 Rust 版本；锁文件纳入版本管理。
+
+```sh
+cargo build --workspace --locked
+cargo run --locked -p fileforge-cli -- --json capabilities
+cargo run --locked -p fileforge-cli -- --json formats
+```
+
+以下示例适用于 Linux/macOS shell：
+
+```sh
+mkdir -p /tmp/fileforge-demo
+printf 'hello FileForge\n' > /tmp/fileforge-demo/example.txt
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json batch example.txt missing.txt --jobs 2
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan example.txt --to pdf
+```
+
+第二个文件命令故意包含不存在的文件，预期退出码为 `5`；`plan` 预期为 `3`。这不是转换成功的示例。需要直接调用时，二进制为 `target/debug/fileforge`。
+
+## CLI 契约
+
+全局选项：`--json`、`--root <目录>`（默认 `.`）、`--max-bytes <字节>`（默认 67108864，即 64 MiB，必须大于 0）。
+
+| 命令 | 用途 | 关键限制 |
+| --- | --- | --- |
+| `capabilities` | 报告真实能力和限制 | 转换列表为空 |
+| `formats` | 列出前缀识别格式 | 不代表转换或验证支持 |
+| `inspect <input>` | 探测一个普通文件 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
+| `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |
+| `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
+
+`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
+
+| 退出码 | 含义 |
+| --- | --- |
+| `0` | 探测成功，或能力/格式查询成功；不表示文件有效 |
+| `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
+| `2` | 参数错误或批量边界错误 |
+| `3` | 输入探测成功，但没有转换引擎 |
+| `4` | 安全策略拒绝；或 batch 全部为安全拒绝 |
+| `5` | batch 部分成功、部分失败 |
+
+批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。详情见[架构与报告契约](docs/architecture.md)。
+
+## 开发检查
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+[测试指南](docs/testing.md)列出覆盖范围和待补充项。[CI 配置](.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。配置存在不等于远端 CI 已通过，也不等于 Windows 可探测文件。
+
+## 文档导航
+
+- [架构、模块边界与 JSON 报告](docs/architecture.md)
+- [格式能力矩阵](docs/format-matrix.md)
+- [风险与安全边界](docs/risks.md)
+- [测试与验收](docs/testing.md)
+- [分阶段路线图](docs/roadmap.md)
+
+工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。

@@ -1,0 +1,509 @@
+//! Read-only, bounded foundation. Detection is not decoding or validation.
+use serde::Serialize;
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+pub const SCHEMA_VERSION: &str = "1.0";
+pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_BATCH_FILES: usize = 1024;
+pub const MAX_JOBS: usize = 32;
+const PROBE_BYTES: u64 = 8192;
+/// Generate a collision-resistant identifier across processes and batch workers.
+pub fn new_job_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+    Pdf,
+    Zip,
+    Gzip,
+    Utf8Text,
+    Unknown,
+}
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Gif => "gif",
+            Self::Webp => "webp",
+            Self::Pdf => "pdf",
+            Self::Zip => "zip",
+            Self::Gzip => "gzip",
+            Self::Utf8Text => "utf8_text",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+/// Prefix-only evidence. A signature does not establish structural validity.
+pub fn detect(bytes: &[u8]) -> Format {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Format::Png
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Format::Jpeg
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Format::Gif
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Format::Webp
+    } else if bytes.starts_with(b"%PDF-") {
+        Format::Pdf
+    } else if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"PK\x05\x06")
+        || bytes.starts_with(b"PK\x07\x08")
+    {
+        Format::Zip
+    } else if bytes.starts_with(b"\x1f\x8b\x08") {
+        Format::Gzip
+    } else if !bytes.is_empty()
+        && std::str::from_utf8(bytes).is_ok()
+        && !bytes
+            .iter()
+            .any(|b| *b < 0x20 && !matches!(*b, b'\n' | b'\r' | b'\t'))
+    {
+        Format::Utf8Text
+    } else {
+        Format::Unknown
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnostic {
+    pub code: String,
+    pub message: String,
+}
+#[derive(Debug, Serialize)]
+pub struct Input {
+    pub path: PathBuf,
+    pub size_bytes: Option<u64>,
+    pub bytes_probed: usize,
+    pub detected_format: Option<Format>,
+    pub evidence: Option<&'static str>,
+}
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub schema_version: &'static str,
+    pub job_id: String,
+    pub status: &'static str,
+    pub input: Input,
+    pub outputs: Vec<PathBuf>,
+    pub engine: &'static str,
+    pub fidelity: &'static str,
+    pub warnings: Vec<Diagnostic>,
+    pub losses: Vec<Diagnostic>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub duration_ms: u128,
+    pub exit_code: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_target: Option<String>,
+}
+impl Report {
+    fn new(path: &Path) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            job_id: new_job_id(),
+            status: "success",
+            input: Input {
+                path: path.to_owned(),
+                size_bytes: None,
+                bytes_probed: 0,
+                detected_format: None,
+                evidence: None,
+            },
+            outputs: vec![],
+            engine: "fileforge-prefix-probe",
+            fidelity: "not_applicable",
+            warnings: vec![],
+            losses: vec![],
+            diagnostics: vec![],
+            duration_ms: 0,
+            exit_code: 0,
+            requested_target: None,
+        }
+    }
+}
+#[derive(Debug)]
+pub struct Error {
+    pub code: &'static str,
+    pub message: String,
+    pub exit_code: u8,
+}
+impl Error {
+    fn security(message: impl Into<String>) -> Self {
+        Self {
+            code: "security_rejected",
+            message: message.into(),
+            exit_code: 4,
+        }
+    }
+    fn io(e: io::Error) -> Self {
+        Self {
+            code: "io_error",
+            message: e.to_string(),
+            exit_code: 1,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Policy {
+    root: PathBuf,
+    max_bytes: u64,
+    #[cfg(unix)]
+    root_handle: std::sync::Arc<File>,
+}
+impl Policy {
+    pub fn new(root: &Path, max_bytes: u64) -> Result<Self, Error> {
+        if max_bytes == 0 {
+            return Err(Error::security("max_bytes must be positive"));
+        }
+        let root = fs::canonicalize(root).map_err(Error::io)?;
+        if !root.is_dir() {
+            return Err(Error::security("root must be a directory"));
+        }
+        #[cfg(unix)]
+        let root_handle = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::sync::Arc::new(
+                fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+                    .open(&root)
+                    .map_err(Error::io)?,
+            )
+        };
+        Ok(Self {
+            root,
+            max_bytes,
+            #[cfg(unix)]
+            root_handle,
+        })
+    }
+    fn relative(&self, input: &Path) -> Result<PathBuf, Error> {
+        let path = if input.is_absolute() {
+            input
+                .strip_prefix(&self.root)
+                .map_err(|_| Error::security("input is outside the allowed root"))?
+        } else {
+            input
+        };
+        let mut rel = PathBuf::new();
+        for part in path.components() {
+            match part {
+                Component::Normal(p) => rel.push(p),
+                Component::CurDir => (),
+                _ => {
+                    return Err(Error::security(
+                        "parent traversal and path prefixes are forbidden",
+                    ))
+                }
+            }
+        }
+        if rel.as_os_str().is_empty() {
+            return Err(Error::security("input must name a regular file"));
+        }
+        Ok(rel)
+    }
+    /// Unix uses descriptor-relative, no-follow opens for every component.
+    /// Other platforms fail closed until an equivalent implementation exists.
+    pub fn open(&self, input: &Path) -> Result<File, Error> {
+        let relative = self.relative(input)?;
+        #[cfg(unix)]
+        {
+            open_confined(&self.root_handle, &relative)
+        }
+        #[cfg(not(unix))]
+        {
+            open_confined(&self.root, &relative)
+        }
+    }
+}
+#[cfg(unix)]
+fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let mut current = root.try_clone().map_err(Error::io)?;
+    let parts: Vec<_> = relative.components().collect();
+    for (index, part) in parts.iter().enumerate() {
+        let name = CString::new(part.as_os_str().as_bytes())
+            .map_err(|_| Error::security("NUL in path"))?;
+        let flags = libc::O_RDONLY
+            | libc::O_NOFOLLOW
+            | libc::O_CLOEXEC
+            | libc::O_NONBLOCK
+            | if index + 1 < parts.len() {
+                libc::O_DIRECTORY
+            } else {
+                0
+            };
+        // SAFETY: current owns a live directory fd and name is NUL terminated.
+        let fd = unsafe { libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            let err = io::Error::last_os_error();
+            return Err(
+                if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) {
+                    Error::security("symlink or non-directory path component rejected")
+                } else {
+                    Error::io(err)
+                },
+            );
+        }
+        // SAFETY: successful openat returns a fresh owned descriptor.
+        current = unsafe { File::from_raw_fd(fd) };
+    }
+    if !current.metadata().map_err(Error::io)?.is_file() {
+        return Err(Error::security("only regular files are accepted"));
+    }
+    Ok(current)
+}
+#[cfg(not(unix))]
+fn open_confined(_root: &Path, _relative: &Path) -> Result<File, Error> {
+    Err(Error::security(
+        "secure file inspection is currently supported only on Unix",
+    ))
+}
+
+pub fn inspect(policy: &Policy, path: &Path) -> Report {
+    let start = Instant::now();
+    let mut report = Report::new(path);
+    let result = (|| -> Result<(), Error> {
+        let file = policy.open(path)?;
+        let size = file.metadata().map_err(Error::io)?.len();
+        report.input.size_bytes = Some(size);
+        if size > policy.max_bytes {
+            return Err(Error::security("input exceeds max_bytes budget"));
+        }
+        let mut bytes = Vec::new();
+        file.take(PROBE_BYTES.min(policy.max_bytes))
+            .read_to_end(&mut bytes)
+            .map_err(Error::io)?;
+        report.input.bytes_probed = bytes.len();
+        let format = detect(&bytes);
+        report.input.detected_format = Some(format);
+        report.input.evidence = Some("prefix_only");
+        report.warnings.push(Diagnostic { code: "not_validated".into(), message: "Prefix detection only; file structure, archive contents and full text encoding are not validated.".into() });
+        if format == Format::Zip {
+            report.warnings.push(Diagnostic {
+                code: "container_not_classified".into(),
+                message: "ZIP contents were not inspected; no Office or EPUB subtype is inferred."
+                    .into(),
+            });
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        report.status = "failed";
+        report.exit_code = e.exit_code;
+        report.diagnostics.push(Diagnostic {
+            code: e.code.into(),
+            message: e.message,
+        });
+    }
+    report.duration_ms = start.elapsed().as_millis();
+    report
+}
+pub fn plan(policy: &Policy, path: &Path, target: &str) -> Report {
+    let mut report = inspect(policy, path);
+    report.requested_target = Some(target.to_owned());
+    if report.exit_code == 0 {
+        report.status = "unsupported";
+        report.exit_code = 3;
+        report.diagnostics.push(Diagnostic {
+            code: "no_conversion_engine".into(),
+            message: "This foundation has no conversion engine. No output was created.".into(),
+        });
+    }
+    report
+}
+#[derive(Serialize)]
+pub struct BatchReport {
+    pub schema_version: &'static str,
+    pub status: &'static str,
+    pub jobs: usize,
+    pub reports: Vec<Report>,
+    pub exit_code: u8,
+}
+pub fn batch(policy: &Policy, paths: &[PathBuf], jobs: usize) -> Result<BatchReport, Error> {
+    if jobs == 0 || jobs > MAX_JOBS || paths.is_empty() || paths.len() > MAX_BATCH_FILES {
+        return Err(Error {
+            code: "invalid_batch",
+            message: format!("batch requires 1..={MAX_BATCH_FILES} files and 1..={MAX_JOBS} jobs"),
+            exit_code: 2,
+        });
+    }
+    let next = AtomicUsize::new(0);
+    let workers = jobs.min(paths.len());
+    let mut indexed = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let next = &next;
+            handles.push(scope.spawn(move || {
+                let mut results = Vec::new();
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= paths.len() {
+                        break;
+                    }
+                    results.push((index, inspect(policy, &paths[index])));
+                }
+                results
+            }));
+        }
+        let mut results = Vec::new();
+        for handle in handles {
+            results.extend(handle.join().map_err(|_| Error {
+                code: "worker_failed",
+                message: "inspection worker panicked".into(),
+                exit_code: 1,
+            })?);
+        }
+        Ok::<_, Error>(results)
+    })?;
+    indexed.sort_by_key(|(index, _)| *index);
+    let reports: Vec<_> = indexed.into_iter().map(|(_, report)| report).collect();
+    let successes = reports.iter().filter(|r| r.exit_code == 0).count();
+    let exit_code = if successes == reports.len() {
+        0
+    } else if successes > 0 {
+        5
+    } else if reports.iter().all(|r| r.exit_code == 4) {
+        4
+    } else {
+        1
+    };
+    Ok(BatchReport {
+        schema_version: SCHEMA_VERSION,
+        status: if exit_code == 0 {
+            "success"
+        } else if exit_code == 5 {
+            "partial"
+        } else {
+            "failed"
+        },
+        jobs: workers,
+        reports,
+        exit_code,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn magic_precedes_filename() {
+        assert_eq!(detect(b"%PDF-1.7"), Format::Pdf);
+        assert_eq!(detect(b"PK\x03\x04word/document.xml"), Format::Zip);
+        assert_eq!(detect(b"\0unknown"), Format::Unknown);
+        assert_eq!(detect(b""), Format::Unknown);
+    }
+    #[test]
+    fn signatures() {
+        for (bytes, expected) in [
+            (b"\x89PNG\r\n\x1a\n".as_slice(), Format::Png),
+            (b"\xff\xd8\xff", Format::Jpeg),
+            (b"GIF89a", Format::Gif),
+            (b"RIFF0000WEBP", Format::Webp),
+            (b"\x1f\x8b\x08", Format::Gzip),
+            (b"hello\n", Format::Utf8Text),
+        ] {
+            assert_eq!(detect(bytes), expected);
+        }
+    }
+    #[test]
+    fn traversal_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        assert_eq!(inspect(&policy, Path::new("../secret")).exit_code, 4);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn regular_inspection_and_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("fake.jpg"), b"%PDF-1.7").unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        let report = inspect(&policy, Path::new("fake.jpg"));
+        assert_eq!(report.input.detected_format, Some(Format::Pdf));
+        assert_eq!(report.exit_code, 0);
+        assert!(report.outputs.is_empty());
+        let strict = Policy::new(dir.path(), 2).unwrap();
+        assert_eq!(inspect(&strict, Path::new("fake.jpg")).exit_code, 4);
+        assert_eq!(plan(&policy, Path::new("fake.jpg"), "png").exit_code, 3);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_and_directories_rejected() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("file"), b"ok").unwrap();
+        symlink("file", dir.path().join("link")).unwrap();
+        symlink(".", dir.path().join("linked_dir")).unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        for path in ["link", "linked_dir/file", "."] {
+            assert_eq!(inspect(&policy, Path::new(path)).exit_code, 4);
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn bounded_batch_preserves_order_and_partial_status() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a"), b"hi").unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        let paths = vec![PathBuf::from("a"), PathBuf::from("missing")];
+        let report = batch(&policy, &paths, 2).unwrap();
+        assert_eq!(report.exit_code, 5);
+        assert_eq!(report.reports[0].input.path, Path::new("a"));
+        assert!(batch(&policy, &paths, 0).is_err());
+        assert!(batch(&policy, &paths, MAX_JOBS + 1).is_err());
+        assert!(batch(&policy, &vec![PathBuf::from("a"); MAX_BATCH_FILES + 1], 1).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn root_handle_survives_path_replacement() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = parent.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("file"), b"%PDF-1.7").unwrap();
+        let policy = Policy::new(&root, 1024).unwrap();
+        fs::rename(&root, parent.path().join("old_root")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("file"), b"GIF89a").unwrap();
+        assert_eq!(
+            inspect(&policy, Path::new("file")).input.detected_format,
+            Some(Format::Pdf)
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn probe_is_bounded_and_outside_absolute_path_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("large"), vec![b'x'; 100_000]).unwrap();
+        let policy = Policy::new(dir.path(), 100_000).unwrap();
+        assert_eq!(
+            inspect(&policy, Path::new("large")).input.bytes_probed,
+            8192
+        );
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(inspect(&policy, outside.path()).exit_code, 4);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn fifo_is_rejected_without_blocking() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let name = CString::new(dir.path().join("pipe").as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a valid NUL-terminated path in an owned test directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        assert_eq!(inspect(&policy, Path::new("pipe")).exit_code, 4);
+    }
+}

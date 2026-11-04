@@ -1,0 +1,18 @@
+[package]
+name = "fileforge-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fileforge"
+path = "src/main.rs"
+
+[dependencies]
+fileforge-core = { path = "../fileforge-core" }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
