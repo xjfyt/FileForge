@@ -138,6 +138,9 @@ cargo test --workspace --locked
 - [测试与验收](docs/testing.md)
 - [六目标原生产物与最低系统验证](docs/six-target-build.md)
 - [分阶段路线图](docs/roadmap.md)
+- [FileForge Agent Skill：当前 CLI 子集用法](skills/fileforge/SKILL.md)
+
+仓库提供的 Agent Skill 只指导当前 CLI 子集用法，不附带 FileForge 二进制；需自行构建或使用已安装的可执行文件。可选 Python 样例验证器仅供开发检查，正常使用不依赖 Python。该 Skill 不代表 MCP 服务、PDF 转换、渲染或 OCR 已实现。
 
 工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
 
