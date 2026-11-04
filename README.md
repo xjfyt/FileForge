@@ -5,12 +5,13 @@
 ## 当前能做什么
 
 - 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
-- 在指定输入根目录下读取普通文件，每个文件最多探测 8192 字节。
+- 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录与本地头，不解压。
+- 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 接受转换规划请求，明确返回 `unsupported`，不创建输出。
 
-**尚未实现：** 任何格式转换、解码、解压、结构验证、ZIP 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+**尚未实现：** 任何格式转换、解码、解压、完整结构/CRC/XML 验证、精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 ## 快速开始
 
@@ -41,7 +42,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ex
 | 命令 | 用途 | 关键限制 |
 | --- | --- | --- |
 | `capabilities` | 报告真实能力和限制 | 转换列表为空 |
-| `formats` | 列出前缀识别格式 | 不代表转换或验证支持 |
+| `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持 |
 | `inspect <input>` | 探测一个普通文件 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
@@ -54,7 +55,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ex
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数错误或批量边界错误 |
 | `3` | 输入探测成功，但没有转换引擎 |
-| `4` | 安全策略拒绝；或 batch 全部为安全拒绝 |
+| `4` | 安全策略拒绝，包括不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
@@ -73,6 +74,7 @@ cargo test --workspace --locked
 
 - [架构、模块边界与 JSON 报告](docs/architecture.md)
 - [格式能力矩阵](docs/format-matrix.md)
+- [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)
 - [分阶段路线图](docs/roadmap.md)

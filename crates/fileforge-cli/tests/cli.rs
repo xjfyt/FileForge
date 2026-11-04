@@ -36,6 +36,40 @@ fn truthful_capabilities() {
     let formats = json(&run(&["formats", "--json"]));
     assert_eq!(formats["conversion_output"], serde_json::json!([]));
     assert_eq!(formats["validation"], serde_json::json!([]));
+    assert_eq!(
+        formats["detection_method"],
+        "prefix_and_bounded_zip_metadata"
+    );
+    assert_eq!(
+        formats["family_candidates"],
+        serde_json::json!(["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"])
+    );
+    for family in formats["family_candidates"].as_array().unwrap() {
+        assert!(formats["detection"].as_array().unwrap().contains(family));
+    }
+    let capabilities = json(&result);
+    assert!(capabilities["features"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("bounded_zip_metadata_detection")));
+    assert_eq!(capabilities["security"]["prefix_probe_bytes"], 8192);
+    assert_eq!(
+        capabilities["security"]["zip_max_read_bytes"],
+        4 * 1024 * 1024
+    );
+    assert_eq!(
+        capabilities["security"]["zip_max_directory_bytes"],
+        1024 * 1024
+    );
+    assert_eq!(capabilities["security"]["zip_max_entries"], 4096);
+    assert_eq!(
+        capabilities["security"]["zip_max_declared_expanded_bytes"],
+        256 * 1024 * 1024
+    );
+    assert_eq!(
+        capabilities["security"]["zip_max_declared_entry_ratio"],
+        1000
+    );
 }
 #[test]
 fn arguments_are_json_and_exit_two() {

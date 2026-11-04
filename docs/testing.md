@@ -16,6 +16,8 @@ cargo test --workspace --locked
 
 核心测试包括：主要前缀签名、空/未知输入、路径遍历拒绝、扩展名与内容不一致、输入大小预算、无转换规划、符号链接/目录拒绝、批量边界与顺序及部分失败、根目录描述符在路径替换后保持原对象、8192 字节读取预算、根外绝对路径拒绝、FIFO 不阻塞拒绝。
 
+ZIP/OOXML 核心测试包括：普通/空 ZIP、三个家族标记、扩展名误导、缺标记、重复/歧义条目、目录与本地头名称/大小不一致、加密/data descriptor/ZIP64/分卷拒绝、声明量与目录/条目预算、危险路径、截断和最大注释长度。这些测试不证明载荷内容有效。
+
 CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 已增加专用安全路径测试，但原生执行和最终 CI 结果仍待确认；不能以 Linux 通过或交叉编译成功替代 Windows 验收。
 
 Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
@@ -25,6 +27,7 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - `crates/fileforge-core/src/lib.rs` 中的 `tests` 模块
 - `crates/fileforge-cli/tests/cli.rs`
 - `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
+- `crates/fileforge-core/src/container.rs` 中的容器测试
 
 ## 最小人工验收
 
@@ -35,7 +38,7 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 5. 对输入 `../outside`、输入符号链接和目录进行探测，确认拒绝，且没有访问/写入输出。
 6. 检查 `--json` 输出可被 JSON 解析器完整解析，应用诊断不混入 stdout 文本。
 
-签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。
+签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。[容器 smoke 示例](container-inspection.md#可复现-smoke-测试)使用真实 ZIP 结构检查分类和拒绝，但同样不构成 Office 兼容性测试。
 
 ## 尚缺的验证
 

@@ -5,7 +5,7 @@
 ```text
 crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
         |
-crates/fileforge-core 路径策略、前缀识别、单文件报告、只读规划、批量调度
+crates/fileforge-core 路径策略、前缀/容器探测、单文件报告、只读规划、批量调度
 ```
 
 当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
@@ -16,8 +16,8 @@ crates/fileforge-core 路径策略、前缀识别、单文件报告、只读规�
 2. 将输入转换为根目录内的相对路径。拒绝 `..`、不支持的路径前缀和空路径；绝对输入必须与策略中解析后的根目录词法前缀匹配。
 3. Unix 使用 `openat` 逐组件打开，并设置 `O_NOFOLLOW`；中间组件要求为目录，最终对象要求为普通文件。Windows 使用单组件、句柄相对的 `NtCreateFile` 打开并检查 reparse 属性及对象类型。非 Unix/非 Windows 平台关闭探测能力并返回安全拒绝。
 4. 读取文件元数据，以 `max_bytes` 检查大小。默认 64 MiB。该上限是输入大小准入条件，不是实际读取量。
-5. 最多读取 `min(8192, max_bytes)` 字节，进行前缀判断。
-6. 返回报告。成功探测也始终附带 `not_validated` 警告。
+5. 先读取最多 `min(8192, max_bytes)` 字节，进行前缀判断。非 ZIP 到此为止；ZIP 在同一已打开文件上 seek，受限读取尾部、中央目录和本地头，不解压载荷。
+6. 返回报告。非 ZIP 成功附带 `not_validated`；ZIP 成功附带 `payloads_not_validated`，表示仅完成有限元数据检查。ZIP 检查拒绝时为 `failed/security_rejected/4`，不会回退成成功的普通 ZIP。详见[容器检查](container-inspection.md)。
 
 Unix 根目录本身在 `canonicalize` 阶段可以解析符号链接；输入路径组件不允许符号链接。根目录必须由可信调用方选定并保护，不能把这个策略视作通用文件系统沙箱。文件内容的并发改写不受阻止。
 
@@ -39,7 +39,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
 
-单项失败不停止其他项。全部成功返回 `success/0`；混合成功失败返回 `partial/5`；全部失败且均为安全拒绝返回 `failed/4`；其他全失败情况返回 `failed/1`。工作线程 panic 返回 `worker_failed/1`，不能提供完整批量结果。
+单项失败不停止其他项。全部成功返回 `success/0`；混合成功失败返回 `partial/5`；全部失败且均为安全拒绝返回 `failed/4`；其他全失败情况返回 `failed/1`。工作线程 panic 返回 `worker_failed/1`；线程创建失败返回 `worker_start_failed/1`，已启动线程会被 join。这些错误不能提供完整批量结果。
 
 ## 报告形状
 
@@ -51,11 +51,11 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 | `status` | `success`、`failed` 或 `unsupported` |
 | `input.path` | 调用方提供的输入路径；有效 UTF-8 为字符串，Unix 非 UTF-8 使用无损编码对象，见下文 |
 | `input.size_bytes` | 读取到的文件大小，未获得时为 null |
-| `input.bytes_probed` | 实际探测字节数 |
+| `input.bytes_probed` | 成功完成读取的累计字节数，含 ZIP 重复读取的区间，可能超过文件大小；非 ZIP 最多 8192，ZIP 最多 4 MiB |
 | `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
-| `input.evidence` | 成功探测时为 `prefix_only` |
+| `input.evidence` | 非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers` |
 | `outputs` | 空数组，当前不写输出 |
-| `engine` | 常规探测报告为 `fileforge-prefix-probe` |
+| `engine` | 非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe` |
 | `fidelity` | `not_applicable`，不声称保真度 |
 | `warnings` / `diagnostics` | `{code, message}` 数组 |
 | `losses` | 空数组，不代表执行过无损转换 |

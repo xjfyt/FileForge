@@ -1,4 +1,5 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
+mod container;
 #[cfg(windows)]
 mod windows;
 
@@ -30,6 +31,9 @@ pub enum Format {
     Webp,
     Pdf,
     Zip,
+    OoxmlWord,
+    OoxmlSpreadsheet,
+    OoxmlPresentation,
     Gzip,
     Utf8Text,
     Unknown,
@@ -43,6 +47,9 @@ impl Format {
             Self::Webp => "webp",
             Self::Pdf => "pdf",
             Self::Zip => "zip",
+            Self::OoxmlWord => "ooxml_word",
+            Self::OoxmlSpreadsheet => "ooxml_spreadsheet",
+            Self::OoxmlPresentation => "ooxml_presentation",
             Self::Gzip => "gzip",
             Self::Utf8Text => "utf8_text",
             Self::Unknown => "unknown",
@@ -345,28 +352,32 @@ pub fn inspect(policy: &Policy, path: &Path) -> Report {
     let start = Instant::now();
     let mut report = Report::new(path);
     let result = (|| -> Result<(), Error> {
-        let file = policy.open(path)?;
+        let mut file = policy.open(path)?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
         if size > policy.max_bytes {
             return Err(Error::security("input exceeds max_bytes budget"));
         }
         let mut bytes = Vec::new();
-        file.take(PROBE_BYTES.min(policy.max_bytes))
+        (&mut file)
+            .take(PROBE_BYTES.min(policy.max_bytes))
             .read_to_end(&mut bytes)
             .map_err(Error::io)?;
         report.input.bytes_probed = bytes.len();
-        let format = detect(&bytes);
-        report.input.detected_format = Some(format);
+        let mut format = detect(&bytes);
         report.input.evidence = Some("prefix_only");
-        report.warnings.push(Diagnostic { code: "not_validated".into(), message: "Prefix detection only; file structure, archive contents and full text encoding are not validated.".into() });
         if format == Format::Zip {
+            format = container::inspect(&mut file, size, &mut report.input.bytes_probed)?;
+            report.input.evidence = Some("zip_directory_and_local_headers");
+            report.engine = "fileforge-container-probe";
             report.warnings.push(Diagnostic {
-                code: "container_not_classified".into(),
-                message: "ZIP contents were not inspected; no Office or EPUB subtype is inferred."
-                    .into(),
+                code: "payloads_not_validated".into(),
+                message: "ZIP metadata only: payloads, CRCs, XML and relationships are not validated or decompressed. Office labels are family candidates, not confirmed DOCX/XLSX/PPTX types.".into(),
             });
+        } else {
+            report.warnings.push(Diagnostic { code: "not_validated".into(), message: "Prefix detection only; file structure and full text encoding are not validated.".into() });
         }
+        report.input.detected_format = Some(format);
         Ok(())
     })();
     if let Err(e) = result {
