@@ -34,7 +34,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 {"row":1,"column":2,"style_index":null,"formula":"1+1","value":{"type":"number","value":"2"}}
 ```
 
-没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、样式索引有效、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
+没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、有效显示样式已解析、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
 
 ## 共享与数组公式元数据
 
@@ -77,6 +77,25 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 `capabilities.xlsx_merge_support` 声明 `representation=merged_ranges_metadata`、`fills_missing_cells=false`、`alters_stored_cells=false`；`xlsx_extraction_limits.max_merged_ranges_per_sheet` 为 1024。
 
+## 数字格式声明元数据
+
+通过唯一的工作簿 styles 关系和对应 content type 读取样式部件，有该部件时输出 `workbook.number_format_metadata`，没有时省略。它包含：
+
+- `interpretation: "declared_only_not_effective"`：只报告声明，不代表该格最终生效的格式。
+- `custom_number_formats: [{id, code}]`：保留自定义格式声明顺序，`code` 经 XML 与 OOXML 字符转义解码一次，不执行或验证完整格式语言。
+- `cell_formats: [{number_format_id, base_style_index, apply_number_format}]`：按 `cellXfs` 原顺序排列，三个字段均可为 null，缺失不补成默认声明。`apply_number_format` 保留 true、false、缺失三种状态。
+- `base_style_count`：`cellStyleXfs` 条数，只报告数量，不输出或合成继承后的基础样式。
+
+单元格原有 `style_index` 是零基 `cell_formats` 索引，不是数字格式 ID；没有显式 `s` 时仍输出 null，但用索引 0 检查边界。存在 `cellXfs` 时拒绝越界索引；没有样式或 `cellXfs` 时仅接受缺失 `s` 或 `s="0"`，不伪造默认样式记录。存在未被关系引用的传统 `xl/styles.xml` 也会拒绝，不按路径猜测补救。
+
+内置数字格式 ID 0–163 只保留 ID，不映射为固定格式代码；自定义 ID 必须至少为 164 且唯一。单元格/基础 `xf` 引用的自定义 ID 必须有声明；单元格 `xfId` 必须指向有效基础记录。检查 `numFmts`、`cellXfs`、`cellStyleXfs` 的声明 count 与实际条数；拒绝重复容器、错误布尔值、未知样式根/xf 直接子元素及无效引用。字体、填充、边框等其他样式内容没有完整语义验证。
+
+**数字格式声明不是显示值，也不是有效样式解析。** 不处理基础样式继承、行/列默认样式、区域设置、条件格式优先级或 `applyNumberFormat` 的有效结果；不将日期序列转日期，不舍入或加货币/百分比符号，不生成 `display_value`。原 `value` 类型与词法值不变，即使声明了日期或数值格式也如此。
+
+每工作簿最多 4096 个 `cellXfs` 和 4096 个 `cellStyleXfs`（分别计数），1024 个自定义数字格式；每个解码格式代码最多 65536 UTF-8 字节，并计入与共享字符串、单元格文本/公式共用的 8 MiB 保留文本预算。XML/解压/输出预算仍然适用。
+
+`capabilities.xlsx_number_format_support` 声明 `interpretation=declared_only_not_effective`，且 `effective_format_computed`、`display_rendering_performed`、`date_serial_conversion_performed` 均为 false。`xlsx_extraction_limits` 提供 `max_cell_formats=4096`、`max_base_styles=4096`、`max_custom_number_formats=1024`。
+
 ## 接受范围与拒绝
 
 - 接受 stored / raw DEFLATE ZIP 条目，以及[标准非 ZIP64 12/16 字节 data descriptor](container-inspection.md#标准-data-descriptor-子集)；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。前置 descriptor 检查仅比较元数据字段一致性，这里的 CRC 则由实际解压字节计算。DEFLATE 必须完整结束且不能有尾随压缩字节。
@@ -86,7 +105,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 - 支持上述受限共享/数组公式元数据，拒绝 data-table 及未知公式类型，以及公式共享字符串缓存；拒绝 `cm` / `vm` 单元格/值元数据。公式不会展开、计算或验证外部引用文本。
 - 不支持 Strict OOXML、XLS/XLSB、宏启用包、图表工作表、非传统工作簿位置。继承 ZIP 子集拒绝规则，包括加密、ZIP64、分卷、不符合上述子集的 data descriptor 和危险/歧义路径。合法但超出子集的文件也可能被拒绝。
 
-**只验证提取所需结构，不完整验证 OOXML。** 已知的视图、样式相关元数据、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。样式索引只透传，不查 styles.xml，数字日期序列不转日期；命名范围、格式、合并显示效果、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
+**只验证提取所需结构，不完整验证 OOXML。** 已知的视图、其他样式元数据、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。数字格式声明与索引按上述子集读取/检查，但不解析有效样式，数字日期序列不转日期；命名范围、格式、合并显示效果、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
 
 ## 硬预算
 
@@ -102,7 +121,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | 每张工作表合并范围 | 1024；不填充单元格或按范围面积分配 |
 | 共享字符串条数 | 100000；不信任声明 count 作为分配提示 |
 | 单个文本/公式/属性值 | 65536 个 UTF-8 字节；富文本连接结果也受限 |
-| 保留的共享字符串加单元格值/公式文本 | 8 MiB；共享字符串被多格引用时重复计量 |
+| 每工作簿 cellXfs / cellStyleXfs | 各 4096 条 |
+| 每工作簿自定义数字格式 | 1024 条；每个代码最多 65536 UTF-8 字节 |
+| 保留的数字格式代码、共享字符串加单元格值/公式文本 | 8 MiB；共享字符串被多格引用时重复计量 |
 | 每个解析 XML 部件 | 100000 节点、400000 事件、深度 64、每节点 32 属性（含命名空间声明） |
 | 每个 XML 树保留的名称、展开命名空间、属性和文本字节 | 8 MiB，重复继承的命名空间按每次使用计量 |
 | CLI JSON 报告 | 16 MiB，含最后换行；文本输出也受 16 MiB 限制 |
@@ -113,7 +134,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 ## 失败与验证
 
-- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、合并范围错误/重叠、CRC/长度不一致。
+- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、合并范围错误/重叠、样式索引/自定义格式引用错误、CRC/长度不一致。
 - `unsupported_xlsx` / 退出 3：明确不支持的 XLSX/XML 特性。
 - `security_rejected` / 退出 4：路径、ZIP 元数据策略或提取预算拒绝。
 - I/O / 退出 1：打开或读取失败。
@@ -125,7 +146,7 @@ cargo test --locked -p fileforge-core xlsx
 cargo test --locked -p fileforge-cli --test xlsx
 ```
 
-合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、合并范围预算/重叠/稀疏与从属值保留、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
+合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、合并范围预算/重叠/稀疏与从属值保留、数字格式声明/索引/引用/预算、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
 
 ### 真实生成器烟测记录
 

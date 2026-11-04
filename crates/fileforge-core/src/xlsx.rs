@@ -19,6 +19,8 @@ pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SHARED_FORMULA_GROUPS: usize = 1024;
 pub const MAX_ARRAY_FORMULAS: usize = 128;
 pub const MAX_MERGED_RANGES: usize = 1024;
+pub const MAX_CELL_FORMATS: usize = 4096;
+pub const MAX_CUSTOM_NUMBER_FORMATS: usize = 1024;
 const MAX_RETAINED_TEXT: usize = 8 * 1024 * 1024;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -36,6 +38,8 @@ pub struct Workbook {
     pub cached_values_freshness: &'static str,
     pub date_system: &'static str,
     pub sheets: Vec<Sheet>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number_format_metadata: Option<NumberFormatMetadata>,
 }
 #[derive(Debug, Serialize)]
 pub struct Sheet {
@@ -59,6 +63,25 @@ pub struct Cell {
     pub formula_metadata: Option<FormulaMetadata>,
     /// None means no stored value, including a missing formula cache.
     pub value: Option<Value>,
+}
+/// Declarations only: format inheritance, locale and display rendering are unresolved.
+#[derive(Debug, Serialize)]
+pub struct NumberFormatMetadata {
+    pub interpretation: &'static str,
+    pub custom_number_formats: Vec<CustomNumberFormat>,
+    pub cell_formats: Vec<CellFormatDeclaration>,
+    pub base_style_count: usize,
+}
+#[derive(Debug, Serialize)]
+pub struct CustomNumberFormat {
+    pub id: u32,
+    pub code: String,
+}
+#[derive(Debug, Serialize)]
+pub struct CellFormatDeclaration {
+    pub number_format_id: Option<u32>,
+    pub base_style_index: Option<u32>,
+    pub apply_number_format: Option<bool>,
 }
 /// Inclusive, one-based coordinates. This does not materialize any cells.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq)]
@@ -860,6 +883,149 @@ fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     }
     Ok(parts)
 }
+fn optional_u32(node: &Node, name: &str) -> Result<Option<u32>, Error> {
+    node.attr(name)
+        .map(|s| s.parse().map_err(|_| invalid()))
+        .transpose()
+}
+fn optional_bool(node: &Node, name: &str) -> Result<Option<bool>, Error> {
+    node.attr(name)
+        .map(|s| match s {
+            "1" | "true" => Ok(true),
+            "0" | "false" => Ok(false),
+            _ => Err(invalid()),
+        })
+        .transpose()
+}
+fn checked_records<'a>(
+    root: &'a Node,
+    name: &str,
+    child: &str,
+    limit: usize,
+) -> Result<&'a [Node], Error> {
+    let Some(records) = root.child(name)? else {
+        return Ok(&[]);
+    };
+    only(records, &[child])?;
+    if records.children.len() > limit {
+        return Err(budget());
+    }
+    if let Some(count) = records.attr("count") {
+        if count.parse::<usize>().map_err(|_| invalid())? != records.children.len() {
+            return Err(invalid());
+        }
+    }
+    Ok(&records.children)
+}
+fn read_number_formats(
+    parts: &BTreeMap<String, Vec<u8>>,
+    types: &BTreeMap<String, String>,
+    relations: &BTreeMap<String, Relation>,
+) -> Result<(Option<NumberFormatMetadata>, usize), Error> {
+    let kind = format!("{OFFICE_REL}/styles");
+    let mut styles = relations.values().filter(|r| r.kind == kind);
+    let Some(style) = styles.next() else {
+        // An unreferenced conventional part is ambiguous rather than an implicit fallback.
+        if parts.contains_key("xl/styles.xml") {
+            return Err(invalid());
+        }
+        return Ok((None, 0));
+    };
+    if styles.next().is_some()
+        || types.get(&style.target).map(String::as_str)
+            != Some("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml")
+    {
+        return Err(invalid());
+    }
+    let root = part_xml(parts, &style.target)?;
+    if !root.is(MAIN, "styleSheet") {
+        return Err(invalid());
+    }
+    only(
+        &root,
+        &[
+            "numFmts",
+            "fonts",
+            "fills",
+            "borders",
+            "cellStyleXfs",
+            "cellXfs",
+            "cellStyles",
+            "dxfs",
+            "tableStyles",
+            "colors",
+        ],
+    )?;
+    let mut custom_number_formats = Vec::new();
+    let mut ids = HashSet::new();
+    let mut retained = 0usize;
+    for n in checked_records(&root, "numFmts", "numFmt", MAX_CUSTOM_NUMBER_FORMATS)? {
+        structural(n)?;
+        if !n.children.is_empty() {
+            return Err(invalid());
+        }
+        let id = n
+            .required("numFmtId")?
+            .parse::<u32>()
+            .map_err(|_| invalid())?;
+        if id < 164 || !ids.insert(id) {
+            return Err(invalid());
+        }
+        let code = decode_xstring(n.required("formatCode")?)?;
+        if code.len() > MAX_TEXT_BYTES {
+            return Err(budget());
+        }
+        retained += code.len();
+        if retained > MAX_RETAINED_TEXT {
+            return Err(budget());
+        }
+        custom_number_formats.push(CustomNumberFormat { id, code });
+    }
+    let base = checked_records(&root, "cellStyleXfs", "xf", MAX_CELL_FORMATS)?;
+    let cells = checked_records(&root, "cellXfs", "xf", MAX_CELL_FORMATS)?;
+    let mut cell_formats = Vec::new();
+    for (is_cell, records) in [(false, base), (true, cells)] {
+        for xf in records {
+            only(xf, &["alignment", "protection"])?;
+            let number_format_id = optional_u32(xf, "numFmtId")?;
+            if number_format_id.is_some_and(|id| id >= 164 && !ids.contains(&id)) {
+                return Err(invalid());
+            }
+            let base_style_index = optional_u32(xf, "xfId")?;
+            if base_style_index.is_some_and(|id| !is_cell || id as usize >= base.len()) {
+                return Err(invalid());
+            }
+            let apply_number_format = optional_bool(xf, "applyNumberFormat")?;
+            if is_cell {
+                cell_formats.push(CellFormatDeclaration {
+                    number_format_id,
+                    base_style_index,
+                    apply_number_format,
+                });
+            }
+        }
+    }
+    Ok((
+        Some(NumberFormatMetadata {
+            interpretation: "declared_only_not_effective",
+            custom_number_formats,
+            cell_formats,
+            base_style_count: base.len(),
+        }),
+        retained,
+    ))
+}
+fn validate_style_index(
+    index: Option<u32>,
+    metadata: &Option<NumberFormatMetadata>,
+) -> Result<(), Error> {
+    let count = metadata.as_ref().map_or(0, |m| m.cell_formats.len());
+    let index = index.unwrap_or(0) as usize;
+    if (count == 0 && index != 0) || (count > 0 && index >= count) {
+        return Err(invalid());
+    }
+    Ok(())
+}
 fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(budget());
@@ -902,6 +1068,8 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
         "xl",
         &parts,
     )?;
+    let (number_format_metadata, style_text_bytes) =
+        read_number_formats(&parts, &types, &relations)?;
     let root = part_xml(&parts, &book.target)?;
     if !root.is(MAIN, "workbook") {
         return Err(unsupported(
@@ -927,7 +1095,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
         _ => return Err(invalid()),
     };
     let mut strings = Vec::new();
-    let mut retained = 0usize;
+    let mut retained = style_text_bytes;
     let shared_kind = format!("{OFFICE_REL}/sharedStrings");
     let mut shared = relations.values().filter(|r| r.kind == shared_kind);
     if let Some(r) = shared.next() {
@@ -1043,6 +1211,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
                     return Err(budget());
                 }
                 let cell = parse_cell(c, &strings)?;
+                validate_style_index(cell.style_index, &number_format_metadata)?;
                 if cell.row != row_number || !positions.insert((cell.row, cell.column)) {
                     return Err(invalid());
                 }
@@ -1077,6 +1246,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
         cached_values_freshness: "unknown",
         date_system,
         sheets,
+        number_format_metadata,
     })
 }
 /// Extract an admitted UTF-8 Transitional XLSX subset using the confined handle.
@@ -1107,7 +1277,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlSpreadsheet);
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
-            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
+            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Number-format metadata is declared only, not effective: inheritance and locale are unresolved. Other styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
             Some(workbook)
         }
         Err(e) => {
@@ -1210,7 +1380,7 @@ mod tests {
     }
     #[test]
     fn stored_and_deflated_sparse_types_and_formulas() {
-        let cells = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>雪 &amp; ice</t></is></c><c r="B1" t="b"><v>1</v></c><c r="C1"><f>1+2</f><v>3</v></c><c r="D1"><f>2+2</f></c><c r="E1" t="str"><f>""</f><v></v></c><c r="F1" t="e"><v>#DIV/0!</v></c></row><row r="1048576"><c r="XFD1048576" s="14"><v>001.00</v></c></row>"#;
+        let cells = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>雪 &amp; ice</t></is></c><c r="B1" t="b"><v>1</v></c><c r="C1"><f>1+2</f><v>3</v></c><c r="D1"><f>2+2</f></c><c r="E1" t="str"><f>""</f><v></v></c><c r="F1" t="e"><v>#DIV/0!</v></c></row><row r="1048576"><c r="XFD1048576" s="0"><v>001.00</v></c></row>"#;
         for deflated in [false, true] {
             let book = parse(&archive(&fixture(cells), deflated)).unwrap();
             assert_eq!(book.date_system, "1904");
@@ -1585,6 +1755,130 @@ mod tests {
                 .len(),
             MAX_MERGED_RANGES
         );
+    }
+    fn fixture_styles(cells: &str, styles: &str) -> Vec<(String, String)> {
+        let mut p = fixture(cells);
+        p[0].1=p[0].1.replace("</Types>",r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#);
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="styles" Type="{OFFICE_REL}/styles" Target="styles.xml"/></Relationships>"#));
+        p.push((
+            "xl/styles.xml".into(),
+            format!(r#"<styleSheet xmlns="{MAIN}">{styles}</styleSheet>"#),
+        ));
+        p
+    }
+    #[test]
+    fn declared_number_formats_preserve_values_and_inheritance_flags() {
+        let p = fixture_styles(
+            r#"<row r="1"><c r="A1" s="1"><v>001.00</v></c><c r="B1" s="2"><v>45000</v></c></row>"#,
+            r#"<numFmts count="1"><numFmt numFmtId="164" formatCode="_x005F_0.00&amp;quot;"/></numFmts><cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs><cellXfs count="3"><xf/><xf numFmtId="164" xfId="0" applyNumberFormat="false"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
+        );
+        let b = parse(&archive(&p, true)).unwrap();
+        let m = b.number_format_metadata.as_ref().unwrap();
+        assert_eq!(m.interpretation, "declared_only_not_effective");
+        assert_eq!(m.custom_number_formats[0].code, "_0.00&quot;");
+        assert_eq!(m.base_style_count, 1);
+        assert_eq!(m.cell_formats[0].number_format_id, None);
+        assert_eq!(m.cell_formats[0].apply_number_format, None);
+        assert_eq!(m.cell_formats[1].base_style_index, Some(0));
+        assert_eq!(m.cell_formats[1].apply_number_format, Some(false));
+        assert_eq!(
+            b.sheets[0].cells[0].value,
+            Some(Value::Number("001.00".into()))
+        );
+        assert_eq!(
+            b.sheets[0].cells[1].value,
+            Some(Value::Number("45000".into()))
+        );
+        assert_eq!(b.date_system, "1904");
+    }
+    #[test]
+    fn absent_styles_allow_only_implicit_default() {
+        assert!(
+            parse_cells(r#"<row r="1"><c r="A1" s="0"><v>1</v></c></row>"#)
+                .unwrap()
+                .number_format_metadata
+                .is_none()
+        );
+        assert!(parse_cells(r#"<row r="1"><c r="A1" s="1"><v>1</v></c></row>"#).is_err());
+        let p = fixture_styles(r#"<row r="1"><c r="A1" s="0"/></row>"#, "");
+        assert!(parse(&archive(&p, false)).is_ok());
+        let mut p = fixture_styles("", "");
+        p[3].1 = format!(
+            r#"<Relationships xmlns="{REL}"><Relationship Id="sheet" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+        );
+        assert!(parse(&archive(&p, false)).is_err());
+    }
+    #[test]
+    fn style_indices_custom_ids_and_unsupported_records_are_checked() {
+        for styles in [
+            r#"<numFmts><numFmt numFmtId="164" formatCode="0"/><numFmt numFmtId="164" formatCode="0.0"/></numFmts>"#,
+            r#"<numFmts><numFmt numFmtId="14" formatCode="0"/></numFmts>"#,
+            r#"<cellXfs><xf numFmtId="164"/></cellXfs>"#,
+            r#"<cellXfs><xf xfId="0"/></cellXfs>"#,
+            r#"<cellStyleXfs><xf/></cellStyleXfs><cellXfs><xf xfId="1"/></cellXfs>"#,
+            r#"<cellXfs><xf applyNumberFormat="maybe"/></cellXfs>"#,
+            r#"<cellXfs count="2"><xf/></cellXfs>"#,
+            r#"<cellXfs><xf/></cellXfs><cellXfs><xf/></cellXfs>"#,
+            r#"<extLst/>"#,
+            r#"<cellXfs><xf><extLst/></xf></cellXfs>"#,
+        ] {
+            assert!(
+                parse(&archive(&fixture_styles("", styles), false)).is_err(),
+                "{styles}"
+            );
+        }
+        let p = fixture_styles(
+            r#"<row r="1"><c r="A1" s="1"/></row>"#,
+            r#"<cellXfs><xf numFmtId="0"/></cellXfs>"#,
+        );
+        assert!(parse(&archive(&p, false)).is_err());
+        let mut p = fixture_styles("", "");
+        p[0].1 = p[0].1.replace(
+            "spreadsheetml.styles+xml",
+            "spreadsheetml.sharedStrings+xml",
+        );
+        assert!(parse(&archive(&p, false)).is_err());
+        let mut p = fixture_styles("", "");
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="styles2" Type="{OFFICE_REL}/styles" Target="styles.xml"/></Relationships>"#));
+        assert!(parse(&archive(&p, false)).is_err());
+    }
+    #[test]
+    fn style_record_caps_use_actual_counts_not_allocating_hints() {
+        let xfs = format!(
+            "<cellXfs>{}</cellXfs>",
+            "<xf/>".repeat(MAX_CELL_FORMATS + 1)
+        );
+        assert_eq!(
+            parse(&archive(&fixture_styles("", &xfs), true))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let base = format!(
+            "<cellStyleXfs>{}</cellStyleXfs>",
+            "<xf/>".repeat(MAX_CELL_FORMATS + 1)
+        );
+        assert_eq!(
+            parse(&archive(&fixture_styles("", &base), true))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let formats = (0..MAX_CUSTOM_NUMBER_FORMATS + 1)
+            .map(|i| format!(r#"<numFmt numFmtId="{}" formatCode="0"/>"#, 164 + i))
+            .collect::<String>();
+        let formats = format!("<numFmts>{formats}</numFmts>");
+        assert_eq!(
+            parse(&archive(&fixture_styles("", &formats), true))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let p = fixture_styles(
+            "",
+            r#"<cellXfs count="18446744073709551615"><xf/></cellXfs>"#,
+        );
+        assert!(parse(&archive(&p, false)).is_err());
     }
     #[test]
     fn xstring_escapes() {

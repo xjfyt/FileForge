@@ -36,10 +36,12 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 显式 XLSX 子集提取
 
-`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本、受限共享/数组公式元数据、合并范围及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
+`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本、受限共享/数组公式元数据、合并范围、数字格式声明及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
 
 成功仅表示满足该提取子集：数字/日期保留存储文本，公式不展开、不计算、缓存新鲜度未知；样式、合并显示效果、图片、图表和排版不重现。Strict、宏启用包、外部关系、data-table 公式、加密及不支持的 ZIP/XML 特性会拒绝。未参与提取的 XML/元数据不是完整 OOXML 验证。输入最多 4 MiB、实际解压总量 32 MiB、32 工作表、100000 格、CLI JSON 16 MiB，另有 XML 和文本预算。详见[XLSX 提取契约](xlsx-extraction.md)。
 
 共享跟随格和数组成员以 `formula_metadata` 标记，`formula` 仍为 null；数组范围另列于 `sheet.array_formulas`，不物化缺失格。每张工作表最多 1024 个共享组、128 个数组范围。共享锚点/范围歧义、数组范围重叠或成员公式冲突拒绝，不代表执行了公式语法验证。
 
 合并范围保留在 `sheet.merged_ranges`（空时省略），每张工作表最多 1024 个；拒绝重叠、反向/越界范围或声明计数不一致。仅记录范围，不填充、删除或更改单元格，也不重现合并显示。
+
+`workbook.number_format_metadata` 只保留数字格式声明和 cellXfs 索引映射（每工作簿各 4096 条 cellXfs/基础记录、1024 个自定义格式），检查索引/引用，不解析继承、行列默认值或区域设置，不生成有效样式或显示值，原数值/日期不变。

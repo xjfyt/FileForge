@@ -410,3 +410,96 @@ fn invalid_or_over_budget_merges_emit_no_partial_cells() {
         assert!(out.stdout.is_empty());
     }
 }
+
+fn fixture_styles(cells: &str, styles: &str) -> Vec<(String, String)> {
+    let mut parts = fixture(cells);
+    parts[0].1 = parts[0].1.replace("</Types>", r#"<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#);
+    parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="styles" Type="{OFFICE_REL}/styles" Target="styles.xml"/></Relationships>"#));
+    parts.push((
+        "xl/styles.xml".into(),
+        format!(r#"<styleSheet xmlns="{MAIN}">{styles}</styleSheet>"#),
+    ));
+    parts
+}
+
+#[test]
+fn number_formats_preserve_declarations_without_computing_display_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = fixture_styles(
+        r#"<row r="1"><c r="A1" s="1"><v>001.00</v></c><c r="B1" s="2"><v>45000</v></c></row>"#,
+        r#"<numFmts count="1"><numFmt numFmtId="164" formatCode="_x001B_0.00"/></numFmts><cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs><cellXfs count="3"><xf/><xf numFmtId="164" xfId="0" applyNumberFormat="false"/><xf numFmtId="14" xfId="0" applyNumberFormat="1"/></cellXfs>"#,
+    );
+    std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "xlsx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        assert!(!out.stdout.contains(&0x1b));
+        let workbook = if json_mode {
+            json(&out)["workbook"].clone()
+        } else {
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.contains("Number formats are declarations only, not effective formats"));
+            assert!(text.contains("no display rendering or date-serial conversion"));
+            serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap()).unwrap()
+        };
+        let metadata = &workbook["number_format_metadata"];
+        assert_eq!(metadata["interpretation"], "declared_only_not_effective");
+        assert_eq!(metadata["custom_number_formats"][0]["code"], "\u{1b}0.00");
+        assert_eq!(metadata["base_style_count"], 1);
+        assert!(metadata["cell_formats"][0]["number_format_id"].is_null());
+        assert!(metadata["cell_formats"][0]["apply_number_format"].is_null());
+        assert_eq!(metadata["cell_formats"][1]["number_format_id"], 164);
+        assert_eq!(metadata["cell_formats"][1]["apply_number_format"], false);
+        assert_eq!(metadata["cell_formats"][2]["apply_number_format"], true);
+        let cells = &workbook["sheets"][0]["cells"];
+        assert_eq!(cells[0]["style_index"], 1);
+        assert_eq!(cells[0]["value"]["value"], "001.00");
+        assert_eq!(cells[1]["value"]["type"], "number");
+        assert_eq!(cells[1]["value"]["value"], "45000");
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["xlsx_extraction_limits"]["max_cell_formats"], 4096);
+    assert_eq!(
+        caps["xlsx_extraction_limits"]["max_custom_number_formats"],
+        1024
+    );
+    assert_eq!(
+        caps["xlsx_number_format_support"]["effective_format_computed"],
+        false
+    );
+    assert_eq!(
+        caps["xlsx_number_format_support"]["display_rendering_performed"],
+        false
+    );
+    assert_eq!(
+        caps["xlsx_number_format_support"]["date_serial_conversion_performed"],
+        false
+    );
+}
+
+#[test]
+fn invalid_and_over_budget_styles_emit_no_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    for (styles, code) in [
+        ("<cellXfs><xf/></cellXfs>".to_owned(), 2),
+        (format!("<cellXfs>{}</cellXfs>", "<xf/>".repeat(4097)), 4),
+    ] {
+        let parts = fixture_styles(r#"<row r="1"><c r="A1" s="1"><v>42</v></c></row>"#, &styles);
+        std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+        let out = run(dir.path(), &["--json", "extract", "x", "--format", "xlsx"]);
+        assert_eq!(out.status.code(), Some(code));
+        assert!(json(&out)["workbook"].is_null());
+        let out = run(dir.path(), &["extract", "x", "--format", "xlsx"]);
+        assert_eq!(out.status.code(), Some(code));
+        assert!(out.stdout.is_empty());
+    }
+}
