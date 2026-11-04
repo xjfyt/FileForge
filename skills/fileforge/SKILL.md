@@ -13,6 +13,7 @@ Run `fileforge --json capabilities` and the relevant subcommand's `--help` again
 
 - `inspect` probes a regular file; `--sha256` optionally hashes its full bytes.
 - `batch` inspects explicit paths only, preserving their order.
+- `extract-image INPUT --picture N --output-root DIR --output NAME` exports one original embedded PNG from an admitted PPTX to a caller-chosen file only. Structure/CRC evidence is not pixel validation or sanitization; metadata may be private and downstream decoding remains risky. Never auto-preview or feed exported bytes into another decoder as part of this command.
 - `convert --format pptx --to html [--slides 1,3-5]` creates source-order offline slide-local text/table HTML with hidden markers and missing-image placeholders; exact-byte `verify` supports identical selection. No rendering; selection is not a privacy or parsing-budget boundary.
 - `convert --format docx --to html` creates inert offline HTML from supported body paragraphs/tables; `verify` supports this exact route. No active links, external resources, style/numbering/pagination reconstruction or visual fidelity. See the DOCX contract.
 - `extract --format csv|tsv|xlsx|docx|pptx` returns the supported stored-data subset.

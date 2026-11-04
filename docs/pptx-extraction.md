@@ -182,3 +182,26 @@ python scripts/check_docs.py
 - `--json` 返回 `html`、`output_sha256` 与报告；裸 stdout 只有 HTML，警告与 SHA-256 在 stderr。可以配对 `--output-root` / `--output` 使用[现有受限不覆盖发布](atomic-output.md)，文件模式只返回收据而非 HTML。只支持 `--to html`；XLSX 的选表/区域以及 `--value-policy` 参数明确拒绝，非 PPTX 路线也拒绝 `--slides`。
 
 `fileforge --root ./inputs verify deck.pptx --format pptx --to html --slides 1,3-5 --against deck.html --json` 使用与转换相同选页参数重新生成产物，并通过同一个受限已打开源句柄逐字节核对另一文件。匹配退出 0，不同退出 6；同文件身份、读取/解析/预算错误不返回证据。对照产物限 `min(--max-bytes,16 MiB)`。这是可重复字节证据，不是视觉或语义等价保证，不会执行渲染或修改文件，也不是锁定快照。不同选择若恰巧生成相同字节，检查仍只证明字节一致，不证明请求身份。
+
+## 单张内嵌 PNG 原始字节导出
+
+`fileforge --root ./inputs extract-image deck.pptx --picture 1 --output-root ./out --output chosen.png --json` 将一个受限 PNG 部件的**原始字节**保存到明确目标。输入固定 PPTX，无 `--format`；`--picture` 是完整提取报告的原始全篇一基图片索引，不是页内序号。必须提供目标目录和单个叶文件名；不支持 `--slides` 或批量导出，也不将二进制写入 stdout/JSON。
+
+### 结构检查，不是图片安全认证
+
+实现参考 [W3C PNG 结构与 chunk 定义](https://www.w3.org/TR/2025/REC-png-3-20250624/)，但只检查以下保守子集，不宣称完整 PNG 合规：
+
+- MIME 声明必须为 `image/png`，字节签名必须吻合。首个唯一 IHDR 为 13 字节，宽高非零，每边最多 16384，总像素数最多 16777216；使用宽整数计算，巨大声明直接拒绝。只接受合法的基本色型/位深组合、压缩方法 0、滤波方法 0、非交错方法 0。
+- 所有 chunk 都执行有界长度和 CRC 核对。PLTE 的大小、色型、索引色位深上限及前置次序验证；索引色必须有 PLTE。IDAT 必须出现、累计非空且连续；唯一空 IEND 必须为最后字节，截断、重复关键块或尾随数据拒绝。
+- 允许 tRNS（按色型/调色板验证长度与透明样本范围）、gAMA、cHRM、sRGB、pHYs 和 tEXt；固定长度、必要的前置顺序及基本字段值检查，tEXt 关键字和无 NUL 正文检查。tEXt 可以重复。cHRM 只检查固定长度，不验证色度数值语义；颜色空间间的一致性、颜色科学及实际显示结果不计算。
+- 除上述白名单以外的 chunk 全部拒绝，包括 APNG 的 acTL/fcTL/fdAT、压缩/国际化文本、ICC/EXIF 数据和未知附加块。合法但不在子集内的 PNG、交错 PNG、JPEG 均不能通过此导出入口。
+- **不解压 IDAT、不验证像素/滤波流是否有效、不解码、不预览、不 OCR、不联网，也不进行安全扫描或净化。** 一个 CRC 正确、符合上述结构的文件仍可包含无效或恶意压缩数据，不能因此信任下游解码器打开它。`structure_checked=true` 仅指上述范围；`pixel_data_validated=false`、`image_decoded=false`、`sanitized=false` 始终明确记录。
+- 原始完整图像不应用幻灯片裁剪、遮挡、隐藏状态或视觉效果，可能导出幻灯片上不可见的像素；不能当作可见画面的裁剪结果。原始字节不重编码、不剥离已接受的元数据。tEXt 等信息可能包含隐私，应在分享或交给其他工具之前人工检查；本入口不自动将图片交给视觉模型或其他解码器。
+
+### 预算、路径与发布
+
+源仍通过一个受限已打开句柄读取，最多 `min(--max-bytes,4 MiB)`；ZIP 本地头/目录、路径、CRC 与真实解压大小检查不变，只允许 Stored/Deflate，单部件 8 MiB、所有部件实际解压合计 32 MiB。完整演示的 XML、关系、形状和文本预算/拒绝条件在选择前执行；未选页的未知结构或 ZIP 炸弹仍使导出失败。其他图片的像素及 PNG 结构不因本次选择而获得验证。
+
+选定 PNG 另外有 8 MiB 字节、4096 chunk、非 IDAT 数据合计 1 MiB 的独立预算，所有块共享计数，不按重复引用放宽。相同包内部件被多处引用时，只保留并移动已有的一份解包字节，不重新读取或解压；收据列 `conversion.references` 的原图片索引/页序，以及 `source_part`、字节数、SHA-256 和 PNG 结构证据。不会按源路径建立目录或命名输出，目标始终是用户指定可信目录下的独立叶文件名。
+
+沿用[单文件原子不覆盖发布](atomic-output.md)：全部结构检查完成、所有可能完成收据均在 **1 MiB** 报告预算内预序列化后才发布。原始字节摘要与实际交给发布器的字节一致。JSON 只有报告/元数据/`publication`，非 JSON stdout 也只有文字收据和风险提示。冲突、平台不支持或验证失败不覆盖现有目标；Windows/macOS 的已发布但目录持久性未确认仍退出 1，未知发布结果不能盲目重试/删除。此命令不承诺多文件事务或强制墙钟超时。

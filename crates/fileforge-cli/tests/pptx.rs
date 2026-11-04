@@ -1233,3 +1233,165 @@ fn offline_html_file_output_is_exact_and_never_overwrites() {
         assert!(value["publication"]["sha256"].is_null());
     }
 }
+
+#[test]
+fn png_export_is_binary_file_only_with_truthful_receipt_and_no_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        include_bytes!("../../fileforge-core/tests/fixtures/picture-reference.pptx"),
+    )
+    .unwrap();
+    let args = [
+        "--json",
+        "extract-image",
+        "deck",
+        "--picture",
+        "1",
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "chosen.png",
+    ];
+    let out = run(dir.path(), &args);
+    let value = json(&out);
+    assert!(value.get("bytes").is_none());
+    assert!(value.get("image").is_none());
+    assert!(!out.stdout.windows(8).any(|x| x == b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(value["conversion"]["format"], "png");
+    assert_eq!(value["conversion"]["png"]["image_decoded"], false);
+    assert_eq!(value["conversion"]["png"]["pixel_data_validated"], false);
+    assert_eq!(value["conversion"]["png"]["sanitized"], false);
+    let path = dir.path().join("chosen.png");
+    if path.exists() {
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(
+            value["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&bytes)
+        );
+        assert_eq!(
+            value["conversion"]["sha256"],
+            fileforge_core::sha256_bytes(&bytes)
+        );
+        let state = value["publication"]["state"].as_str().unwrap();
+        assert!(matches!(state, "published" | "published_not_durable"));
+        assert_eq!(
+            out.status.code(),
+            Some(if state == "published" { 0 } else { 1 })
+        );
+        let collision = run(dir.path(), &args);
+        assert!(!collision.status.success());
+        assert_eq!(json(&collision)["publication"]["published"], false);
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(value["publication"]["published"], false);
+    }
+    let raw = run(
+        dir.path(),
+        &[
+            "extract-image",
+            "deck",
+            "--picture",
+            "1",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "second.png",
+        ],
+    );
+    assert!(!raw.stdout.windows(8).any(|x| x == b"\x89PNG\r\n\x1a\n"));
+    assert!(String::from_utf8(raw.stdout)
+        .unwrap()
+        .contains("png_structure_only"));
+}
+
+#[test]
+fn png_export_requires_explicit_destination_and_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["extract-image", "missing", "--picture", "1"],
+        vec![
+            "extract-image",
+            "missing",
+            "--picture",
+            "0",
+            "--output-root",
+            ".",
+            "--output",
+            "x",
+        ],
+        vec![
+            "extract-image",
+            "missing",
+            "--picture",
+            "1",
+            "--slides",
+            "1",
+            "--output-root",
+            ".",
+            "--output",
+            "x",
+        ],
+    ] {
+        assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+    }
+    std::fs::write(dir.path().join("deck"), archive(&picture_parts("metadata"))).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract-image",
+            "deck",
+            "--picture",
+            "1",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "out.png",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(!dir.path().join("out.png").exists());
+    std::fs::write(
+        dir.path().join("deck"),
+        include_bytes!("../../fileforge-core/tests/fixtures/picture-reference.pptx"),
+    )
+    .unwrap();
+    for name in ["../escape.png", "nested/image.png"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract-image",
+                "deck",
+                "--picture",
+                "1",
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                name,
+            ],
+        );
+        assert!(!out.status.success());
+        assert_eq!(json(&out)["publication"]["published"], false);
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract-image",
+            "deck",
+            "--picture",
+            "2",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "missing.png",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(!dir.path().join("missing.png").exists());
+}

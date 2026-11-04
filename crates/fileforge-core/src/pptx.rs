@@ -144,7 +144,7 @@ fn unsupported(message: &str) -> Error {
 fn budget() -> Error {
     Error::security("PPTX extraction budget exceeded")
 }
-fn mapped(e: Error) -> Error {
+pub(crate) fn mapped(e: Error) -> Error {
     match e.code {
         "invalid_xlsx" => invalid(),
         "unsupported_xlsx" => unsupported(&e.message),
@@ -971,9 +971,12 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
         return Err(budget());
     }
     let parts = xlsx::decode_parts(bytes).map_err(mapped)?;
+    parse_parts(&parts)
+}
+pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentation, Error> {
     let mut b = Budget::default();
     let mut xml = BTreeMap::new();
-    for (name, data) in &parts {
+    for (name, data) in parts {
         if name.to_ascii_lowercase().ends_with("vbaproject.bin") {
             return Err(unsupported("Macro-enabled PPTX packages are unsupported"));
         }
@@ -998,7 +1001,7 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
                 }
                 (source, base.into())
             };
-            graph.insert(source, relationships(n, &base, &parts, &mut b)?);
+            graph.insert(source, relationships(n, &base, parts, &mut b)?);
         }
     }
     let roots = graph.get("").ok_or_else(invalid)?;

@@ -96,8 +96,33 @@ impl Completion {
 /// tests inject publication outcomes without runtime failure-injection switches.
 #[allow(clippy::too_many_arguments)]
 fn prepare_and_publish<F>(
-    mut report: Report,
+    report: Report,
     content: Option<&str>,
+    metadata: Value,
+    root: &Path,
+    name: &Path,
+    content_limit: usize,
+    json_limit: usize,
+    publish: F,
+) -> io::Result<Completion>
+where
+    F: FnOnce(&Path, &Path, &[u8]) -> Result<(), PublishError>,
+{
+    prepare_bytes_and_publish(
+        report,
+        content.map(str::as_bytes),
+        metadata,
+        root,
+        name,
+        content_limit,
+        json_limit,
+        publish,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn prepare_bytes_and_publish<F>(
+    mut report: Report,
+    content: Option<&[u8]>,
     metadata: Value,
     root: &Path,
     name: &Path,
@@ -132,11 +157,11 @@ where
     report.outputs.clear();
     let mut base = serde_json::to_value(&report).map_err(io::Error::other)?;
     base["conversion"] = metadata;
-    let bytes = content.map_or(0, str::len);
-    // Small fixed-size digest only; borrow the same UTF-8 bytes passed to publish.
+    let bytes = content.map_or(0, <[u8]>::len);
+    // Small fixed-size digest only; borrow the same bytes passed to publish.
     let digest = content
         .filter(|_| conversion_ok)
-        .map(|content| fileforge_core::sha256_bytes(content.as_bytes()));
+        .map(fileforge_core::sha256_bytes);
     let mut completions = Vec::new();
     for outcome in Outcome::ALL {
         let mut value = base.clone();
@@ -233,11 +258,7 @@ where
         });
     }
     let outcome = if conversion_ok {
-        classify(publish(
-            root,
-            name,
-            content.expect("checked conversion").as_bytes(),
-        ))
+        classify(publish(root, name, content.expect("checked conversion")))
     } else {
         Outcome::ConversionFailed
     };
@@ -255,6 +276,31 @@ pub(super) fn convert_to_file(
     json_limit: usize,
 ) -> io::Result<Completion> {
     prepare_and_publish(
+        report,
+        content,
+        metadata,
+        root,
+        name,
+        content_limit,
+        json_limit,
+        |root, name, bytes| {
+            let output = OutputRoot::open(root).map_err(PublishError::NotPublished)?;
+            output.publish(name, |writer| writer.write_all(bytes))
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bytes_to_file(
+    report: Report,
+    content: Option<&[u8]>,
+    metadata: Value,
+    root: &Path,
+    name: &Path,
+    content_limit: usize,
+    json_limit: usize,
+) -> io::Result<Completion> {
+    prepare_bytes_and_publish(
         report,
         content,
         metadata,

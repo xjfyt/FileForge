@@ -105,3 +105,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 `convert --format docx --to html` 与同路线 `verify` 已支持：严格正文子集的离线独立 HTML，保留段落与简单表格，源文字全部转义且不生成活动外链/嵌入；不恢复样式、编号或分页，不是 Office 视觉转换。HTML 16 MiB、JSON 32 MiB，仍受 DOCX 共同解析预算限制，详见[DOCX 转换契约](docx-extraction.md#docx--独立离线-html)。
 
 `convert --format pptx --to html [--slides ...]` 与同参数 `verify` 已支持离线文本/简单表格转换：源页序 section、隐藏标记、固定图片缺失占位，不还原视觉；选页之前执行整份解析与预算。详见[PPTX HTML 契约](pptx-extraction.md#pptx--独立离线-html)。
+
+`extract-image` 另支持单张内嵌 PNG 原始字节文件导出，限已接纳的 PPTX 和明确图片索引/目标；受限 PNG 结构及 CRC 检查不代表像素有效、可显示或已安全净化，不自动解码。参见[PNG 导出契约](pptx-extraction.md#单张内嵌-png-原始字节导出)。

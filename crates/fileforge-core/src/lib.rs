@@ -8,6 +8,7 @@ mod hash;
 mod offline_html;
 pub mod pptx;
 pub mod pptx_html;
+pub mod pptx_image;
 pub use hash::sha256_bytes;
 pub mod html;
 pub mod output;
