@@ -20,7 +20,7 @@ fn truthful_capabilities() {
     let result = run(&["--json", "capabilities"]);
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
-    assert_eq!(json(&result)["conversions"], serde_json::json!([]));
+    assert_eq!(json(&result)["conversions"][0]["to"], "html");
     assert_eq!(
         json(&result)["inspection_available"],
         cfg!(any(unix, windows))
@@ -34,7 +34,7 @@ fn truthful_capabilities() {
         cfg!(windows)
     );
     let formats = json(&run(&["formats", "--json"]));
-    assert_eq!(formats["conversion_output"], serde_json::json!([]));
+    assert_eq!(formats["conversion_output"], serde_json::json!(["html"]));
     assert_eq!(formats["validation"], serde_json::json!([]));
     assert_eq!(
         formats["detection_method"],

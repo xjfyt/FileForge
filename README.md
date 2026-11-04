@@ -1,6 +1,6 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；不是已完成的文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；另提供显式 CSV/TSV → HTML 转换切片，并非通用文件转换器。
 
 ## 当前能做什么
 
@@ -10,13 +10,13 @@
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
-- 接受转换规划请求，明确返回 `unsupported`，不创建输出。
+- 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
 - 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；另保留有限编号/主样式声明，不解析样式继承或可见性，不生成列表标签；不支持的内容使整个提取失败。
 
-**尚未实现：** 任何格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+**尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 ## 快速开始
 
@@ -48,23 +48,24 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 | 命令 | 用途 | 关键限制 |
 | --- | --- | --- |
-| `capabilities` | 报告真实能力和限制 | 转换列表为空 |
+| `capabilities` | 报告真实能力和限制 | 目前只提供 CSV/TSV → HTML |
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
-| `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |
+| `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
+| `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | stdout only；`--json` 返回报告和 html 字段；[完整边界](docs/html-conversion.md) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
-`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
+`convert` 普通模式的 stdout 只有完整 HTML，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 探测、子集提取或能力/格式查询成功；探测成功不表示文件有效 |
+| `0` | 探测、子集提取、支持的转换/规划或能力/格式查询成功；探测成功不表示文件有效 |
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数、批量边界或提取语法错误 |
-| `3` | 输入探测成功，但没有转换引擎；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
+| `3` | 输入探测成功，但没有显式支持的转换路线；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
 | `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 

@@ -194,7 +194,7 @@ fn malformed_unsupported_and_security_emit_no_workbook() {
     assert!(json(&out)["workbook"].is_null());
 }
 #[test]
-fn discovery_lists_bounded_xlsx_without_conversions() {
+fn discovery_lists_bounded_xlsx_without_xlsx_conversions() {
     let dir = tempfile::tempdir().unwrap();
     for cmd in ["formats", "capabilities"] {
         let out = run(dir.path(), &["--json", cmd]);
@@ -209,7 +209,10 @@ fn discovery_lists_bounded_xlsx_without_conversions() {
         caps["xlsx_extraction_limits"]["max_json_bytes"],
         16 * 1024 * 1024
     );
-    assert_eq!(caps["conversions"], serde_json::json!([]));
+    assert_eq!(
+        caps["conversions"][0]["from"],
+        serde_json::json!(["csv", "tsv"])
+    );
 }
 #[cfg(unix)]
 #[test]

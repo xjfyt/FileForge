@@ -3,6 +3,7 @@ mod container;
 pub mod delimited;
 pub mod docx;
 mod hash;
+pub mod html;
 pub mod output;
 #[cfg(windows)]
 mod windows;
@@ -431,7 +432,7 @@ pub fn plan(policy: &Policy, path: &Path, target: &str) -> Report {
         report.exit_code = 3;
         report.diagnostics.push(Diagnostic {
             code: "no_conversion_engine".into(),
-            message: "This foundation has no conversion engine. No output was created.".into(),
+            message: "No conversion route was selected. CSV/TSV to HTML requires an explicit dialect. No output was created.".into(),
         });
     }
     report

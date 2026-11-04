@@ -57,3 +57,7 @@ XLSX 支持按精确工作表名称/一基索引与 A1 矩形选择返回的稀�
 DOCX 简单 `w:hyperlink` 的显示文字并入段落，目标/模式/anchor 独立保留为 `document.hyperlinks`；全局段落索引包含表格内段落，范围使用段落内 UTF-8 字节偏移。目标不被访问、URL 安全不获保证，Markdown 不生成实时链接。外部正文超链接是有限例外，不表示支持其他外部关系。目标可能含敏感参数，JSON/非 JSON 报告不脱敏。
 
 DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式和文档默认声明、直接段落编号及样式引用。null 不代表默认值，numId=0 保留编号抑制声明；不求解继承/有效样式，不生成编号标签。定义、实例、主样式各限 1024 条，保留字符串合计限 1 MiB，层号为 0–8。图片项目符号、自定义/未知编号格式和编号修订超出子集。
+
+## 显式 CSV/TSV → HTML
+
+`convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，stdout only，无输出文件；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
