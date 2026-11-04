@@ -89,3 +89,5 @@ DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式�
 `extract --format pptx` 按 presentation 关系顺序保留幻灯片（含空白/隐藏页），返回局部普通文本和简单矩形表格；形状按 XML 顺序，不是视觉顺序。不合并母版/版式/主题文字，不解析占位符继承、可见性、样式或列表标签，不渲染。局部动态字段、图表/图示、媒体、备注/批注、对象、超链接及外部关系等整体拒绝。支持有限子集不代表完整 PPTX 支持或完整提取。4 MiB 输入、256 页、32 MiB 总解压、16 MiB CLI 输出；详见[PPTX 契约](pptx-extraction.md)。
 
 PPTX 局部图片仅支持包内 image 关系且声明 PNG/JPEG 的引用：picture block 保留未信任名称/title/description 和包内目标，text 使用固定缺失内容标记。声明类型不是图片载荷验证；不解码、导出或 OCR。链接/外部图片和不支持的 MIME/图片扩展整体拒绝，图片元数据总字符串限 1 MiB，并计入形状预算。
+
+DOCX `extract --to text|md` 可输出上述已存储正文的选定表示：raw/JSON stdout 或显式实验性不覆盖文件保存，精确内容摘要随对应报告提供。内容最多 8 MiB、报告最多 16 MiB；不输出结构块/链接目标/编号声明，不生成列表标签，也不是 Word 渲染或通用 Markdown 转换。详见[DOCX 输出合同](docx-extraction.md)。

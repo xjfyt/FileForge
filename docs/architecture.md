@@ -111,6 +111,8 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 <a id="xlsx-表格转换流程"></a>
 
+DOCX `--to text|md` 在完整解析后选定原有字符串，raw stdout 不附换行、警告/摘要到 stderr；JSON 顶层 text/markdown 加 output_format/output_sha256，不含完整 document。显式 output-root/output 复用实验性不覆盖发布，文件不混入回执，确认发布摘要在 publication.sha256。8 MiB 内容/16 MiB 报告预算，不恢复样式、可见性或列表标签。详见[DOCX 输出合同](docx-extraction.md)。
+
 ## 八、XLSX 表格转换流程
 
 `xlsx_table::convert` 先通过 `xlsx::extract_selected` 完整验证工作簿、选择明确的一张工作表，再生成受行/列/矩形格数/编码输出预算约束的 CSV/TSV/HTML。源格保持稀疏映射，编码时遍历已准入矩形；两遍渲染先精确计量再分配完整内容，不在成功前写 stdout。公式仅取缓存，缺失缓存（含所选数组范围未存储成员）拒绝；CSV/TSV 文本默认拒绝公式式内容，显式 preserve 不净化。报告增加 conversion 而非 workbook，具体行为与信息损失见[转换契约](xlsx-table-conversion.md)。

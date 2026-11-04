@@ -80,7 +80,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 ## 五、报告与输出
 
-成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。`outputs` 仍为空，不创建输出文件。`document` 包含：
+成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。未选择 `--to` 时 `outputs` 为空，不创建输出文件，`document` 包含：
 
 - `format`：`docx`。
 - `blocks`：顺序数组，段落为 `{"kind":"paragraph","text":"..."}`；表格为 `{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
@@ -91,9 +91,31 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 Markdown 不是严格的显示保真格式：空段落、连续空格、TAB 和前导缩进在渲染器中可能折叠、归一化或被解释为代码块；HTML 表格还取决于渲染器是否允许 HTML。需要解析后的源文本字符时使用 `blocks` 或 `text`，不要从渲染后的 Markdown 还原。
 
-`--json` 返回完整报告。非 JSON 模式先给出子集限制说明，再输出同一 JSON 报告，并不是纯文本或独立 Markdown 导出。尚无 `--to md|text` 或 `--out` 工作流。
+未选择 `--to` 时，`--json` 返回完整报告，非 JSON 模式先给出子集限制说明再输出同一 JSON 报告。显式选择下面的输出表示可导出原有 text 或 markdown 字段；不扩展解析子集。
 
 <a id="预算与安全边界"></a>
+
+### 1、显式 text / md 输出
+
+```sh
+cargo run --locked -p fileforge-cli -- --root /path/to/files extract sample.docx --format docx --to text
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract sample.docx --format docx --to md
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract sample.docx --format docx --to text --output-root /path/to/output --output body.txt
+```
+
+`--to` 只接受 DOCX 的 text/md；JSON 仍由全局 `--json` 控制。文件输出必须同时给出 `--output-root`、`--output` 和 `--to`，根目录须已存在，文件名为单一叶名称。不提供 `--out` 别名，不按扩展名选择格式。完整子集仍先解析，选择 text 不跳过 Markdown/元数据解析或其预算。
+
+- **raw stdout：** 精确写出选中的 UTF-8 字符串，不附加换行、BOM 或 JSON 包装。限制警告到 stderr；写出并 flush 后，stderr 输出 `Output SHA-256: ...`。失败不输出部分解析结果，stdout I/O 错误仍可能截断。丢弃 stderr 会丢失警告和摘要。
+- **JSON stdout：** 普通报告加 `output_format=text|md`，内容在顶层 `text` 或 `markdown`。没有完整 document/blocks/hyperlinks/numbering。成功带 `output_sha256`；普通失败内容 null、无摘要，序列化超限为顶层错误信封。
+- **文件模式：** 文件只有相同精确内容，stdout 仅给元数据完成报告（JSON 或人类可读），不再复制正文。复用[实验性不覆盖输出](atomic-output.md)的平台、文件系统与目录权限约束；已有目标不覆盖，解析失败不发布。JSON `conversion` 是复用回执字段，含 format、representation 和 rendering_performed=false，不表示 Word 渲染。
+
+摘要覆盖选定表示的原始 UTF-8 字节，不含警告、JSON 转义/包装/最终换行或回执。文件确认发布时为 `publication.sha256`，raw 为 stderr 摘要，JSON stdout 为 `output_sha256`。摘要不是源文件哈希、来源认证、完整提取证明或持久性保证；空输出可有标准空字节摘要。
+
+文件已发布但目录持久性未确认时为 `published_not_durable`、退出 1，仍有已发布字节和摘要；`publication_unknown` 的发布状态/字节数为 null、无摘要，不能盲目重试或删除。Windows/macOS 确认发布仍遵循未确认目录持久性合同。完整语义见输出契约，不把非零退出一概理解为“没有文件”。
+
+**格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor 和编号/主样式声明，`docx_selected_representation` 警告明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
+
+每份内容最多 8 MiB，JSON/文件完成报告最多 16 MiB（含最终换行）。JSON 转义膨胀可先触发报告上限；文件报告不再嵌入正文，但在发布前仍做报告预算检查。所有原提取预算不变。`formats.docx_output_targets` 列出 text/md，命令仍是 extract，不将其列为通用 convert 路线。
 
 ## 六、预算与安全边界
 

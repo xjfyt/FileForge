@@ -332,3 +332,200 @@ fn docx_invalid_numbering_never_leaks_partial_text() {
     assert!(json(&out)["document"].is_null());
     assert!(!String::from_utf8(out.stdout).unwrap().contains("prefix"));
 }
+
+#[test]
+fn explicit_docx_outputs_are_exact_hashed_and_keep_default_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = fixture("<w:p><w:r><w:t># 雪 &lt;script&gt; &amp; [link]</w:t><w:tab/><w:t>end</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+    std::fs::write(dir.path().join("doc"), &bytes).unwrap();
+    let default = json(&run(
+        dir.path(),
+        &["--json", "extract", "doc", "--format", "docx"],
+    ));
+    assert!(default.get("output_format").is_none());
+    for (target, field) in [("text", "text"), ("md", "markdown")] {
+        let expected = default["document"][field].as_str().unwrap();
+        let raw = run(
+            dir.path(),
+            &["extract", "doc", "--format", "docx", "--to", target],
+        );
+        assert!(raw.status.success());
+        assert_eq!(raw.stdout, expected.as_bytes());
+        let digest = fileforge_core::sha256_bytes(&raw.stdout);
+        let diagnostics = String::from_utf8(raw.stderr).unwrap();
+        assert!(diagnostics.contains("not visible/rendered text"));
+        assert!(diagnostics.contains(&format!("Output SHA-256: {digest}")));
+        let structured = run(
+            dir.path(),
+            &[
+                "--json", "extract", "doc", "--format", "docx", "--to", target,
+            ],
+        );
+        assert!(structured.status.success());
+        assert!(structured.stderr.is_empty());
+        let value = json(&structured);
+        assert_eq!(value["output_format"], target);
+        assert_eq!(value[field], expected);
+        assert_eq!(value["output_sha256"], digest);
+        assert!(value.get("document").is_none());
+        assert!(value["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["code"] == "docx_selected_representation"
+                && warning["message"].as_str().unwrap().contains("are omitted")));
+    }
+    assert_eq!(std::fs::read(dir.path().join("doc")).unwrap(), bytes);
+}
+
+#[test]
+fn explicit_docx_failures_emit_no_artifact_and_validate_before_access() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("bad"),
+        fixture("<w:p><w:r><w:t>prefix must not leak</w:t></w:r></w:p><w:altChunk/>"),
+    )
+    .unwrap();
+    for target in ["text", "md"] {
+        let raw = run(
+            dir.path(),
+            &["extract", "bad", "--format", "docx", "--to", target],
+        );
+        assert!(!raw.status.success());
+        assert!(raw.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&raw.stderr).contains("prefix must not leak"));
+        let structured = json(&run(
+            dir.path(),
+            &[
+                "--json", "extract", "bad", "--format", "docx", "--to", target,
+            ],
+        ));
+        assert!(structured.get("output_sha256").is_none());
+        assert!(structured[if target == "md" { "markdown" } else { "text" }].is_null());
+    }
+    for format in ["csv", "tsv", "xlsx", "pptx"] {
+        let raw = run(
+            dir.path(),
+            &["extract", "missing", "--format", format, "--to", "text"],
+        );
+        assert_eq!(raw.status.code(), Some(2));
+        assert!(raw.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&raw.stderr).contains("requires --format docx"));
+    }
+    let raw = run(
+        &dir.path().join("missing-root"),
+        &["extract", "missing", "--format", "docx", "--to", "text"],
+    );
+    assert!(!raw.status.success());
+    assert!(raw.stdout.is_empty());
+}
+
+#[test]
+fn explicit_docx_file_output_preserves_exact_bytes_or_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("doc"),
+        fixture("<w:p><w:r><w:t>雪 &amp; safe</w:t></w:r></w:p>"),
+    )
+    .unwrap();
+    for target in ["text", "md"] {
+        let name = format!("out.{target}");
+        let raw = run(
+            dir.path(),
+            &["extract", "doc", "--format", "docx", "--to", target],
+        );
+        let published = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "doc",
+                "--format",
+                "docx",
+                "--to",
+                target,
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                &name,
+            ],
+        );
+        let receipt = json(&published);
+        assert!(!receipt["warnings"].as_array().unwrap().is_empty());
+        let destination = dir.path().join(&name);
+        if destination.exists() {
+            assert_eq!(receipt["publication"]["published"], true);
+            let state = receipt["publication"]["state"].as_str().unwrap();
+            assert!(matches!(state, "published" | "published_not_durable"));
+            assert_eq!(
+                published.status.code(),
+                Some(if state == "published" { 0 } else { 1 })
+            );
+            assert_eq!(std::fs::read(&destination).unwrap(), raw.stdout);
+            assert_eq!(
+                receipt["publication"]["sha256"],
+                fileforge_core::sha256_bytes(&raw.stdout)
+            );
+            assert!(receipt.get("text").is_none());
+            assert!(receipt.get("markdown").is_none());
+            let collision = run(
+                dir.path(),
+                &[
+                    "--json",
+                    "extract",
+                    "doc",
+                    "--format",
+                    "docx",
+                    "--to",
+                    target,
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    &name,
+                ],
+            );
+            assert!(!collision.status.success());
+            assert_eq!(std::fs::read(destination).unwrap(), raw.stdout);
+        } else {
+            assert!(!published.status.success());
+            assert_eq!(receipt["publication"]["published"], false);
+            assert_eq!(receipt["publication"]["state"], "not_published");
+            assert!(receipt["publication"]["sha256"].is_null());
+        }
+    }
+}
+
+#[test]
+fn unsupported_docx_never_publishes_selected_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("bad"),
+        fixture("<w:p><w:r><w:t>must not publish</w:t></w:r></w:p><w:altChunk/>"),
+    )
+    .unwrap();
+    for target in ["text", "md"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "bad",
+                "--format",
+                "docx",
+                "--to",
+                target,
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                "out",
+            ],
+        );
+        assert!(!out.status.success());
+        let value = json(&out);
+        assert_eq!(value["publication"]["state"], "not_published");
+        assert_eq!(value["publication"]["published"], false);
+        assert!(value["publication"]["sha256"].is_null());
+        assert!(!dir.path().join("out").exists());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("must not publish"));
+    }
+}
