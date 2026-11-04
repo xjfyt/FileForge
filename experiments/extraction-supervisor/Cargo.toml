@@ -1,0 +1,11 @@
+[package]
+name = "fileforge-extraction-supervisor-experiment"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "0.2"
+anydoc = "=0.2.4"
+
+[workspace]

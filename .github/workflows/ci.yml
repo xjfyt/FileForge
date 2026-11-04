@@ -48,3 +48,23 @@ jobs:
       - name: Require native atomic no-replace publication
         run: |
           cargo test -p fileforge-core --locked output:: -- --nocapture
+
+  extraction-supervisor-linux:
+    name: Experimental extraction supervisor (trusted fixtures only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: experiments/extraction-supervisor
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust tools
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+      - name: Check experimental supervisor formatting
+        run: cargo fmt --check
+      - name: Lint experimental supervisor
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test bounded lifecycle and original fixtures
+        run: cargo test --locked
