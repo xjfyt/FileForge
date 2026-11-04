@@ -35,10 +35,11 @@ fn docx_selected_output_discovery_is_precise() {
         value["docx_output_targets"],
         serde_json::json!(["text", "md"])
     );
-    // These remain extraction targets, not new `convert` routes.
+    assert_eq!(value["docx_conversion_output"], serde_json::json!(["html"]));
+    // Text/Markdown remain extraction targets; DOCX conversion is HTML only.
     assert_eq!(
         value["conversion_input"],
-        serde_json::json!(["csv", "tsv", "xlsx"])
+        serde_json::json!(["csv", "tsv", "xlsx", "docx"])
     );
 }
 #[test]

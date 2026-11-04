@@ -99,6 +99,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
 | `convert <input> --format csv\|tsv --to csv\|tsv` | 显式分隔符转换或同方言规范化 | UTF-8 无 BOM、全字段引用、CRLF 记录；默认拒绝公式样文本（包括负数文本），不静默改值；[合同](docs/delimited-conversion.md) |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
+| `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
 | `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 

@@ -3,6 +3,7 @@ mod container;
 pub mod delimited;
 pub mod delimited_table;
 pub mod docx;
+pub mod docx_html;
 mod hash;
 pub mod pptx;
 pub use hash::sha256_bytes;

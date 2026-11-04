@@ -235,3 +235,16 @@ fileforge --root /path/to/files --json extract document.docx --format docx --inc
 所有辅助部件共享最多 10000 个字段、1 MiB 指令元数据；每条指令最多 256 UTF-8 字节，拆成多个 run 不重置上限。缓存计入既有全篇 text/Markdown 预算，字段和标记也计入全篇 XML 节点预算，因此实际可接受数量还受其他预算限制。共享部件仍只解析/计量一次，任何超限整体失败。
 
 非法次序、重复边界、嵌套或跨段落域、字段内非 run 节点、未知指令/开关、无缓存、未知字段属性、无效布尔值及不支持的缓存内容均拒绝。仅 begin 允许 fldLock/dirty，instrText 和缓存 w:t 仅允许合法 xml:space。`fldSimple`、小写/其他指令拼写、复杂字段中的链接/嵌入内容仍未支持；不以“常见 PAGE 支持”宣称全部 Word 域兼容或完整页面提取。
+
+## DOCX → 独立离线 HTML
+
+`fileforge --root ./inputs convert report.docx --format docx --to html` 将同一严格正文子集转换为 UTF-8 独立 HTML。`--json` 返回 `html`、`output_sha256` 和报告；裸 stdout 只有产物，警告和摘要在 stderr。可使用既有成对 `--output-root` / `--output`，不覆盖发布的平台、文件系统及持久性限制完全沿用[发布契约](atomic-output.md)。这不是 Word 渲染或视觉保真转换。
+
+- 正文按 XML 顺序输出 `<p>` 和简单矩形 `<table><tbody>`；每个表格单元格保留独立段落，不发明表头。空段落保留；缺少行或单元格的空表结构仍由现有解析器拒绝。没有自动标题或列表标签。
+- 全部源文本只进入文本节点，`& < > " '` 转义，CR 编码为字符引用，LF/TAB 保留；固定 CSS `white-space:pre-wrap` 只帮助呈现文本，不恢复原格式。浏览器空段落、空白及换行的视觉表现不保证与 Word 一致。
+- 固定 CSP 为 `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`；仅包含固定内联 CSS，不生成脚本、活动超链接、嵌入图片、表单或远程资源。超链接显示文字仍保留，但目标和书签、编号/样式及换页来源元数据不进入 HTML。URL 字符串作为普通文本不会被转换成链接。CSP 不是源文本转义的替代，亦不保证浏览器扩展不改变页面行为。
+- 不恢复分页、分栏、样式、编号、可见性或视觉阅读顺序；显式源换页/分栏仍只是提取器的 LF 替代。可能包含未解析继承样式下的隐藏文本。仅支持默认正文提取子集；不接受 `--include-headers-footers`，有页眉/页脚或其他默认不支持结构仍整体失败。
+- 既有 ZIP/XML、4 MiB 输入及正文预算不变；提取器先完整生成其受限正文表示，再整体转换，所有段落和表格共享 **16 MiB HTML** 上限，转义后字节计入预算；JSON 上限 **32 MiB**。失败不返回部分 HTML，且不发布文件。stdout 的操作系统写入错误仍不能回滚已写入的字节。HTML 不是 Unicode/终端内容净化器。
+- 只接受 `--to html`；`--sheet` / `--sheet-index` / `--range` / `--value-policy` 等不适用参数明确拒绝，不静默忽略。
+
+`fileforge --root ./inputs verify report.docx --format docx --to html --against report.html --json` 从同一受限已打开源句柄重新生成完整 HTML，逐字节比较另一文件并报告两者 SHA-256；不输出重生成内容、不写文件。匹配退出 0，不同退出 6，来源与对照文件同身份、超限或解析失败不返回比较证据。仍是当前版本与明确参数的可重复字节检查，不是语义/视觉/Office 验证，也不是锁定快照；对照文件限 `min(--max-bytes,16 MiB)`。

@@ -101,3 +101,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 ## 八、实验性 MCP 暴露范围
 
 可选、默认关闭的 mcp feature 仅把 fileforge_capabilities、fileforge_inspect、fileforge_plan 暴露为 stdio 工具。MCP inspect 与本表探测范围相同，不验证完整格式；MCP plan 不执行转换，标签不表示支持路线。extract/convert/verify/文件发布/媒体/PDF 渲染均未通过 MCP 暴露；不能把 CLI 能力矩阵直接当成 MCP 工具矩阵。显式启动 root、协议/并发/会话预算和取消限制见[MCP 契约](mcp-stdio.md)，最终跨平台验收仍待补证。
+
+`convert --format docx --to html` 与同路线 `verify` 已支持：严格正文子集的离线独立 HTML，保留段落与简单表格，源文字全部转义且不生成活动外链/嵌入；不恢复样式、编号或分页，不是 Office 视觉转换。HTML 16 MiB、JSON 32 MiB，仍受 DOCX 共同解析预算限制，详见[DOCX 转换契约](docx-extraction.md#docx--独立离线-html)。

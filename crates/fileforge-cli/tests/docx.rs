@@ -428,17 +428,17 @@ fn explicit_docx_file_output_preserves_exact_bytes_or_fails_closed() {
         fixture("<w:p><w:r><w:t>雪 &amp; safe</w:t></w:r></w:p>"),
     )
     .unwrap();
-    for target in ["text", "md"] {
+    for (command, target) in [("extract", "text"), ("extract", "md"), ("convert", "html")] {
         let name = format!("out.{target}");
         let raw = run(
             dir.path(),
-            &["extract", "doc", "--format", "docx", "--to", target],
+            &[command, "doc", "--format", "docx", "--to", target],
         );
         let published = run(
             dir.path(),
             &[
                 "--json",
-                "extract",
+                command,
                 "doc",
                 "--format",
                 "docx",
@@ -468,11 +468,12 @@ fn explicit_docx_file_output_preserves_exact_bytes_or_fails_closed() {
             );
             assert!(receipt.get("text").is_none());
             assert!(receipt.get("markdown").is_none());
+            assert!(receipt.get("html").is_none());
             let collision = run(
                 dir.path(),
                 &[
                     "--json",
-                    "extract",
+                    command,
                     "doc",
                     "--format",
                     "docx",
@@ -930,4 +931,162 @@ fn auxiliary_page_field_uses_only_stale_stored_cache_and_reports_source() {
         assert!(!out.status.success());
         assert!(json(&out)["document"].is_null());
     }
+}
+
+#[test]
+fn docx_offline_html_conversion_and_exact_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"<w:p><w:r><w:t>&lt;script&gt;雪😀&amp;&quot;'&#13;</w:t><w:br/></w:r><w:hyperlink r:id="link"><w:r><w:t>label</w:t></w:r></w:hyperlink></w:p><w:tbl><w:tr><w:tc><w:p/><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let bytes = fixture_with_relationships(
+        body,
+        r#"<Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="javascript:alert(1)?secret=yes" TargetMode="External"/>"#,
+    );
+    std::fs::write(dir.path().join("doc"), &bytes).unwrap();
+    let args = ["convert", "doc", "--format", "docx", "--to", "html"];
+    let output = run(dir.path(), &args);
+    assert_eq!(output.status.code(), Some(0), "{:?}", output);
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(warnings.contains("docx_html_subset"));
+    assert!(warnings.contains("inherited hidden text"));
+    assert!(warnings.contains("Output SHA-256"));
+    let html = String::from_utf8(output.stdout.clone()).unwrap();
+    assert!(html.starts_with("<!doctype html>\n"));
+    assert!(html.contains("&lt;script&gt;雪😀&amp;&quot;&#39;&#13;\nlabel"));
+    assert!(html.contains("<td><p></p>\n<p>cell</p>\n</td>"));
+    for forbidden in ["<script>", "javascript:", "secret=yes", "href=", "src="] {
+        assert!(!html.contains(forbidden));
+    }
+    assert!(html.contains("default-src 'none'"));
+    let mut json_args = args.to_vec();
+    json_args.push("--json");
+    let report = json(&run(dir.path(), &json_args));
+    assert_eq!(report["html"], html);
+    assert_eq!(
+        report["output_sha256"],
+        fileforge_core::sha256_bytes(&output.stdout)
+    );
+    assert_eq!(report["requested_target"], "html");
+    std::fs::write(dir.path().join("artifact.html"), &output.stdout).unwrap();
+    let verify = [
+        "verify",
+        "doc",
+        "--format",
+        "docx",
+        "--to",
+        "html",
+        "--against",
+        "artifact.html",
+        "--json",
+    ];
+    let matched = run(dir.path(), &verify);
+    assert_eq!(matched.status.code(), Some(0));
+    assert_eq!(json(&matched)["verification"]["matches"], true);
+    std::fs::write(dir.path().join("artifact.html"), format!("{html}x")).unwrap();
+    let mismatched = run(dir.path(), &verify);
+    assert_eq!(mismatched.status.code(), Some(6));
+    assert_eq!(json(&mismatched)["verification"]["matches"], false);
+    let same = run(
+        dir.path(),
+        &[
+            "verify",
+            "doc",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--against",
+            "doc",
+            "--json",
+        ],
+    );
+    assert_eq!(same.status.code(), Some(4));
+    assert!(json(&same)["verification"].is_null());
+    assert_eq!(std::fs::read(dir.path().join("doc")).unwrap(), bytes);
+}
+
+#[test]
+fn docx_html_invalid_options_and_content_emit_no_partial_artifact() {
+    let dir = tempfile::tempdir().unwrap();
+    for extra in [
+        vec!["--to", "csv"],
+        vec!["--to", "tsv"],
+        vec!["--to", "html", "--sheet-index", "1"],
+        vec!["--to", "html", "--range", "A1"],
+        vec!["--to", "html", "--value-policy", "preserve"],
+        vec!["--to", "html", "--include-headers-footers"],
+    ] {
+        let mut args = vec!["convert", "missing", "--format", "docx"];
+        args.extend(extra);
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2), "{:?}", args);
+        assert!(out.stdout.is_empty());
+    }
+    for body in [
+        "<w:p><w:r><w:t>prefix</w:t><w:drawing/></w:r></w:p>",
+        "<w:tbl/>",
+        "<w:tbl><w:tr/></w:tbl>",
+    ] {
+        std::fs::write(dir.path().join("doc"), fixture(body)).unwrap();
+        let out = run(
+            dir.path(),
+            &["convert", "doc", "--format", "docx", "--to", "html"],
+        );
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let out = run(
+            dir.path(),
+            &[
+                "convert", "doc", "--format", "docx", "--to", "html", "--json",
+            ],
+        );
+        assert!(json(&out)["html"].is_null());
+        assert!(json(&out)["output_sha256"].is_null());
+    }
+    std::fs::write(dir.path().join("doc"), fixture("<w:p/>")).unwrap();
+    let out = run(
+        dir.path(),
+        &["convert", "doc", "--format", "docx", "--to", "html"],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8(out.stdout).unwrap().contains("<p></p>"));
+}
+
+#[test]
+fn docx_html_escape_expansion_is_bounded_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    // Apostrophes do not expand in XML or the existing plain/Markdown representations,
+    // but their HTML entity is five bytes. The source remains below 4 MiB.
+    let text = "'".repeat(60_000);
+    let body = format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>").repeat(57);
+    let bytes = fixture(&body);
+    assert!(bytes.len() < 4 * 1024 * 1024);
+    std::fs::write(dir.path().join("doc"), bytes).unwrap();
+    let raw = run(
+        dir.path(),
+        &["convert", "doc", "--format", "docx", "--to", "html"],
+    );
+    assert_eq!(raw.status.code(), Some(4));
+    assert!(raw.stdout.is_empty());
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "doc",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "out.html",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(!dir.path().join("out.html").exists());
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("DOCX HTML exceeds"));
 }

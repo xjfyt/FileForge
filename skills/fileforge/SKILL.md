@@ -13,6 +13,7 @@ Run `fileforge --json capabilities` and the relevant subcommand's `--help` again
 
 - `inspect` probes a regular file; `--sha256` optionally hashes its full bytes.
 - `batch` inspects explicit paths only, preserving their order.
+- `convert --format docx --to html` creates inert offline HTML from supported body paragraphs/tables; `verify` supports this exact route. No active links, external resources, style/numbering/pagination reconstruction or visual fidelity. See the DOCX contract.
 - `extract --format csv|tsv|xlsx|docx|pptx` returns the supported stored-data subset.
 - `convert` supports CSV/TSV → CSV/TSV/HTML and one explicitly selected XLSX sheet → CSV/TSV/HTML only.
 - `plan` validates explicit CSV/TSV → HTML without publishing; it does not validate XLSX conversion and is not a converter.
