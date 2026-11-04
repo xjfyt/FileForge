@@ -24,7 +24,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify documentation guard negative controls
+      - name: Install pinned workflow YAML validator
+        run: python -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Validate all workflow YAML, including this workflow
+        run: python -O scripts/check_workflows.py
+      - name: Verify documentation and workflow guard negative controls
         run: python -O -m unittest discover -s tests/doc_integrity -p 'test_*.py'
       - name: Check document identities, duplicates and local links
         run: python -O scripts/check_docs.py

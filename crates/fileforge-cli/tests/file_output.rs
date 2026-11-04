@@ -52,26 +52,55 @@ fn supported(dir: &Path) -> bool {
         Err(e) => panic!("unexpected output probe error: {e}"),
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn output_file_contains_artifact_and_report_contains_only_metadata() {
     let input = tempfile::tempdir().unwrap();
     let output = tempfile::tempdir().unwrap();
+    #[cfg(target_os = "linux")]
     if !supported(output.path()) {
         return;
     }
     std::fs::write(input.path().join("input"), "PRIVATE_CELL,<script>\n001,雪").unwrap();
     let result = run(input.path(), output.path(), "table.html".as_ref(), &[]);
-    assert!(
-        result.status.success(),
+    assert_eq!(
+        result.status.code(),
+        Some(if cfg!(windows) { 1 } else { 0 }),
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
     assert!(result.stderr.is_empty());
     let report = value(&result);
-    assert_eq!(report["publication"]["state"], "published");
+    assert_eq!(
+        report["publication"]["state"],
+        if cfg!(windows) {
+            "published_not_durable"
+        } else {
+            "published"
+        }
+    );
+    assert_eq!(
+        report["publication"]["backend"],
+        if cfg!(windows) {
+            "windows_ntfs_atomic_no_replace"
+        } else {
+            "linux_atomic_no_replace"
+        }
+    );
+    assert_eq!(report["publication"]["file_sync_completed"], true);
+    if cfg!(windows) {
+        assert_eq!(report["publication"]["durability"], "unconfirmed");
+        assert!(report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "output_published_not_durable"));
+    }
     assert_eq!(report["publication"]["published"], true);
-    assert_eq!(report["publication"]["directory_sync_completed"], true);
+    assert_eq!(
+        report["publication"]["directory_sync_completed"],
+        !cfg!(windows)
+    );
     assert_eq!(
         report["outputs"][0],
         output.path().join("table.html").to_str().unwrap()
@@ -98,8 +127,19 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
         .args(["--output", "text.html"])
         .output()
         .unwrap();
-    assert!(result.status.success());
+    assert_eq!(
+        result.status.code(),
+        Some(if cfg!(windows) { 1 } else { 0 })
+    );
     assert!(String::from_utf8_lossy(&result.stdout).contains("published"));
+    let text_artifact = std::fs::read(output.path().join("text.html")).unwrap();
+    assert_eq!(
+        std::fs::read(output.path().join("table.html")).unwrap(),
+        text_artifact
+    );
+    assert!(String::from_utf8_lossy(&result.stdout)
+        .contains(&fileforge_core::sha256_bytes(&text_artifact)));
+    assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 2);
     assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE_CELL"));
 }
 #[cfg(target_os = "linux")]
@@ -172,7 +212,7 @@ fn invalid_leaves_fail_and_native_non_unicode_leaf_is_lossless() {
     assert!(dir.path().join(name).is_file());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 #[test]
 fn unsupported_platform_never_creates_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,4 +340,59 @@ fn capabilities_distinguish_implementation_from_runtime_support() {
         report["file_publication"]["runtime_support"],
         "not_probed_requires_supported_kernel_filesystem_and_permissions"
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_cli_collisions_and_invalid_names_preserve_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input"), "a,b").unwrap();
+    std::fs::write(dir.path().join("existing"), "old").unwrap();
+    std::fs::hard_link(dir.path().join("input"), dir.path().join("hardlink")).unwrap();
+    std::fs::create_dir(dir.path().join("directory")).unwrap();
+    for name in ["input", "existing", "hardlink", "directory"] {
+        let result = run(dir.path(), dir.path(), name.as_ref(), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let report = value(&result);
+        assert_eq!(report["publication"]["state"], "not_published");
+        assert!(report["publication"].get("sha256").is_none());
+        // NTFS can report access denied for a directory collision rather than
+        // name collision. Both must remain definite non-publication failures.
+        let code = report["diagnostics"].as_array().unwrap().last().unwrap()["code"]
+            .as_str()
+            .unwrap();
+        if name == "directory" {
+            assert!(["output_exists", "output_io_error"].contains(&code));
+        } else {
+            assert_eq!(code, "output_exists");
+        }
+        assert_eq!(report["outputs"], serde_json::json!([]));
+    }
+    for name in [
+        "../escape",
+        "sub/out",
+        "sub\\out",
+        "out:stream",
+        "CON",
+        "trailing.",
+        "trailing ",
+    ] {
+        let result = run(dir.path(), dir.path(), name.as_ref(), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert_eq!(value(&result)["publication"]["published"], false);
+        assert!(value(&result)["publication"].get("sha256").is_none());
+    }
+    assert_eq!(std::fs::read(dir.path().join("input")).unwrap(), b"a,b");
+    assert_eq!(std::fs::read(dir.path().join("existing")).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
 }
