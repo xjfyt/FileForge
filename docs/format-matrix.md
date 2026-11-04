@@ -123,3 +123,7 @@ CSV/TSV `convert/verify --to md` 提供全文件转义 GFM 表格，生成列头
 XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidden/空表，统一 range 与值策略；全篇共享矩形/输出/报告预算，失败无部分产物。[全表 Markdown](xlsx-table-conversion.md#七全工作簿--保守-markdown)。
 
 显式 `extract --format text` 完整读取4MiB以内UTF-8子集（最多去一个首BOM，拒绝NUL/指定ASCII控制），非JSON打印ASCII化报告；`convert/verify --format text --to html|md` 提供离线惰性表示及精确核对，不推断编码/执行指令、不保证视觉或提示注入净化。[纯文本契约](plain-text.md)。
+
+## CSV/TSV → XLSX 文本工作簿增量
+
+实际生成固定 Sheet1 的明确 inlineStr 文本格，源字段含负数和公式式拼写均不生成公式；不推断类型、样式或视觉布局。要求显式二进制文件发布，不覆盖，不允许 stdout/JSON 包内容；支持确定性 ZIP 字节 verify。4 MiB 源、100000实际格、每格32767 UTF-16单位、8 MiB全部XML、16 MiB ZIP、1 MiB元数据回执。参差字段、空格/换行和消费者 OOXML 转义边界见[契约](delimited-xlsx.md)；额外强制按当前XLSX读取器4 MiB及XML等预算做内存回读与文本核对，失败无输出；写入器上限并非保证可达，不代表所有Excel版本兼容。

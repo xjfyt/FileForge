@@ -36,7 +36,7 @@ fn truthful_capabilities() {
     let formats = json(&run(&["formats", "--json"]));
     assert_eq!(
         formats["conversion_output"],
-        serde_json::json!(["csv", "tsv", "html", "md"])
+        serde_json::json!(["csv", "tsv", "html", "md", "xlsx"])
     );
     assert_eq!(formats["validation"], serde_json::json!([]));
     assert_eq!(

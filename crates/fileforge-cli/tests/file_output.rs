@@ -378,7 +378,11 @@ fn capabilities_distinguish_implementation_from_runtime_support() {
     assert_eq!(report["file_publication"]["persistence_guaranteed"], false);
     for conversion in report["conversions"].as_array().unwrap() {
         assert_eq!(
-            conversion["optional_file_destination"],
+            conversion[if conversion["destination"] == "file_only" {
+                "required_file_destination"
+            } else {
+                "optional_file_destination"
+            }],
             "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"
         );
     }

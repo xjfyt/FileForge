@@ -205,3 +205,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，用 `fileforge --root /absolute/trusted/directory serve mcp` 启动；必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
 仅提供 fileforge_capabilities、fileforge_inspect、fileforge_plan 三个只读工具，不暴露提取、转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。完整边界见[MCP 契约](docs/mcp-stdio.md)。`7fa6a23` 的默认/MCP 六目标 CI 已通过；该结果仅属于对应 SHA，不覆盖后续工作区修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。
+
+### CSV/TSV 生成文本 XLSX
+
+`convert table.csv --format csv --to xlsx --output-root /trusted/output --output table.xlsx` 生成固定 Sheet1、全部明确文本单元格；必须文件发布，无二进制 stdout。保留前导零和公式式文字，不生成公式，不做类型/视觉还原。复制粘贴/再次导出仍有解释风险，特殊 OOXML 转义有消费者差异。发布前强制现有受限读取器内存回读并核对文本，超其4 MiB/节点等预算则无输出。支持同参数 `verify --against table.xlsx`；预算、参差/空字段与限制见[文本 XLSX 契约](docs/delimited-xlsx.md)。

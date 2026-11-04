@@ -17,6 +17,9 @@ pub const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum Route {
+    DelimitedXlsx {
+        format: delimited::Delimiter,
+    },
     PlainText {
         target: plain_text::Target,
     },
@@ -185,85 +188,93 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
                 "comparison artifact exceeds input byte budget",
             ));
         }
-        let (converted_report, expected) = match route {
-            Route::PlainText { target } => {
-                let r = plain_text::convert_opened(policy, source, *target, Ok(source_file));
-                (r.report, r.conversion.map(|c| c.content))
-            }
-            Route::XlsxAllMarkdown {
-                range,
-                value_policy,
-            } => {
-                let r = xlsx_markdown::convert_opened(
-                    policy,
-                    source,
-                    range.clone(),
-                    *value_policy,
-                    Ok(source_file),
-                );
-                (r.report, r.conversion.map(|c| c.content))
-            }
-            Route::XlsxAllHtml { range } => {
-                let r = xlsx_html::convert_opened(policy, source, range.clone(), Ok(source_file));
-                (r.report, r.conversion.map(|c| c.content))
-            }
-            Route::PptxMarkdown { selection } => {
-                pptx_markdown::convert_opened(policy, source, selection, Ok(source_file))
-            }
-            Route::PptxHtml { selection } => {
-                pptx_html::convert_opened(policy, source, selection, Ok(source_file))
-            }
-            Route::DocxHtml => docx_html::convert_opened(policy, source, Ok(source_file)),
-            Route::DelimitedMarkdown {
-                format,
-                value_policy,
-            } => {
-                let r = delimited_markdown::convert_opened(
-                    policy,
-                    source,
-                    *format,
-                    *value_policy,
-                    Ok(source_file),
-                );
-                (r.report, r.conversion.map(|c| c.content))
-            }
-            Route::DelimitedHtml { format } => {
-                html::convert_opened(policy, source, *format, Ok(source_file))
-            }
-            Route::Delimited {
-                format,
-                target,
-                value_policy,
-            } => {
-                let r = delimited_table::convert_opened(
-                    policy,
-                    source,
-                    *format,
-                    *target,
-                    *value_policy,
-                    Ok(source_file),
-                );
-                (r.report, r.conversion.map(|c| c.content))
-            }
-            Route::Xlsx {
-                selection,
-                target,
-                value_policy,
-            } => {
-                let r = xlsx_table::convert_opened(
-                    policy,
-                    source,
+        let (converted_report, expected) = if let Route::DelimitedXlsx { format } = route {
+            let r = crate::delimited_xlsx::convert_opened(policy, source, *format, Ok(source_file));
+            (r.report, r.bytes)
+        } else {
+            let (text_report, text) = match route {
+                Route::DelimitedXlsx { .. } => unreachable!("handled binary route"),
+                Route::PlainText { target } => {
+                    let r = plain_text::convert_opened(policy, source, *target, Ok(source_file));
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+                Route::XlsxAllMarkdown {
+                    range,
+                    value_policy,
+                } => {
+                    let r = xlsx_markdown::convert_opened(
+                        policy,
+                        source,
+                        range.clone(),
+                        *value_policy,
+                        Ok(source_file),
+                    );
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+                Route::XlsxAllHtml { range } => {
+                    let r =
+                        xlsx_html::convert_opened(policy, source, range.clone(), Ok(source_file));
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+                Route::PptxMarkdown { selection } => {
+                    pptx_markdown::convert_opened(policy, source, selection, Ok(source_file))
+                }
+                Route::PptxHtml { selection } => {
+                    pptx_html::convert_opened(policy, source, selection, Ok(source_file))
+                }
+                Route::DocxHtml => docx_html::convert_opened(policy, source, Ok(source_file)),
+                Route::DelimitedMarkdown {
+                    format,
+                    value_policy,
+                } => {
+                    let r = delimited_markdown::convert_opened(
+                        policy,
+                        source,
+                        *format,
+                        *value_policy,
+                        Ok(source_file),
+                    );
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+                Route::DelimitedHtml { format } => {
+                    html::convert_opened(policy, source, *format, Ok(source_file))
+                }
+                Route::Delimited {
+                    format,
+                    target,
+                    value_policy,
+                } => {
+                    let r = delimited_table::convert_opened(
+                        policy,
+                        source,
+                        *format,
+                        *target,
+                        *value_policy,
+                        Ok(source_file),
+                    );
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+                Route::Xlsx {
                     selection,
-                    *target,
-                    *value_policy,
-                    Ok(source_file),
-                );
-                (r.report, r.conversion.map(|c| c.content))
-            }
+                    target,
+                    value_policy,
+                } => {
+                    let r = xlsx_table::convert_opened(
+                        policy,
+                        source,
+                        selection,
+                        *target,
+                        *value_policy,
+                        Ok(source_file),
+                    );
+                    (r.report, r.conversion.map(|c| c.content))
+                }
+            };
+            (text_report, text.map(String::into_bytes))
         };
         report = converted_report;
         if let Some(expected) = expected {
-            let evidence = compare(&mut actual, expected.as_bytes(), limit)?;
+            let evidence = compare(&mut actual, &expected, limit)?;
             if !evidence.matches {
                 report.status = "mismatch";
                 report.exit_code = 6;

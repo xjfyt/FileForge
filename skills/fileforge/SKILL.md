@@ -49,3 +49,9 @@ python3 skills/fileforge/scripts/validate_examples.py --binary target/debug/file
 ```
 
 The standard-library-only check creates disposable fixtures and checks observable conversion/verification contracts. It does not validate Office fidelity, platform publication, or every feature. It never writes into the input repository.
+
+## CSV/TSV to explicit-text XLSX
+
+Use `convert input.csv --format csv --to xlsx --output-root /trusted/output --output table.xlsx` (or explicit tsv). Binary XLSX is file-only, never stdout or JSON. Fixed Sheet1; every existing field is inlineStr, including empty strings, leading zeros, negative text and formula-like text. No formula nodes, links, type/header inference or rendering. Do not pass value-policy, sheet/range/all-sheets/slides. A strict 32767 UTF-16-unit per-cell cap applies in addition to source/table/XML/output/receipt budgets. Before publication, the existing XLSX reader must admit the in-memory ZIP under its 4 MiB and XML budgets and confirm exact strings/coordinates; otherwise no artifact is published. Writer caps are not a guaranteed reachable size. User-lowered max-bytes can still reject a generated file.
+
+Read the [contract](../../docs/delimited-xlsx.md): source quoting/BOM/record endings are not retained, ragged row widths are metadata, consumers may normalize empty cells and OOXML escapes. openpyxl inlineStr decoding differs for protected `_xHHHH_` literals. Copy/paste, editing or later CSV export may reinterpret text; it is not content trust, prompt-injection protection or privacy filtering. Use exact `verify --format csv --to xlsx --against existing.xlsx` within the input root, not an Excel/visual check. Follow the existing no-overwrite/durability receipt handling; never retry uncertain publication blindly.

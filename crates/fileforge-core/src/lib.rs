@@ -3,6 +3,7 @@ mod container;
 pub mod delimited;
 pub mod delimited_markdown;
 pub mod delimited_table;
+pub mod delimited_xlsx;
 pub mod docx;
 pub mod docx_html;
 pub mod docx_image;

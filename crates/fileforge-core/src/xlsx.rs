@@ -1064,7 +1064,7 @@ fn validate_style_index(
     }
     Ok(())
 }
-fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(budget());
     }
