@@ -27,10 +27,11 @@ the gate. Artifact access is still access to a copy of a binary.
   invent a license, copyright owner, or permission from the repository name or
   its private status.
 - Source-embedded notices and other bundled code need a complete review. Named
-  license files alone are not proof of coverage. Four concrete inline notices
-  already found are preserved: futures-channel's Dmitry Vyukov queue license,
-  schemars' copied regex utility MIT notice, serde_json's Alexander Huszagh
-  attribution, and chrono's John Nagle attribution.
+  license files alone are not proof of coverage. The inventory preserves 208 full notice files and 90 source-inline ranges,
+  including the original queue/regex licenses and source attributions. The
+  [source notice review](third-party-notice-review.md) records verified additions,
+  reproducible scanning and outstanding provenance/coverage limits. These
+  additions do not complete the review or clear its blocker.
 - Each target needs a native-runtime review, including the statically linked
   Windows CRT and compiler/runtime components. Copying Rust's notice report
   does not prove coverage of everything a native linker includes.
@@ -94,9 +95,10 @@ The initial inventory covers 109 registry archives, all SHA-256 verified against
 the workspace Cargo.lock. Target-filtered checks for both flavors resolved 85
 third-party packages on Linux/macOS and 84 on Windows. These are metadata checks
 on a Linux host, not native compilation or native runtime licensing validation.
-The unfiltered lock also includes r-efi without a standalone license file; it is
-not resolved for any of the six configured target graphs. If it becomes resolved,
-the collector will refuse to package it until its original notices are reviewed.
+The unfiltered lock also includes r-efi, whose original AUTHORS file contains
+license statements, the MIT text and copyright notices; that complete file is
+now inventoried. It is not resolved for any of the six configured target graphs.
+Future inclusion still requires review under the unchanged distribution gates.
 
 For each dependency update, obtain the official locked registry archive through
 Cargo, verify its lockfile checksum, inspect the manifest and source/bundled

@@ -34,3 +34,5 @@ jobs:
         run: python -O scripts/check_docs.py
       - name: Verify fail-closed license collector controls
         run: python scripts/test_package_licenses.py
+      - name: Verify license scanner controls
+        run: python -O scripts/test_scan_license_notices.py
