@@ -406,3 +406,226 @@ fn picture_metadata_cap_rejects_the_entire_presentation() {
         }
     }
 }
+
+#[test]
+fn selected_text_is_exact_hashed_and_keeps_default_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = archive(&parts(&[
+        (&shape("first &amp; &lt;tag&gt;\t雪"), false),
+        ("", true),
+        (&shape("last"), false),
+    ]));
+    std::fs::write(dir.path().join("deck"), &bytes).unwrap();
+    let default = json(&run(
+        dir.path(),
+        &["--json", "extract", "deck", "--format", "pptx"],
+    ));
+    assert!(default.get("output_format").is_none());
+    let expected = default["presentation"]["text"].as_str().unwrap();
+    assert!(expected.contains("[Slide 2 (hidden)]"));
+    let raw = run(
+        dir.path(),
+        &["extract", "deck", "--format", "pptx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, expected.as_bytes());
+    let digest = fileforge_core::sha256_bytes(&raw.stdout);
+    let stderr = String::from_utf8(raw.stderr).unwrap();
+    assert!(stderr.contains("pptx_subset:"));
+    assert!(stderr.contains("pptx_selected_representation:"));
+    assert!(stderr.contains(&format!("Output SHA-256: {digest}")));
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "extract", "deck", "--format", "pptx", "--to", "text",
+        ],
+    );
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let value = json(&out);
+    assert_eq!(value["output_format"], "text");
+    assert_eq!(value["text"], expected);
+    assert_eq!(value["output_sha256"], digest);
+    assert!(value.get("presentation").is_none());
+    assert!(value.get("markdown").is_none());
+    assert!(value["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "pptx_selected_representation"
+            && w["message"].as_str().unwrap().contains("are omitted")));
+    assert_eq!(std::fs::read(dir.path().join("deck")).unwrap(), bytes);
+}
+
+#[test]
+fn selected_text_picture_marker_does_not_expose_alt_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&picture_parts("UNTRUSTED_ALT_MARKER")),
+    )
+    .unwrap();
+    let raw = run(
+        dir.path(),
+        &["extract", "deck", "--format", "pptx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    assert_eq!(
+        raw.stdout,
+        b"[Slide 1]\n[Picture 1: image content not extracted]\n"
+    );
+    assert!(!String::from_utf8_lossy(&raw.stderr).contains("UNTRUSTED_ALT_MARKER"));
+}
+
+#[test]
+fn selected_text_rejects_unsupported_arguments_before_root_access() {
+    let dir = tempfile::tempdir().unwrap();
+    for tail in [
+        vec!["--to", "md"],
+        vec!["--to", "text", "--sheet", "S"],
+        vec!["--to", "text", "--sheet-index", "1"],
+        vec!["--to", "text", "--range", "A1"],
+    ] {
+        let mut args = vec!["extract", "missing", "--format", "pptx"];
+        args.extend(tail);
+        let root = dir.path().join("missing-root");
+        let raw = run(&root, &args);
+        assert_eq!(raw.status.code(), Some(2));
+        assert!(raw.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&raw.stderr).contains("invalid_arguments"));
+        args.insert(0, "--json");
+        let out = run(&root, &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stderr.is_empty());
+        assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+}
+
+#[test]
+fn selected_text_failure_never_emits_or_publishes_partial_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("bad"),
+        archive(&parts(&[
+            (&shape("PRIVATE_FIRST_SLIDE"), false),
+            ("<p:contentPart/>", false),
+        ])),
+    )
+    .unwrap();
+    let args = ["extract", "bad", "--format", "pptx", "--to", "text"];
+    let raw = run(dir.path(), &args);
+    assert!(!raw.status.success());
+    assert!(raw.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&raw.stderr).contains("PRIVATE_FIRST_SLIDE"));
+    let mut args = args.to_vec();
+    args.insert(0, "--json");
+    let out = run(dir.path(), &args);
+    assert!(!out.status.success());
+    let value = json(&out);
+    assert!(value["text"].is_null());
+    assert!(value.get("output_sha256").is_none());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_FIRST_SLIDE"));
+    args.extend([
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "out.txt",
+    ]);
+    let out = run(dir.path(), &args);
+    assert!(!out.status.success());
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(!dir.path().join("out.txt").exists());
+}
+
+#[test]
+fn selected_text_file_output_is_exact_and_never_overwrites() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&parts(&[(&shape("雪 &amp; safe"), false)])),
+    )
+    .unwrap();
+    let raw = run(
+        dir.path(),
+        &["extract", "deck", "--format", "pptx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    let args = [
+        "--json",
+        "extract",
+        "deck",
+        "--format",
+        "pptx",
+        "--to",
+        "text",
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "out.txt",
+    ];
+    let out = run(dir.path(), &args);
+    let value = json(&out);
+    let destination = dir.path().join("out.txt");
+    assert!(value.get("text").is_none());
+    assert!(!value["warnings"].as_array().unwrap().is_empty());
+    if destination.exists() {
+        assert_eq!(value["publication"]["published"], true);
+        let state = value["publication"]["state"].as_str().unwrap();
+        assert!(matches!(state, "published" | "published_not_durable"));
+        assert_eq!(
+            out.status.code(),
+            Some(if state == "published" { 0 } else { 1 })
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), raw.stdout);
+        assert_eq!(
+            value["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&raw.stdout)
+        );
+        let collision = run(dir.path(), &args);
+        assert!(!collision.status.success());
+        assert_eq!(json(&collision)["publication"]["published"], false);
+        assert_eq!(std::fs::read(destination).unwrap(), raw.stdout);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(value["publication"]["published"], false);
+        assert_eq!(value["publication"]["state"], "not_published");
+        assert!(value["publication"]["sha256"].is_null());
+    }
+}
+
+#[test]
+fn selected_text_emits_complete_large_content_not_a_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        include_bytes!("fixtures/pptx-json-limit.pptx"),
+    )
+    .unwrap();
+    // This fixture exceeds the default combined structured/text JSON budget, but
+    // its single selected text representation fits. Every tab must be retained.
+    let expected = format!(
+        "[Slide 1]\n{}",
+        format!("{}\n", "\t".repeat(50_000)).repeat(90)
+    );
+    let raw = run(
+        dir.path(),
+        &["extract", "deck", "--format", "pptx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, expected.as_bytes());
+    assert!(raw.stdout.len() < fileforge_core::pptx::MAX_OUTPUT_BYTES);
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "extract", "deck", "--format", "pptx", "--to", "text",
+        ],
+    );
+    assert!(out.status.success());
+    assert!(out.stdout.len() < fileforge_core::pptx::MAX_JSON_BYTES);
+    let value = json(&out);
+    assert_eq!(value["text"], expected);
+    assert_eq!(
+        value["output_sha256"],
+        fileforge_core::sha256_bytes(expected.as_bytes())
+    );
+}

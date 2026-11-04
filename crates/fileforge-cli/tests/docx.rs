@@ -403,7 +403,7 @@ fn explicit_docx_failures_emit_no_artifact_and_validate_before_access() {
         assert!(structured.get("output_sha256").is_none());
         assert!(structured[if target == "md" { "markdown" } else { "text" }].is_null());
     }
-    for format in ["csv", "tsv", "xlsx", "pptx"] {
+    for format in ["csv", "tsv", "xlsx"] {
         let raw = run(
             dir.path(),
             &["extract", "missing", "--format", format, "--to", "text"],

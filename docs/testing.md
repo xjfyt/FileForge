@@ -170,3 +170,7 @@ PPTX 图片引用专项检查内部 PNG/JPEG 声明、组/隐藏页顺序、未�
 ## DOCX 选定表示输出
 
 `cargo test --locked -p fileforge-cli --test docx` 检查 `--to text|md` raw/JSON 内容、无附加换行、精确内容摘要、限制警告、参数拒绝、解析失败不输出正文，以及文件发布/已有文件不覆盖。完整解析仍受原 DOCX 预算，不把 raw/Markdown 导出视作 Word 渲染、可见文字完整性或元数据保留认证；文件发布状态仍按各平台输出契约解释。
+
+## PPTX 选定文本输出
+
+`cargo test --locked -p fileforge-cli --test pptx` 覆盖显式 `--to text` raw/JSON 精确内容和 SHA-256、生成页/图片标记、限制警告、md 及错误参数预先拒绝、失败不输出部分正文与实验性不覆盖文件发布。保留隐藏/空白页不代表视觉输出；raw text 省略结构化元数据，固定标记不是源内容来源的证明。测试及原生文件发布验证须绑定最终提交。
