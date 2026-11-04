@@ -1,6 +1,6 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格提取；不是已完成的文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格与 XLSX 子集结构化提取；不是已完成的文件转换器。
 
 ## 当前能做什么
 
@@ -11,8 +11,9 @@
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 接受转换规划请求，明确返回 `unsupported`，不创建输出。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
+- 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本与已有缓存，严格限制解压量；不计算公式或重现样式。
 
-**尚未实现：** 任何格式转换、二进制/媒体解码、解压、完整二进制结构/CRC/XML 验证、精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+**尚未实现：** 任何格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 ## 快速开始
 
@@ -47,6 +48,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `capabilities` | 报告真实能力和限制 | 转换列表为空 |
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
+| `extract <input> --format xlsx` | 提取受限 XLSX 的已存储工作表数据 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `inspect <input>` | 探测一个普通文件 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
@@ -58,11 +60,11 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `0` | 探测、表格提取或能力/格式查询成功；探测成功不表示文件有效 |
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数、批量边界或提取语法错误 |
-| `3` | 输入探测成功，但没有转换引擎；或提取输入不是有效 UTF-8 |
+| `3` | 输入探测成功，但没有转换引擎；或 CSV/TSV 输入不是有效 UTF-8、XLSX 特性不受支持 |
 | `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 
-提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)。
+提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)和[XLSX 子集提取](docs/xlsx-extraction.md)。
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
 
@@ -81,6 +83,7 @@ cargo test --workspace --locked
 - [架构、模块边界与 JSON 报告](docs/architecture.md)
 - [格式能力矩阵](docs/format-matrix.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
+- [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)

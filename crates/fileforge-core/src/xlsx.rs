@@ -1,0 +1,1215 @@
+//! Narrow, bounded Transitional XLSX extraction. No calculation or rendering.
+use crate::{Diagnostic, Error, Format, Policy, Report};
+use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Cursor, Read},
+    path::Path,
+    time::Instant,
+};
+
+pub const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_SHEETS: usize = 32;
+pub const MAX_CELLS: usize = 100_000;
+pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_TEXT: usize = 8 * 1024 * 1024;
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const BOOK_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+const SHEET_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+#[derive(Debug, Serialize)]
+pub struct Workbook {
+    pub format: &'static str,
+    pub calculation_performed: bool,
+    pub cached_values_freshness: &'static str,
+    pub date_system: &'static str,
+    pub sheets: Vec<Sheet>,
+}
+#[derive(Debug, Serialize)]
+pub struct Sheet {
+    pub name: String,
+    pub visibility: String,
+    pub part: String,
+    pub cells: Vec<Cell>,
+}
+#[derive(Debug, Serialize)]
+pub struct Cell {
+    /// One-based worksheet coordinates; omitted cells are not materialized.
+    pub row: u32,
+    pub column: u32,
+    pub style_index: Option<u32>,
+    pub formula: Option<String>,
+    /// None means no stored value, including a missing formula cache.
+    pub value: Option<Value>,
+}
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Value {
+    String(String),
+    Number(String),
+    Boolean(bool),
+    Error(String),
+    Date(String),
+}
+#[derive(Debug, Serialize)]
+pub struct ExtractionReport {
+    #[serde(flatten)]
+    pub report: Report,
+    pub workbook: Option<Workbook>,
+}
+fn invalid() -> Error {
+    Error {
+        code: "invalid_xlsx",
+        message: "Malformed or ambiguous XLSX structure".into(),
+        exit_code: 2,
+    }
+}
+fn unsupported(message: &str) -> Error {
+    Error {
+        code: "unsupported_xlsx",
+        message: message.into(),
+        exit_code: 3,
+    }
+}
+fn budget() -> Error {
+    Error::security("XLSX extraction budget exceeded")
+}
+fn string(b: &[u8]) -> Result<String, Error> {
+    std::str::from_utf8(b)
+        .map(str::to_owned)
+        .map_err(|_| invalid())
+}
+fn ns(r: ResolveResult<'_>) -> Result<String, Error> {
+    match r {
+        ResolveResult::Bound(n) => string(n.as_ref()),
+        ResolveResult::Unbound => Ok(String::new()),
+        ResolveResult::Unknown(_) => Err(invalid()),
+    }
+}
+#[derive(Debug)]
+struct Node {
+    namespace: String,
+    name: String,
+    attrs: BTreeMap<(String, String), String>,
+    text: String,
+    children: Vec<Node>,
+}
+impl Node {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .get(&(String::new(), name.into()))
+            .map(String::as_str)
+    }
+    fn required(&self, name: &str) -> Result<&str, Error> {
+        self.attr(name).ok_or_else(invalid)
+    }
+    fn is(&self, namespace: &str, name: &str) -> bool {
+        self.namespace == namespace && self.name == name
+    }
+    fn child(&self, name: &str) -> Result<Option<&Node>, Error> {
+        let mut found = self.children.iter().filter(|n| n.is(MAIN, name));
+        let result = found.next();
+        if found.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(result)
+    }
+}
+// Expanded namespace names are charged per use, not just once in the source XML.
+fn xml_bytes(retained: &mut usize, additional: usize) -> Result<(), Error> {
+    *retained = retained.checked_add(additional).ok_or_else(budget)?;
+    if *retained > MAX_PART_BYTES {
+        return Err(budget());
+    }
+    Ok(())
+}
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+fn xml(bytes: &[u8]) -> Result<Node, Error> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| unsupported("Only UTF-8 XML is supported"))?;
+    if text.chars().any(|c| !xml_char(c)) {
+        return Err(invalid());
+    }
+    let mut reader = NsReader::from_str(text);
+    reader.config_mut().check_comments = true;
+    let mut stack: Vec<Node> = Vec::new();
+    let mut root = None;
+    let mut nodes = 0usize;
+    let mut events = 0usize;
+    let mut retained_xml = 0usize;
+    loop {
+        let event = reader.read_event().map_err(|_| invalid())?;
+        events += 1;
+        if events > 400_000 {
+            return Err(budget());
+        }
+        match event {
+            Event::Start(ref e) | Event::Empty(ref e) => {
+                nodes += 1;
+                if nodes > 100_000 || stack.len() >= 64 {
+                    return Err(budget());
+                }
+                let (namespace, local) = reader.resolver().resolve_element(e.name());
+                let mut node = Node {
+                    namespace: ns(namespace)?,
+                    name: string(local.as_ref())?,
+                    attrs: BTreeMap::new(),
+                    text: String::new(),
+                    children: vec![],
+                };
+                xml_bytes(&mut retained_xml, node.namespace.len() + node.name.len())?;
+                for (i, a) in e.attributes().enumerate() {
+                    if i >= 32 {
+                        return Err(budget());
+                    }
+                    let a = a.map_err(|_| invalid())?;
+                    if a.key.as_ref() == b"xmlns" || a.key.as_ref().starts_with(b"xmlns:") {
+                        continue;
+                    }
+                    let (namespace, local) = reader.resolver().resolve_attribute(a.key);
+                    let value = a
+                        .decoded_and_normalized_value(
+                            quick_xml::XmlVersion::Implicit1_0,
+                            reader.decoder(),
+                        )
+                        .map_err(|_| invalid())?
+                        .into_owned();
+                    if value.len() > MAX_TEXT_BYTES {
+                        return Err(budget());
+                    }
+                    if value.chars().any(|c| !xml_char(c)) {
+                        return Err(invalid());
+                    }
+                    let key = (ns(namespace)?, string(local.as_ref())?);
+                    xml_bytes(&mut retained_xml, key.0.len() + key.1.len() + value.len())?;
+                    if node.attrs.insert(key, value).is_some() {
+                        return Err(invalid());
+                    }
+                }
+                if matches!(event, Event::Empty(_)) {
+                    attach(&mut stack, &mut root, node)?;
+                } else {
+                    stack.push(node);
+                }
+            }
+            Event::End(_) => {
+                let node = stack.pop().ok_or_else(invalid)?;
+                attach(&mut stack, &mut root, node)?;
+            }
+            Event::Text(e) => {
+                let t = e
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                    .map_err(|_| invalid())?;
+                xml_bytes(&mut retained_xml, t.len())?;
+                add_text(&mut stack, &t)?;
+            }
+            Event::CData(e) => {
+                let t = e
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                    .map_err(|_| invalid())?;
+                xml_bytes(&mut retained_xml, t.len())?;
+                add_text(&mut stack, &t)?;
+            }
+            Event::GeneralRef(e) => {
+                let name = e.decode().map_err(|_| invalid())?;
+                let escaped = format!("&{name};");
+                let decoded = quick_xml::escape::unescape(&escaped).map_err(|_| invalid())?;
+                if decoded.chars().any(|c| !xml_char(c)) {
+                    return Err(invalid());
+                }
+                xml_bytes(&mut retained_xml, decoded.len())?;
+                add_text(&mut stack, &decoded)?;
+            }
+            Event::Decl(e) => {
+                if root.is_some() || !stack.is_empty() || events != 1 {
+                    return Err(invalid());
+                }
+                if e.version().map_err(|_| invalid())?.as_ref() != b"1.0" {
+                    return Err(unsupported("Only XML 1.0 is supported"));
+                }
+                if let Some(encoding) = e.encoding() {
+                    if !encoding
+                        .map_err(|_| invalid())?
+                        .eq_ignore_ascii_case(b"UTF-8")
+                    {
+                        return Err(unsupported("Only UTF-8 XML is supported"));
+                    }
+                }
+            }
+            Event::DocType(_) | Event::PI(_) => {
+                return Err(unsupported(
+                    "DTD and processing instructions are unsupported",
+                ))
+            }
+            Event::Comment(_) => (),
+            Event::Eof => break,
+        }
+    }
+    if !stack.is_empty() {
+        return Err(invalid());
+    }
+    root.ok_or_else(invalid)
+}
+fn attach(stack: &mut [Node], root: &mut Option<Node>, node: Node) -> Result<(), Error> {
+    if let Some(parent) = stack.last_mut() {
+        parent.children.push(node);
+    } else if root.replace(node).is_some() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn add_text(stack: &mut [Node], text: &str) -> Result<(), Error> {
+    if let Some(node) = stack.last_mut() {
+        if node.text.len() + text.len() > MAX_TEXT_BYTES {
+            return Err(budget());
+        }
+        node.text.push_str(text);
+    } else if !text.trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn structural(node: &Node) -> Result<(), Error> {
+    if !node.text.trim().is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn only(node: &Node, allowed: &[&str]) -> Result<(), Error> {
+    structural(node)?;
+    if node
+        .children
+        .iter()
+        .any(|n| n.namespace != MAIN || !allowed.contains(&n.name.as_str()))
+    {
+        return Err(unsupported("Unsupported spreadsheet XML element"));
+    }
+    Ok(())
+}
+fn scalar(node: &Node) -> Result<&str, Error> {
+    if !node.children.is_empty() {
+        return Err(invalid());
+    }
+    Ok(&node.text)
+}
+fn resolve(base: &str, target: &str) -> Result<String, Error> {
+    if target.is_empty() || target.contains(['\\', ':', '%', '?', '#', '\0']) {
+        return Err(invalid());
+    }
+    let mut pieces: Vec<&str> = if target.starts_with('/') {
+        vec![]
+    } else {
+        base.split('/').filter(|p| !p.is_empty()).collect()
+    };
+    for part in target.trim_start_matches('/').split('/') {
+        match part {
+            "" | "." => return Err(invalid()),
+            ".." => {
+                if pieces.pop().is_none() {
+                    return Err(invalid());
+                }
+            }
+            _ => pieces.push(part),
+        }
+    }
+    Ok(pieces.join("/"))
+}
+struct Relation {
+    kind: String,
+    target: String,
+}
+fn relationships(
+    node: &Node,
+    base: &str,
+    parts: &BTreeMap<String, Vec<u8>>,
+) -> Result<BTreeMap<String, Relation>, Error> {
+    if !node.is(REL, "Relationships") {
+        return Err(invalid());
+    }
+    structural(node)?;
+    let mut result = BTreeMap::new();
+    for r in &node.children {
+        if !r.is(REL, "Relationship") || !r.children.is_empty() {
+            return Err(invalid());
+        }
+        structural(r)?;
+        if r.attr("TargetMode").is_some_and(|m| m != "Internal") {
+            return Err(unsupported(
+                "External relationships are unsupported and never fetched",
+            ));
+        }
+        let target = resolve(base, r.required("Target")?)?;
+        if !parts.contains_key(&target) {
+            return Err(invalid());
+        }
+        let id = r.required("Id")?;
+        if id.is_empty() {
+            return Err(invalid());
+        }
+        if result
+            .insert(
+                id.into(),
+                Relation {
+                    kind: r.required("Type")?.into(),
+                    target,
+                },
+            )
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(result)
+}
+fn content_types(node: &Node) -> Result<BTreeMap<String, String>, Error> {
+    if !node.is(TYPES, "Types") {
+        return Err(invalid());
+    }
+    structural(node)?;
+    let mut result = BTreeMap::new();
+    let mut defaults = HashSet::new();
+    for n in &node.children {
+        if n.namespace != TYPES || !n.children.is_empty() {
+            return Err(invalid());
+        }
+        structural(n)?;
+        let t = n.required("ContentType")?;
+        if t.contains("macroEnabled") || t.contains("vbaProject") {
+            return Err(unsupported("Macro-enabled packages are unsupported"));
+        }
+        match n.name.as_str() {
+            "Override" => {
+                let p = n.required("PartName")?;
+                if !p.starts_with('/') || result.insert(resolve("", p)?, t.into()).is_some() {
+                    return Err(invalid());
+                }
+            }
+            "Default" => {
+                if !defaults.insert(n.required("Extension")?.to_owned()) {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(result)
+}
+fn part_xml(parts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Node, Error> {
+    xml(parts.get(name).ok_or_else(invalid)?)
+}
+fn rich_text(node: &Node) -> Result<String, Error> {
+    only(node, &["t", "r"])?;
+    let mut result = String::new();
+    if node.children.iter().any(|n| n.name == "t") && node.children.len() != 1 {
+        return Err(invalid());
+    }
+    for n in &node.children {
+        let t = if n.name == "t" {
+            scalar(n)?
+        } else {
+            only(n, &["rPr", "t"])?;
+            scalar(n.child("t")?.ok_or_else(invalid)?)?
+        };
+        let decoded = decode_xstring(t)?;
+        if result.len() + decoded.len() > MAX_TEXT_BYTES {
+            return Err(budget());
+        }
+        result.push_str(&decoded);
+    }
+    Ok(result)
+}
+// Decode OOXML escaped UTF-16 units once, without reinterpreting escaped underscores.
+fn decode_xstring(text: &str) -> Result<String, Error> {
+    let mut units = Vec::new();
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let b = rest.as_bytes();
+        if b.len() >= 7
+            && b[0] == b'_'
+            && b[1] == b'x'
+            && b[6] == b'_'
+            && b[2..6].iter().all(u8::is_ascii_hexdigit)
+        {
+            units.push(u16::from_str_radix(&rest[2..6], 16).map_err(|_| invalid())?);
+            i += 7;
+        } else {
+            let c = rest.chars().next().ok_or_else(invalid)?;
+            let mut pair = [0u16; 2];
+            units.extend_from_slice(c.encode_utf16(&mut pair));
+            i += c.len_utf8();
+        }
+    }
+    String::from_utf16(&units).map_err(|_| invalid())
+}
+fn coordinate(text: &str) -> Result<(u32, u32), Error> {
+    let mut col = 0u32;
+    let mut row = 0u32;
+    let mut digit = false;
+    for c in text.bytes() {
+        if c.is_ascii_uppercase() && !digit {
+            col = col
+                .checked_mul(26)
+                .and_then(|n| n.checked_add((c - b'A' + 1) as u32))
+                .ok_or_else(invalid)?;
+        } else if c.is_ascii_digit() {
+            if !digit && c == b'0' {
+                return Err(invalid());
+            }
+            digit = true;
+            row = row
+                .checked_mul(10)
+                .and_then(|n| n.checked_add((c - b'0') as u32))
+                .ok_or_else(invalid)?;
+        } else {
+            return Err(invalid());
+        }
+    }
+    if !(1..=1_048_576).contains(&row) || !(1..=16_384).contains(&col) {
+        return Err(invalid());
+    }
+    Ok((row, col))
+}
+fn number(s: &str) -> bool {
+    if s.is_empty()
+        || s.trim() != s
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
+    {
+        return false;
+    }
+    s.parse::<f64>().is_ok_and(f64::is_finite)
+}
+fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
+    only(n, &["v", "is", "f"])?;
+    if n.attr("cm").is_some() || n.attr("vm").is_some() {
+        return Err(unsupported("Cell/value metadata is unsupported"));
+    }
+    let (row, column) = coordinate(n.required("r")?)?;
+    let style_index = n
+        .attr("s")
+        .map(|s| s.parse().map_err(|_| invalid()))
+        .transpose()?;
+    let formula = n
+        .child("f")?
+        .map(|f| {
+            if f.attr("t").is_some_and(|t| t != "normal")
+                || f.attr("si").is_some()
+                || f.attr("ref").is_some()
+            {
+                return Err(unsupported(
+                    "Shared, array and data-table formulas are unsupported",
+                ));
+            }
+            let text = scalar(f)?;
+            if text.is_empty() {
+                return Err(invalid());
+            }
+            Ok(text.to_owned())
+        })
+        .transpose()?;
+    let v = n.child("v")?.map(scalar).transpose()?;
+    let inline = n.child("is")?;
+    let value = match n.attr("t").unwrap_or("n") {
+        "inlineStr" => {
+            if v.is_some() || formula.is_some() {
+                return Err(invalid());
+            }
+            Some(Value::String(rich_text(inline.ok_or_else(invalid)?)?))
+        }
+        typ => {
+            if inline.is_some() {
+                return Err(invalid());
+            }
+            match v {
+                None => None,
+                Some("") if typ == "n" => None,
+                Some(s) => Some(match typ {
+                    "s" => {
+                        if formula.is_some() {
+                            return Err(unsupported("Formula shared-string cache is unsupported"));
+                        }
+                        let i = s.parse::<usize>().map_err(|_| invalid())?;
+                        Value::String(strings.get(i).ok_or_else(invalid)?.clone())
+                    }
+                    "n" if number(s) => Value::Number(s.into()),
+                    "b" if matches!(s, "0" | "1") => Value::Boolean(s == "1"),
+                    "e" => Value::Error(s.into()),
+                    "str" => Value::String(decode_xstring(s)?),
+                    "d" => Value::Date(s.into()),
+                    _ => return Err(invalid()),
+                }),
+            }
+        }
+    };
+    // Validate the declared type even when a cached value is absent.
+    if !matches!(
+        n.attr("t").unwrap_or("n"),
+        "n" | "s" | "b" | "e" | "str" | "d" | "inlineStr"
+    ) {
+        return Err(invalid());
+    }
+    Ok(Cell {
+        row,
+        column,
+        style_index,
+        formula,
+        value,
+    })
+}
+// Count actual inflater output; never let a ZIP size header truncate the stream.
+fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let mut decoder = flate2::Decompress::new(false);
+    let mut result = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let before_in = decoder.total_in();
+        let before_out = decoder.total_out();
+        let offset = usize::try_from(before_in).map_err(|_| invalid())?;
+        let status = decoder
+            .decompress(
+                &input[offset..],
+                &mut buffer,
+                flate2::FlushDecompress::Finish,
+            )
+            .map_err(|_| invalid())?;
+        let produced = usize::try_from(decoder.total_out() - before_out).map_err(|_| invalid())?;
+        if result.len() + produced > limit {
+            return Err(budget());
+        }
+        result.extend_from_slice(&buffer[..produced]);
+        if status == flate2::Status::StreamEnd {
+            if decoder.total_in() != input.len() as u64 {
+                return Err(invalid());
+            }
+            return Ok(result);
+        }
+        if decoder.total_in() == before_in && produced == 0 {
+            return Err(invalid());
+        }
+    }
+}
+fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    crate::container::inspect(&mut Cursor::new(bytes), bytes.len() as u64, &mut 0)?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
+    let mut parts = BTreeMap::new();
+    let mut total = 0usize;
+    for i in 0..zip.len() {
+        let f = zip.by_index_raw(i).map_err(|_| invalid())?;
+        let name = f.name().to_owned();
+        if f.size() > MAX_PART_BYTES as u64 {
+            return Err(budget());
+        }
+        let limit = MAX_PART_BYTES.min(MAX_DECODED_BYTES - total);
+        let start = usize::try_from(f.data_start().ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let length = usize::try_from(f.compressed_size()).map_err(|_| invalid())?;
+        let compressed = bytes
+            .get(start..start.checked_add(length).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
+        let data = match f.compression() {
+            zip::CompressionMethod::Stored => {
+                if compressed.len() > limit {
+                    return Err(budget());
+                }
+                compressed.to_vec()
+            }
+            zip::CompressionMethod::Deflated => inflate(compressed, limit)?,
+            _ => {
+                return Err(unsupported(
+                    "Only stored and deflated ZIP entries are supported",
+                ))
+            }
+        };
+        if data.len() as u64 != f.size() || crc32fast::hash(&data) != f.crc32() {
+            return Err(invalid());
+        }
+        total += data.len();
+        if parts.insert(name, data).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(parts)
+}
+fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(budget());
+    }
+    let parts = decode_parts(bytes)?;
+    let types = content_types(&part_xml(&parts, "[Content_Types].xml")?)?;
+    // Validate all relationship files, even for content omitted from extraction.
+    for (name, data) in &parts {
+        if name.ends_with(".rels") && name != "_rels/.rels" {
+            let (base, file) = name.rsplit_once("/_rels/").ok_or_else(invalid)?;
+            let source = format!("{base}/{}", file.strip_suffix(".rels").ok_or_else(invalid)?);
+            if !parts.contains_key(&source) {
+                return Err(invalid());
+            }
+            relationships(&xml(data)?, base, &parts)?;
+        }
+        if name.to_ascii_lowercase().ends_with("vbaproject.bin") {
+            return Err(unsupported("Macro-enabled packages are unsupported"));
+        }
+    }
+    let roots = relationships(&part_xml(&parts, "_rels/.rels")?, "", &parts)?;
+    let office_kind = format!("{OFFICE_REL}/officeDocument");
+    let mut books = roots.values().filter(|r| r.kind == office_kind);
+    let book = books.next().ok_or_else(invalid)?;
+    if books.next().is_some() {
+        return Err(invalid());
+    }
+    if book.target != "xl/workbook.xml" {
+        return Err(unsupported(
+            "Only conventional xl/workbook.xml placement is supported",
+        ));
+    }
+    if types.get(&book.target).map(String::as_str) != Some(BOOK_TYPE) {
+        return Err(unsupported(
+            "Only Transitional XLSX workbooks are supported",
+        ));
+    }
+    let relations = relationships(
+        &part_xml(&parts, "xl/_rels/workbook.xml.rels")?,
+        "xl",
+        &parts,
+    )?;
+    let root = part_xml(&parts, &book.target)?;
+    if !root.is(MAIN, "workbook") {
+        return Err(unsupported(
+            "Only Transitional XLSX namespaces are supported",
+        ));
+    }
+    only(
+        &root,
+        &[
+            "fileVersion",
+            "fileSharing",
+            "workbookPr",
+            "workbookProtection",
+            "bookViews",
+            "sheets",
+            "definedNames",
+            "calcPr",
+        ],
+    )?;
+    let date_system = match root.child("workbookPr")?.and_then(|p| p.attr("date1904")) {
+        None | Some("0" | "false") => "1900",
+        Some("1" | "true") => "1904",
+        _ => return Err(invalid()),
+    };
+    let mut strings = Vec::new();
+    let mut retained = 0usize;
+    let shared_kind = format!("{OFFICE_REL}/sharedStrings");
+    let mut shared = relations.values().filter(|r| r.kind == shared_kind);
+    if let Some(r) = shared.next() {
+        if shared.next().is_some() {
+            return Err(invalid());
+        }
+        if types.get(&r.target).map(String::as_str)
+            != Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml")
+        {
+            return Err(invalid());
+        }
+        let sst = part_xml(&parts, &r.target)?;
+        if !sst.is(MAIN, "sst") {
+            return Err(invalid());
+        }
+        only(&sst, &["si"])?;
+        // Count attributes are deliberately ignored, never allocation hints.
+        for si in &sst.children {
+            let s = rich_text(si)?;
+            retained += s.len();
+            if strings.len() >= MAX_CELLS || retained > MAX_RETAINED_TEXT {
+                return Err(budget());
+            }
+            strings.push(s);
+        }
+    }
+    let sheet_nodes = root.child("sheets")?.ok_or_else(invalid)?;
+    only(sheet_nodes, &["sheet"])?;
+    if sheet_nodes.children.is_empty() || sheet_nodes.children.len() > MAX_SHEETS {
+        return Err(budget());
+    }
+    let mut sheets = Vec::new();
+    let mut names = HashSet::new();
+    let mut targets = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut cells_total = 0usize;
+    for n in &sheet_nodes.children {
+        if !n.children.is_empty() {
+            return Err(invalid());
+        }
+        let name = decode_xstring(n.required("name")?)?;
+        if name.is_empty() || !names.insert(name.to_lowercase()) {
+            return Err(invalid());
+        }
+        let id = n
+            .required("sheetId")?
+            .parse::<u32>()
+            .map_err(|_| invalid())?;
+        if id == 0 || !ids.insert(id) {
+            return Err(invalid());
+        }
+        let rel_id = n
+            .attrs
+            .get(&(OFFICE_REL.into(), "id".into()))
+            .ok_or_else(invalid)?;
+        let r = relations.get(rel_id).ok_or_else(invalid)?;
+        if r.kind != format!("{OFFICE_REL}/worksheet") {
+            return Err(unsupported(
+                "Only worksheets, not chart or macro sheets, are supported",
+            ));
+        }
+        if !targets.insert(r.target.clone())
+            || types.get(&r.target).map(String::as_str) != Some(SHEET_TYPE)
+        {
+            return Err(invalid());
+        }
+        let visibility = n.attr("state").unwrap_or("visible");
+        if !matches!(visibility, "visible" | "hidden" | "veryHidden") {
+            return Err(invalid());
+        }
+        let sheet = part_xml(&parts, &r.target)?;
+        if !sheet.is(MAIN, "worksheet") {
+            return Err(invalid());
+        }
+        only(
+            &sheet,
+            &[
+                "sheetPr",
+                "dimension",
+                "sheetViews",
+                "sheetFormatPr",
+                "cols",
+                "sheetData",
+                "sheetProtection",
+                "autoFilter",
+                "mergeCells",
+                "conditionalFormatting",
+                "dataValidations",
+                "hyperlinks",
+                "printOptions",
+                "pageMargins",
+                "pageSetup",
+                "headerFooter",
+                "drawing",
+                "legacyDrawing",
+                "tableParts",
+            ],
+        )?;
+        let data = sheet.child("sheetData")?.ok_or_else(invalid)?;
+        only(data, &["row"])?;
+        let mut cells = Vec::new();
+        let mut positions = HashSet::new();
+        let mut rows = HashSet::new();
+        for row in &data.children {
+            only(row, &["c"])?;
+            let row_number = row.required("r")?.parse::<u32>().map_err(|_| invalid())?;
+            if !(1..=1_048_576).contains(&row_number) || !rows.insert(row_number) {
+                return Err(invalid());
+            }
+            for c in &row.children {
+                if cells_total >= MAX_CELLS {
+                    return Err(budget());
+                }
+                let cell = parse_cell(c, &strings)?;
+                if cell.row != row_number || !positions.insert((cell.row, cell.column)) {
+                    return Err(invalid());
+                }
+                retained += cell.formula.as_ref().map_or(0, String::len)
+                    + match &cell.value {
+                        Some(
+                            Value::String(s) | Value::Number(s) | Value::Date(s) | Value::Error(s),
+                        ) => s.len(),
+                        _ => 0,
+                    };
+                if retained > MAX_RETAINED_TEXT {
+                    return Err(budget());
+                }
+                cells_total += 1;
+                cells.push(cell);
+            }
+        }
+        cells.sort_by_key(|c| (c.row, c.column));
+        sheets.push(Sheet {
+            name,
+            visibility: visibility.into(),
+            part: r.target.clone(),
+            cells,
+        });
+    }
+    Ok(Workbook {
+        format: "xlsx",
+        calculation_performed: false,
+        cached_values_freshness: "unknown",
+        date_system,
+        sheets,
+    })
+}
+/// Extract an admitted UTF-8 Transitional XLSX subset using the confined handle.
+pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
+    let start = Instant::now();
+    let mut report = Report::new(path);
+    report.engine = "fileforge-xlsx-subset";
+    let result = (|| {
+        let file = policy.open(path)?;
+        let size = file.metadata().map_err(Error::io)?.len();
+        report.input.size_bytes = Some(size);
+        let limit = policy.max_bytes.min(MAX_INPUT_BYTES);
+        if size > limit {
+            return Err(budget());
+        }
+        let mut bytes = Vec::new();
+        file.take(limit + 1)
+            .read_to_end(&mut bytes)
+            .map_err(Error::io)?;
+        report.input.bytes_probed = bytes.len();
+        if bytes.len() as u64 > limit {
+            return Err(budget());
+        }
+        parse(&bytes)
+    })();
+    let workbook = match result {
+        Ok(workbook) => {
+            report.input.detected_format = Some(Format::OoxmlSpreadsheet);
+            report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
+            report.fidelity = "structured_data_only";
+            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated. Styles, merges, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
+            Some(workbook)
+        }
+        Err(e) => {
+            report.status = "failed";
+            report.exit_code = e.exit_code;
+            report.diagnostics.push(Diagnostic {
+                code: e.code.into(),
+                message: e.message,
+            });
+            None
+        }
+    };
+    report.duration_ms = start.elapsed().as_millis();
+    ExtractionReport { report, workbook }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn archive(parts: &[(String, String)], deflated: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut directory = Vec::new();
+        for (name, text) in parts {
+            let bytes = text.as_bytes();
+            let offset = out.len();
+            let data = if deflated {
+                let mut e =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                e.write_all(bytes).unwrap();
+                e.finish().unwrap()
+            } else {
+                bytes.to_vec()
+            };
+            let mut local = vec![0u8; 30];
+            local[..4].copy_from_slice(b"PK\x03\x04");
+            local[8..10].copy_from_slice(&(if deflated { 8u16 } else { 0 }).to_le_bytes());
+            local[14..18].copy_from_slice(&crc32fast::hash(bytes).to_le_bytes());
+            local[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            local[22..26].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend(&local);
+            out.extend(name.as_bytes());
+            out.extend(&data);
+            let mut central = vec![0u8; 46];
+            central[..4].copy_from_slice(b"PK\x01\x02");
+            central[10..12].copy_from_slice(&local[8..10]);
+            central[16..28].copy_from_slice(&local[14..26]);
+            central[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            central[42..46].copy_from_slice(&(offset as u32).to_le_bytes());
+            directory.extend(central);
+            directory.extend(name.as_bytes());
+        }
+        let mut end = vec![0u8; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+        end[10..12].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+        end[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&(out.len() as u32).to_le_bytes());
+        out.extend(directory);
+        out.extend(end);
+        out
+    }
+    fn fixture(cells: &str) -> Vec<(String, String)> {
+        vec![
+            (
+                "[Content_Types].xml".into(),
+                format!(
+                    r#"<Types xmlns="{TYPES}"><Override PartName="/xl/workbook.xml" ContentType="{BOOK_TYPE}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{SHEET_TYPE}"/></Types>"#
+                ),
+            ),
+            (
+                "_rels/.rels".into(),
+                format!(
+                    r#"<Relationships xmlns="{REL}"><Relationship Id="book" Type="{OFFICE_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+                ),
+            ),
+            (
+                "xl/workbook.xml".into(),
+                format!(
+                    r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE_REL}"><workbookPr date1904="1"/><sheets><sheet name="雪" sheetId="1" state="hidden" r:id="sheet"/></sheets></workbook>"#
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels".into(),
+                format!(
+                    r#"<Relationships xmlns="{REL}"><Relationship Id="sheet" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+                ),
+            ),
+            (
+                "xl/worksheets/sheet1.xml".into(),
+                format!(
+                    r#"<worksheet xmlns="{MAIN}"><dimension ref="A1:XFD1048576"/><sheetData>{cells}</sheetData></worksheet>"#
+                ),
+            ),
+        ]
+    }
+    fn parse_cells(cells: &str) -> Result<Workbook, Error> {
+        parse(&archive(&fixture(cells), false))
+    }
+    #[test]
+    fn stored_and_deflated_sparse_types_and_formulas() {
+        let cells = r#"<row r="1"><c r="A1" t="inlineStr"><is><t>雪 &amp; ice</t></is></c><c r="B1" t="b"><v>1</v></c><c r="C1"><f>1+2</f><v>3</v></c><c r="D1"><f>2+2</f></c><c r="E1" t="str"><f>""</f><v></v></c><c r="F1" t="e"><v>#DIV/0!</v></c></row><row r="1048576"><c r="XFD1048576" s="14"><v>001.00</v></c></row>"#;
+        for deflated in [false, true] {
+            let book = parse(&archive(&fixture(cells), deflated)).unwrap();
+            assert_eq!(book.date_system, "1904");
+            assert_eq!(book.sheets[0].visibility, "hidden");
+            let c = &book.sheets[0].cells;
+            assert_eq!(c.len(), 7);
+            assert_eq!(c[0].value, Some(Value::String("雪 & ice".into())));
+            assert_eq!(c[2].formula.as_deref(), Some("1+2"));
+            assert_eq!(c[3].value, None);
+            assert_eq!(c[4].value, Some(Value::String("".into())));
+            assert_eq!((c[6].row, c[6].column), (1_048_576, 16_384));
+            assert_eq!(c[6].value, Some(Value::Number("001.00".into())));
+        }
+    }
+    #[test]
+    fn empty_sheet_and_namespace_prefixes() {
+        assert!(parse_cells("").unwrap().sheets[0].cells.is_empty());
+        let mut p = fixture("");
+        p[4].1 = format!(r#"<m:worksheet xmlns:m="{MAIN}"><m:sheetData/></m:worksheet>"#);
+        assert!(parse(&archive(&p, false)).is_ok());
+    }
+    #[test]
+    fn shared_strings_ignore_count_and_decode_escapes() {
+        let mut p =
+            fixture(r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>"#);
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+        p[0].1=p[0].1.replace("</Types>",r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+        p.push(("xl/sharedStrings.xml".into(),format!(r#"<sst xmlns="{MAIN}" uniqueCount="18446744073709551615"><si><r><t>_xD83D__xDE00_</t></r></si><si><t>_x005F_x0041_</t></si></sst>"#)));
+        let b = parse(&archive(&p, true)).unwrap();
+        assert_eq!(b.sheets[0].cells[0].value, Some(Value::String("😀".into())));
+        assert_eq!(
+            b.sheets[0].cells[1].value,
+            Some(Value::String("_x0041_".into()))
+        );
+    }
+    #[test]
+    fn empty_numeric_formula_cache_is_absent_not_zero() {
+        let b = parse_cells(r#"<row r="1"><c r="A1"><f>1+1</f><v/></c><c r="B1"><v/></c></row>"#)
+            .unwrap();
+        assert_eq!(b.sheets[0].cells[0].formula.as_deref(), Some("1+1"));
+        assert_eq!(b.sheets[0].cells[0].value, None);
+        assert_eq!(b.sheets[0].cells[1].value, None);
+    }
+    #[test]
+    fn escapes_do_not_cross_rich_text_nodes() {
+        let book=parse_cells(r#"<row r="1"><c r="A1" t="inlineStr"><is><r><t>_x00</t></r><r><t>41_</t></r></is></c></row>"#).unwrap();
+        assert_eq!(
+            book.sheets[0].cells[0].value,
+            Some(Value::String("_x0041_".into()))
+        );
+    }
+    #[test]
+    fn malformed_cells_and_unsupported_formulas_fail() {
+        for cells in [
+            r#"<row r="1"><c r="A1"><v>NaN</v></c></row>"#,
+            r#"<row r="1"><c r="A1"/><c r="A1"/></row>"#,
+            r#"<row r="1"><c r="A2"/></row>"#,
+            r#"<row r="1"><c r="A1" t="s"><v>9</v></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="0">A2</f></c></row>"#,
+            r#"<row r="1"><c r="XFE1"/></row>"#,
+            r#"<row r="1"><c r="A0"/></row>"#,
+            r#"<row r="1"><c r="A1" t="bad"/></row>"#,
+            r#"<row r="1"><c r="A1"><v>1</v><v>2</v></c></row>"#,
+        ] {
+            assert!(parse_cells(cells).is_err(), "{cells}");
+        }
+    }
+    #[test]
+    fn relationship_target_type_duplicates_and_external_fail() {
+        for (from, to) in [
+            (
+                "Target=\"worksheets/sheet1.xml\"",
+                "Target=\"https://example.com/a\" TargetMode=\"External\"",
+            ),
+            (
+                "Target=\"worksheets/sheet1.xml\"",
+                "Target=\"../../../etc/passwd\"",
+            ),
+            (
+                "Target=\"worksheets/sheet1.xml\"",
+                "Target=\"worksheets/%73heet1.xml\"",
+            ),
+            ("/worksheet\"", "/chartsheet\""),
+        ] {
+            let mut p = fixture("");
+            p[3].1 = p[3].1.replace(from, to);
+            assert!(parse(&archive(&p, false)).is_err());
+        }
+        let mut p = fixture("");
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="sheet" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#));
+        assert!(parse(&archive(&p, false)).is_err());
+        let mut p = fixture("");
+        p[0].1 = p[0].1.replace(SHEET_TYPE, BOOK_TYPE);
+        assert!(parse(&archive(&p, false)).is_err());
+    }
+    #[test]
+    fn xml_security_and_structure() {
+        for s in [
+            "<!DOCTYPE x [<!ENTITY a 'x'>]><x>&a;</x>",
+            "<x>&undefined;</x>",
+            "<x/ ><y/>",
+            "<x/><y/>",
+            "<x>",
+            "<x a='1' a='2'/>",
+            "<x>&#0;</x>",
+            "<x a='&#0;'/>",
+            "<x><!-- a -- b --></x>",
+            "<x>\u{ffff}</x>",
+            "<u:x/>",
+            "<?xml version='1.0' encoding='UTF-16'?><x/>",
+        ] {
+            assert!(xml(s.as_bytes()).is_err(), "{s}");
+        }
+        let deep = format!("{}{}", "<x>".repeat(65), "</x>".repeat(65));
+        assert_eq!(xml(deep.as_bytes()).unwrap_err().exit_code, 4);
+        let huge = format!("<x>{}</x>", "a".repeat(MAX_TEXT_BYTES + 1));
+        assert_eq!(xml(huge.as_bytes()).unwrap_err().exit_code, 4);
+    }
+    #[test]
+    fn inflater_checks_actual_size_end_and_trailing_bytes() {
+        let input = vec![b'x'; 10000];
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&input).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert_eq!(inflate(&compressed, 10000).unwrap(), input);
+        assert_eq!(inflate(&compressed, 9999).unwrap_err().exit_code, 4);
+        let mut trailing = compressed.clone();
+        trailing.extend(b"junk");
+        assert!(inflate(&trailing, 10000).is_err());
+        assert!(inflate(&compressed[..compressed.len() - 1], 10000).is_err());
+    }
+    #[test]
+    fn crc_and_declared_length_mismatch_fail() {
+        let mut bytes = archive(&fixture(""), false);
+        let data = 30 + "[Content_Types].xml".len();
+        bytes[data] ^= 1;
+        assert!(parse(&bytes).is_err());
+        let mut bytes = archive(&fixture(""), true);
+        let first_size = u32::from_le_bytes(bytes[22..26].try_into().unwrap());
+        bytes[22..26].copy_from_slice(&(first_size - 1).to_le_bytes());
+        let central = bytes.windows(4).position(|p| p == b"PK\x01\x02").unwrap();
+        bytes[central + 24..central + 28].copy_from_slice(&(first_size - 1).to_le_bytes());
+        assert!(parse(&bytes).is_err());
+    }
+    #[test]
+    fn retained_shared_string_expansion_is_bounded() {
+        let rows = (1..=129)
+            .map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#))
+            .collect::<String>();
+        let mut p = fixture(&rows);
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+        p[0].1=p[0].1.replace("</Types>",r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+        p.push((
+            "xl/sharedStrings.xml".into(),
+            format!(
+                r#"<sst xmlns="{MAIN}"><si><t>{}</t></si></sst>"#,
+                "x".repeat(MAX_TEXT_BYTES)
+            ),
+        ));
+        assert_eq!(parse(&archive(&p, true)).unwrap_err().exit_code, 4);
+    }
+    #[test]
+    fn part_and_input_budgets_and_xml_counters() {
+        assert_eq!(
+            parse(&vec![0; MAX_INPUT_BYTES as usize + 1])
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let attrs = (0..33).map(|i| format!(" a{i}='x'")).collect::<String>();
+        assert_eq!(
+            xml(format!("<x{attrs}/>").as_bytes())
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let nodes = format!("<x>{}</x>", "<n/>".repeat(100_000));
+        assert_eq!(xml(nodes.as_bytes()).unwrap_err().exit_code, 4);
+        let data = vec![b'a'; MAX_PART_BYTES + 1];
+        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(&data).unwrap();
+        assert_eq!(
+            inflate(&e.finish().unwrap(), MAX_PART_BYTES)
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+    }
+    #[test]
+    fn inherited_namespace_amplification_is_bounded() {
+        let text = format!(
+            "<x xmlns='{}'>{}</x>",
+            "u".repeat(64 * 1024),
+            "<a/>".repeat(130)
+        );
+        assert_eq!(xml(text.as_bytes()).unwrap_err().exit_code, 4);
+    }
+    #[test]
+    fn cdata_and_text_normalize_xml_line_endings() {
+        let ordinary = xml(b"<x>a\r\nb\rc</x>").unwrap();
+        let cdata = xml(b"<x><![CDATA[a\r\nb\rc]]></x>").unwrap();
+        assert_eq!(ordinary.text, "a\nb\nc");
+        assert_eq!(cdata.text, ordinary.text);
+        // Character references denote the referenced character, not a source line ending.
+        assert_eq!(xml(b"<x>a&#13;b</x>").unwrap().text, "a\rb");
+    }
+    #[test]
+    fn xstring_escapes() {
+        assert_eq!(decode_xstring("a_x0041__x000D_b").unwrap(), "aA\rb");
+        assert!(decode_xstring("_xD800_").is_err());
+    }
+    #[test]
+    fn policy_handle_and_all_or_error_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ok.xlsx"), archive(&fixture(""), false)).unwrap();
+        std::fs::write(dir.path().join("bad.xlsx"), b"not zip").unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        assert_eq!(extract(&policy, Path::new("ok.xlsx")).report.exit_code, 0);
+        let bad = extract(&policy, Path::new("bad.xlsx"));
+        assert!(bad.workbook.is_none());
+        assert_ne!(bad.report.exit_code, 0);
+    }
+}

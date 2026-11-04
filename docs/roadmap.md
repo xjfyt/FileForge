@@ -1,10 +1,10 @@
 # 路线图与阶段验收
 
-此路线图描述建议顺序，不是完成声明或时间承诺。当前有 A 阶段基础代码和有界 CSV/TSV 表格提取；AnyDoc Rust POC 独立于主 CLI。后续 Office/PDF 提取与转换引擎需要结合上游审计和 POC 决策。
+此路线图描述建议顺序，不是完成声明或时间承诺。当前有 A 阶段基础代码和有界 CSV/TSV 表格与 XLSX 子集提取；AnyDoc Rust POC 独立于主 CLI。后续更广的 Office/PDF 提取与转换引擎需要结合上游审计和 POC 决策。
 
 ## A：只读工程基础（当前）
 
-已实现：Rust workspace、CLI、前缀识别、有界 ZIP 元数据与 OOXML 家族候选探测、路径与读取预算、只读 plan、顺序稳定的并发 batch、版本化 JSON 报告、核心/CLI 测试。另已增加显式方言、严格 UTF-8 的只读 CSV/TSV 提取和硬输入/表格/CLI 输出预算，见[提取契约](delimited-extraction.md)。这不代表受控转换执行或独立提取 worker 已完成。
+已实现：Rust workspace、CLI、前缀识别、有界 ZIP 元数据与 OOXML 家族候选探测、路径与读取预算、只读 plan、顺序稳定的并发 batch、版本化 JSON 报告、核心/CLI 测试。另已增加显式方言、严格 UTF-8 的只读 CSV/TSV 提取和硬输入/表格/CLI 输出预算，见[提取契约](delimited-extraction.md)。另已增加[XLSX 子集读取](xlsx-extraction.md)，返回稀疏单元格和已有公式缓存，不计算、不渲染、不完整验证 OOXML。这不代表受控转换执行或独立提取 worker 已完成。
 
 验收关注：本地检查通过；能力查询与实际行为一致；不声称转换、完整验证或未经实机验收的平台能力；报告可被程序消费；拒绝路径越界与输入符号链接；记录已知风险。
 
@@ -12,7 +12,7 @@ CI 配置已纳入，但远端执行结果须单独核验。A 阶段不以“成
 
 ## B：选择并验证最小引擎（已有独立 POC）
 
-已完成的独立实验见 [POC 结果](poc-results.md)和 [AnyDoc Rust POC](anydoc-rust-poc.md)。其成功检查不意味着 Office/PDF 提取已进入主 CLI，也不构成跨平台生产隔离验收。CSV/TSV 内置解析不依赖这些外部引擎。
+已完成的独立实验见 [POC 结果](poc-results.md)和 [AnyDoc Rust POC](anydoc-rust-poc.md)。其成功检查不意味着这些外部引擎的 Office/PDF 提取已进入主 CLI，也不构成跨平台生产隔离验收。CSV/TSV 内置解析不依赖这些外部引擎。
 
 - 依据维护活跃度、许可证、构建复杂度、安全边界和质量选择上游。
 - 选定一个输入/输出方向，以真实文件和失败样本做独立 POC。

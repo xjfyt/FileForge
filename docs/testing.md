@@ -29,6 +29,17 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
 - `crates/fileforge-core/src/container.rs` 中的容器测试
 
+## 表格提取检查
+
+CSV/TSV 核心与 CLI 测试位于 `crates/fileforge-core/src/delimited.rs` 和 `crates/fileforge-cli/tests/extract.rs`。XLSX 核心与 CLI 测试位于 `crates/fileforge-core/src/xlsx.rs` 和 `crates/fileforge-cli/tests/xlsx.rs`。
+
+```sh
+cargo test --locked -p fileforge-core xlsx
+cargo test --locked -p fileforge-cli --test xlsx
+```
+
+XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命名空间前缀、稀疏坐标、公式缓存缺失/空字符串、非法关系和坐标、CRC/长度、压缩流结束与尾随字节、XML/输入/解压与文本扩张预算。CLI 检查能力列表、JSON/文本输出、失败退出码、无部分工作簿、路径拒绝和输入不变。具体语义与预算见[XLSX 契约](xlsx-extraction.md)。这些测试不是完整 OOXML 验证、真实 Excel 文件兼容性认证或所有预算边界的穷举；Windows 仍需原生执行。
+
 ## 最小人工验收
 
 1. 使用 README 的文本样本，确认 `inspect` 为 `success`，格式为 `utf8_text`，有 `not_validated`，`outputs` 为空。
@@ -45,8 +56,8 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - 正式 JSON Schema 与消费者兼容性测试。
 - 真实复杂文件语料、模糊测试、系统性竞态/挂载点/硬链接威胁测试。
 - stdout 中断、不可读文件、文件并发增长/缩小和大规模资源使用测试。
-- 全文 UTF-8 校验、多字节探测边界、所有 ZIP/GIF 签名变体的独立测试。
+- 探测路径全文 UTF-8 校验、多字节探测边界、所有 ZIP/GIF 签名变体的独立测试。
 - Windows 最终原生 CI 验收、绝对路径普通/verbatim/大小写前缀变体、映射网络驱动器行为、重复拒绝后的句柄数量检查及各 Unix 变体实机验证。
-- 超时/取消、解码、转换、输出质量测试，因为这些功能尚未实现。
+- 超时/取消、媒体解码、转换、输出质量测试，因为这些功能尚未实现。
 
 CI 为配置而非结果：应在最终提交上核验实际任务日志，不把本地 Linux 通过表述为所有平台通过。

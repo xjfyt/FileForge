@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use fileforge_core::delimited::{self, Delimiter};
+use fileforge_core::xlsx;
 use fileforge_core::{batch, inspect, plan, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION};
 use serde::Serialize;
 use serde_json::json;
@@ -30,6 +31,7 @@ struct Cli {
 enum TableFormat {
     Csv,
     Tsv,
+    Xlsx,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -37,7 +39,7 @@ enum Command {
     Capabilities,
     /// List prefix formats and OOXML family candidates, not conversion support.
     Formats,
-    /// Extract a complete, bounded UTF-8 table using an explicit CSV/TSV dialect.
+    /// Extract a bounded CSV/TSV table or a narrow XLSX workbook subset.
     Extract {
         input: PathBuf,
         #[arg(long, value_enum)]
@@ -69,14 +71,41 @@ fn emit(value: &impl Serialize, as_json: bool, summary: &str) -> io::Result<()> 
         writeln!(out, "{summary}")
     }
 }
+// The limit includes the trailing newline. Stop serialization at the budget,
+// rather than allocating an oversized serialized workbook before checking it.
+fn bounded_json(value: &impl Serialize, limit: usize) -> Option<Vec<u8>> {
+    struct Bounded {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl Write for Bounded {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+                return Err(io::Error::other("output budget exceeded"));
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = Bounded {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut output, value).ok()?;
+    output.write_all(b"\n").ok()?;
+    Some(output.bytes)
+}
 fn error_value(code: &str, message: &str, exit_code: u8) -> serde_json::Value {
     json!({ "schema_version": SCHEMA_VERSION, "job_id": fileforge_core::new_job_id(), "status": "failed", "input": null, "outputs": [], "engine": "fileforge", "fidelity": "not_applicable", "warnings": [], "losses": [], "diagnostics": [{"code": code, "message": message}], "duration_ms": 0, "exit_code": exit_code })
 }
 fn run(cli: Cli) -> io::Result<u8> {
     match &cli.command {
         Command::Capabilities => {
-            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction"], "extraction_formats": ["csv", "tsv"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, binary/media decoding, archive extraction, full structural validation or output writes", "ZIP checks cover bounded metadata only; no payload decompression, CRC, XML or relationship validation", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and data descriptors", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. ZIP payloads, CRCs, XML and relationships are not validated. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. No conversion or output writes are implemented.")?;
+            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_xlsx_subset_extraction"], "extraction_formats": ["csv", "tsv", "xlsx"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES}, "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, media decoding, general archive extraction, full structural validation or output writes", "Inspect ZIP checks cover bounded metadata only; explicit XLSX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and data descriptors", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells and formula caches without calculation or rendering. No conversion or output writes are implemented.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -93,12 +122,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv"], "extraction_method": "explicit_dialect_strict_utf8", "conversion_input": [], "conversion_output": [], "validation": [], "unknown_fallback": true});
+            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv", "xlsx"], "extraction_method": "explicit_csv_tsv_dialect_or_xlsx_subset", "conversion_input": [], "conversion_output": [], "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
                 &format!(
-                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nCSV/TSV extraction: explicit dialect and strict UTF-8, bounded.\nConversion and full binary structural/payload validation: none",
+                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nCSV/TSV extraction: explicit dialect and strict UTF-8, bounded.\nXLSX extraction: bounded stored-cell subset, no calculation or rendering.\nConversion and full binary structural/payload validation: none",
                     formats.join(", ")
                 ),
             )?;
@@ -118,10 +147,58 @@ fn run(cli: Cli) -> io::Result<u8> {
         }
     };
     match cli.command {
+        Command::Extract {
+            input,
+            format: TableFormat::Xlsx,
+        } => {
+            let report = xlsx::extract(&policy, &input);
+            // Prepare and validate the entire representation before touching stdout.
+            let Some(encoded) = bounded_json(&report, xlsx::MAX_JSON_BYTES) else {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "Extraction JSON exceeds 16 MiB output budget; no workbook emitted",
+                        4,
+                    ),
+                    cli.json,
+                    "security_rejected: extraction exceeds JSON output budget",
+                )?;
+                return Ok(4);
+            };
+            if cli.json {
+                io::stdout().lock().write_all(&encoded)?;
+            } else if let Some(workbook) = &report.workbook {
+                // JSON escaping keeps worksheet names, formulas and text terminal-safe.
+                let mut human = format!("{} sheets; stored cells only; formulas not evaluated; cached values may be stale or absent\n", workbook.sheets.len()).into_bytes();
+                human.extend_from_slice(
+                    &bounded_json(workbook, xlsx::MAX_JSON_BYTES)
+                        .expect("workbook is smaller than its report"),
+                );
+                if human.len() > xlsx::MAX_JSON_BYTES {
+                    emit(
+                        &error_value(
+                            "security_rejected",
+                            "Extraction exceeds output budget; no workbook emitted",
+                            4,
+                        ),
+                        false,
+                        "security_rejected: extraction exceeds output budget",
+                    )?;
+                    return Ok(4);
+                }
+                io::stdout().lock().write_all(&human)?;
+            } else {
+                for diagnostic in &report.report.diagnostics {
+                    eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                }
+            }
+            Ok(report.report.exit_code)
+        }
         Command::Extract { input, format } => {
             let delimiter = match format {
                 TableFormat::Csv => Delimiter::Csv,
                 TableFormat::Tsv => Delimiter::Tsv,
+                TableFormat::Xlsx => unreachable!(),
             };
             let report = delimited::extract(&policy, &input, delimiter);
             // Serialize before writing anything: oversized output must not leak a partial table.
@@ -248,5 +325,17 @@ fn main() -> ExitCode {
             eprintln!("output_error: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_json_checks_escaping_and_newline() {
+        assert_eq!(bounded_json(&"a", 4), Some(b"\"a\"\n".to_vec()));
+        assert!(bounded_json(&"a", 3).is_none());
+        assert!(bounded_json(&"\u{1b}".repeat(100), 500).is_none());
+        assert!(bounded_json(&"", 0).is_none());
     }
 }

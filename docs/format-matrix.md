@@ -25,11 +25,17 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 显式 CSV/TSV 表格提取
 
-`formats` 的 `extraction_formats` 列出 `csv` 和 `tsv`，`extraction_method` 为 `explicit_dialect_strict_utf8`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
+`formats` 的 `extraction_formats` 列出 `csv`、`tsv` 和 `xlsx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_xlsx_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
 
 | 提取方言 | 输入与解析 | 返回内容 | 限制 |
 | --- | --- | --- | --- |
 | `csv` | 显式逗号分隔，严格 UTF-8，可有初始 UTF-8 BOM | 字符串二维表，保留首行、空格、不等长行、引号内换行与公式文本 | 不猜测分隔符、编码、表头或值类型 |
 | `tsv` | 显式 TAB 分隔，其余同 CSV | 同上 | 逗号作为普通数据；选错方言可能成功返回单列 |
 
-两者只支持规定的引号与 LF/CRLF 记录语法，不代表支持所有 CSV/TSV 变体。输入最多 `min(--max-bytes, 4 MiB)`，最多 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节；CLI JSON 报告含最终换行最多 16 MiB。超限或非法输入不返回部分表格，不写输出文件。详见[CSV/TSV 提取契约](delimited-extraction.md)。Office/PDF/媒体和归档内容提取仍未接入主 CLI。
+两者只支持规定的引号与 LF/CRLF 记录语法，不代表支持所有 CSV/TSV 变体。输入最多 `min(--max-bytes, 4 MiB)`，最多 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节；CLI JSON 报告含最终换行最多 16 MiB。超限或非法输入不返回部分表格，不写输出文件。详见[CSV/TSV 提取契约](delimited-extraction.md)。PDF/媒体和通用归档内容提取仍未接入主 CLI。
+
+## 显式 XLSX 子集提取
+
+`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
+
+成功仅表示满足该提取子集：数字/日期保留存储文本，公式不计算、缓存新鲜度未知；样式、合并、图片、图表和排版不重现。Strict、宏启用包、外部关系、共享/数组公式、加密及不支持的 ZIP/XML 特性会拒绝。未参与提取的 XML/元数据不是完整 OOXML 验证。输入最多 4 MiB、实际解压总量 32 MiB、32 工作表、100000 格、CLI JSON 16 MiB，另有 XML 和文本预算。详见[XLSX 提取契约](xlsx-extraction.md)。

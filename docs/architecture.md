@@ -5,7 +5,7 @@
 ```text
 crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
         |
-crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV 提取、单文件报告、只读规划、批量调度
+crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV 与 XLSX 子集提取、单文件报告、只读规划、批量调度
 ```
 
 当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
@@ -43,6 +43,12 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 提取仍在主进程内运行，没有 worker 隔离、超时、取消或输出文件事务。成功只证明输入满足所述 UTF-8 与方言语法，不能证明用户选对方言或满足业务 schema。详见[提取契约](delimited-extraction.md)。
 
+## XLSX 提取流程
+
+`extract <input> --format xlsx` 使用同一安全打开策略，在 4 MiB 输入上限内读取完整包。`xlsx` 模块复用 ZIP 元数据检查，然后有界解压并校验各部件长度与 CRC，解析提取所需 UTF-8 XML、包内关系和稀疏单元格。所有部件的实际解压量均计入预算；不获取外部资源，不写文件。
+
+报告增加 `workbook` 而非 CSV/TSV 的 `table`。成功为 `engine=fileforge-xlsx-subset`、`evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`；公式文本与缓存值分开，`calculation_performed=false`，缓存新鲜度为 unknown。失败不返回部分工作簿。该路径不是完整 OOXML 验证，也没有进程隔离或硬超时，详细字段、预算与拒绝范围见[XLSX 契约](xlsx-extraction.md)。
+
 ## 批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
@@ -52,6 +58,8 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 ## 报告形状
 
 `schema_version` 当前为字符串 `"1.0"`，属于发布前协议，尚不承诺稳定兼容。消费者应容忍新增字段，不应把 `duration_ms`、任务 ID 或平台相关错误文案写死在快照中。
+
+下表中的提取字段默认指 CSV/TSV；XLSX 采用上节专用值。
 
 | 单文件字段 | 当前语义 |
 | --- | --- |

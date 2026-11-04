@@ -4,6 +4,7 @@ pub mod delimited;
 pub mod output;
 #[cfg(windows)]
 mod windows;
+pub mod xlsx;
 
 use serde::Serialize;
 #[cfg(any(not(windows), test))]

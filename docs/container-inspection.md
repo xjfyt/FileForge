@@ -2,6 +2,8 @@
 
 `inspect` 在 ZIP 前缀后读取中央目录和相应本地头，进行一致性、歧义和预算检查。它**不解压、不解析 XML、不校验载荷 CRC、不执行宏**，不是 ZIP 完整性检查器，也不是 Office 格式验证器。核心库的 `detect(bytes)` 仍然只做前缀检测；只有基于文件的 `inspect` 增加此检查。
 
+本文仅描述 `inspect`。显式 `extract --format xlsx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)。
+
 ## 三个家族候选
 
 同时出现精确名称 `[Content_Types].xml`、`_rels/.rels`，并有下列一个主部件条目时，报告对应候选：

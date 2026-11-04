@@ -1,0 +1,260 @@
+#![cfg(any(unix, windows))]
+use std::process::{Command, Output};
+fn run(root: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+const BOOK_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml";
+const SHEET_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+
+fn archive(parts: &[(String, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, text) in parts {
+        let bytes = text.as_bytes();
+        let offset = out.len();
+        let data = bytes.to_vec();
+        let mut local = vec![0u8; 30];
+        local[..4].copy_from_slice(b"PK\x03\x04");
+        local[8..10].copy_from_slice(&0u16.to_le_bytes());
+        local[14..18].copy_from_slice(&crc32(bytes).to_le_bytes());
+        local[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        local[22..26].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend(&local);
+        out.extend(name.as_bytes());
+        out.extend(&data);
+        let mut central = vec![0u8; 46];
+        central[..4].copy_from_slice(b"PK\x01\x02");
+        central[10..12].copy_from_slice(&local[8..10]);
+        central[16..28].copy_from_slice(&local[14..26]);
+        central[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        central[42..46].copy_from_slice(&(offset as u32).to_le_bytes());
+        directory.extend(central);
+        directory.extend(name.as_bytes());
+    }
+    let mut end = vec![0u8; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    end[8..10].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+    end[10..12].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+    end[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+    end[16..20].copy_from_slice(&(out.len() as u32).to_le_bytes());
+    out.extend(directory);
+    out.extend(end);
+    out
+}
+fn fixture(cells: &str) -> Vec<(String, String)> {
+    vec![
+        (
+            "[Content_Types].xml".into(),
+            format!(
+                r#"<Types xmlns="{TYPES}"><Override PartName="/xl/workbook.xml" ContentType="{BOOK_TYPE}"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="{SHEET_TYPE}"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels".into(),
+            format!(
+                r#"<Relationships xmlns="{REL}"><Relationship Id="book" Type="{OFFICE_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/workbook.xml".into(),
+            format!(
+                r#"<workbook xmlns="{MAIN}" xmlns:r="{OFFICE_REL}"><workbookPr date1904="1"/><sheets><sheet name="雪" sheetId="1" state="hidden" r:id="sheet"/></sheets></workbook>"#
+            ),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels".into(),
+            format!(
+                r#"<Relationships xmlns="{REL}"><Relationship Id="sheet" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "xl/worksheets/sheet1.xml".into(),
+            format!(
+                r#"<worksheet xmlns="{MAIN}"><dimension ref="A1:XFD1048576"/><sheetData>{cells}</sheetData></worksheet>"#
+            ),
+        ),
+    ]
+}
+
+#[test]
+fn explicit_xlsx_preserves_sparse_cells_and_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = archive(&fixture(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>雪_x001B_</t></is></c><c r="B1"><f>1+1</f><v>2</v></c><c r="C1"><f>1+2</f></c></row><row r="1048576"><c r="XFD1048576"><v>001.00</v></c></row>"#,
+    ));
+    std::fs::write(dir.path().join("book.bin"), &bytes).unwrap();
+    let output = run(
+        dir.path(),
+        &["--json", "extract", "book.bin", "--format", "xlsx"],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(output.stderr.is_empty());
+    let r = json(&output);
+    assert_eq!(r["workbook"]["calculation_performed"], false);
+    assert_eq!(r["workbook"]["cached_values_freshness"], "unknown");
+    let cells = &r["workbook"]["sheets"][0]["cells"];
+    assert_eq!(cells.as_array().unwrap().len(), 4);
+    assert_eq!(cells[1]["formula"], "1+1");
+    assert_eq!(cells[1]["value"]["value"], "2");
+    assert!(cells[2]["value"].is_null());
+    assert_eq!(cells[3]["row"], 1048576);
+    assert_eq!(cells[3]["column"], 16384);
+    assert_eq!(r["outputs"], serde_json::json!([]));
+    let human = run(dir.path(), &["extract", "book.bin", "--format", "xlsx"]);
+    assert!(human.status.success());
+    assert!(!human.stdout.contains(&0x1b));
+    assert!(String::from_utf8(human.stdout).unwrap().contains("\\u001b"));
+    assert_eq!(std::fs::read(dir.path().join("book.bin")).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+#[test]
+fn malformed_unsupported_and_security_emit_no_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    for (cells, code) in [
+        (
+            r#"<row r="1"><c r="A1"><v>NaN</v></c></row>"#.to_string(),
+            2,
+        ),
+        (
+            r#"<row r="1"><c r="A1"><f t="shared">A2</f></c></row>"#.to_string(),
+            3,
+        ),
+        (
+            format!(
+                r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{}</t></is></c></row>"#,
+                "x".repeat(65537)
+            ),
+            4,
+        ),
+    ] {
+        std::fs::write(dir.path().join("x"), archive(&fixture(&cells))).unwrap();
+        let out = run(dir.path(), &["--json", "extract", "x", "--format", "xlsx"]);
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        assert!(json(&out)["workbook"].is_null());
+        let human = run(dir.path(), &["extract", "x", "--format", "xlsx"]);
+        assert!(human.stdout.is_empty());
+        assert!(!human.stderr.is_empty());
+    }
+    for args in [
+        vec!["--json", "extract", "../x", "--format", "xlsx"],
+        vec![
+            "--json",
+            "--max-bytes",
+            "1",
+            "extract",
+            "x",
+            "--format",
+            "xlsx",
+        ],
+    ] {
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(4));
+        assert!(json(&out)["workbook"].is_null());
+    }
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "missing", "--format", "xlsx"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(json(&out)["workbook"].is_null());
+}
+#[test]
+fn discovery_lists_bounded_xlsx_without_conversions() {
+    let dir = tempfile::tempdir().unwrap();
+    for cmd in ["formats", "capabilities"] {
+        let out = run(dir.path(), &["--json", cmd]);
+        assert!(out.status.success());
+        assert_eq!(
+            json(&out)["extraction_formats"],
+            serde_json::json!(["csv", "tsv", "xlsx"])
+        );
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["xlsx_extraction_limits"]["max_json_bytes"],
+        16 * 1024 * 1024
+    );
+    assert_eq!(caps["conversions"], serde_json::json!([]));
+}
+#[cfg(unix)]
+#[test]
+fn xlsx_rejects_symlink_without_reading_target() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), archive(&fixture(""))).unwrap();
+    std::os::unix::fs::symlink("x", dir.path().join("link")).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "link", "--format", "xlsx"],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(json(&out)["workbook"].is_null());
+}
+
+#[test]
+fn xlsx_json_expansion_budget_never_emits_partial_workbook() {
+    let dir = tempfile::tempdir().unwrap();
+    // Small shared-string input expands when reused and JSON-escaped.
+    let rows = (1..=500)
+        .map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#))
+        .collect::<String>();
+    let mut parts = fixture(&rows);
+    parts[0].1 = parts[0].1.replace("</Types>", r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+    parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+    parts.push((
+        "xl/sharedStrings.xml".into(),
+        format!(
+            r#"<sst xmlns="{MAIN}"><si><t>{}</t></si></sst>"#,
+            "_x001B_".repeat(6000)
+        ),
+    ));
+    std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "xlsx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(4));
+        assert!(out.stdout.len() < 2048);
+        assert!(!out.stdout.contains(&0x1b));
+        if json_mode {
+            assert_eq!(json(&out)["diagnostics"][0]["code"], "security_rejected");
+            assert!(json(&out)["workbook"].is_null());
+        }
+    }
+}
