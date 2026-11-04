@@ -213,3 +213,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ### 大文件局部文字读取
 
 `read-text manual.txt --offset 0 --length 65536` 只读有界 UTF-8 字节窗口，继续读取应使用报告的 `next_offset`。整文件仍受 `--max-bytes` 限制；显式增加它可允许多GB来源，单次源缓冲区始终不超过1 MiB+3。未读部分未验证，页间不是稳定快照，人类输出是ASCII转义报告。完整提取的4 MiB上限不变；见[局部读取契约](docs/text-window.md)。
+
+### 在大文本中定位字面内容
+
+`search-text manual.txt --literal '配置' --scan-bytes 4194304 --max-results 100` 流式返回精确字节偏移供read-text查看。硬上限16 MiB扫描、最多1000返回命中；有界KMP支持重叠与跨块，末尾坏编码不会被早期命中掩盖。截断结果用first_omitted_match_start取回，范围续读用next_offset；两者用途不同。命令行字面参数可能被本机其他进程/历史看到，范围未覆盖部分不验证且非快照；见[搜索契约](docs/text-search.md)。

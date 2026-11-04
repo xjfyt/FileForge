@@ -131,3 +131,7 @@ XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidd
 ## 局部 UTF-8 窗口读取
 
 `read-text` 提供显式原字节offset/length的局部读取，不是完整格式验证或转换。单次请求4..1 MiB字节，默认64 KiB，最多3字节额外UTF-8边界上下文；整文件size仍≤max-bytes（默认64 MiB，可显式提高）。只在offset0移除一个BOM；下一页使用next_offset。无稳定快照保证，人类报告ASCII转义；详细限制见[窗口契约](text-window.md)。原完整text提取/转换路线4 MiB限制不变。
+
+## 局部 UTF-8 字面搜索
+
+`search-text --literal TEXT` 对指定物理字节范围做有界流式KMP，返回精确偏移而非正文，不提供正则/归一化/全文格式认证。默认扫描4 MiB、硬上限16 MiB、字面≤4096字节、返回≤1000命中，报告≤1 MiB；整个文件仍受max-bytes许可。范围内编码或控制失败无部分命中，结果截断不停止验证。跨页归属、两类续读游标、参数隐私及非快照限制见[契约](text-search.md)。
