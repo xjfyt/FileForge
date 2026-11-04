@@ -132,3 +132,7 @@ Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占�
 核心测试命令：`cargo test -p fileforge-core --locked verify::`。覆盖完整相等、空内容、同长差异、短/长候选、EOF、64 KiB 边界、实际读取上限加 1 字节探测、短读/Interrupted、匹配前缀后 I/O 失败、文件增长、同文件/硬链接拒绝、已打开源不按改名后的路径重开，以及畸形源/过大候选不产生证据。CLI 专项命令 `cargo test -p fileforge-cli --locked --test verify` 检查显式路线/选表、0/6 与错误退出码区分、JSON/文本、无内容/文件写出、原生路径策略和报告预算。
 
 这些用例只验证当前生成器的字节复现，不是通用格式、语义、视觉或 Office 兼容性验证。新 verify 修改须单独运行本地与各原生 CI，不能继承此前 APFS/NTFS 输出通过的结论。
+
+## PPTX 本地文本子集检查
+
+运行 `cargo test --locked -p fileforge-core pptx` 和 `cargo test --locked -p fileforge-cli --test pptx`。检查 presentation 关系顺序（不按文件名排序）、空白/隐藏页、局部段落/矩形表格、母版/版式文字不注入、动态字段/对象/外部关系拒绝、预算和后页失败不返回部分结果。烟测不等于复杂幻灯片兼容性或视觉提取认证，完整语义见[PPTX 契约](pptx-extraction.md)。新提交仍须独立完成原生 CI 验证。

@@ -27,6 +27,7 @@ EXPECTED_HEADINGS = {
     "docs/format-matrix.md": "格式能力矩阵",
     "docs/html-conversion.md": "CSV/TSV → standalone HTML",
     "docs/milestone-acceptance.md": "原始 Milestone A–D 验收清单",
+    "docs/pptx-extraction.md": "PPTX 幻灯片本地存储文本提取契约",
     "docs/risks.md": "风险与安全边界",
     "docs/roadmap.md": "路线图与原始 Milestone 验收",
     "docs/testing.md": "测试与验收指南",

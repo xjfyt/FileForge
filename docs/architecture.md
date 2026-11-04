@@ -95,6 +95,10 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 `xlsx_table::convert` 先通过 `xlsx::extract_selected` 完整验证工作簿、选择明确的一张工作表，再生成受行/列/矩形格数/编码输出预算约束的 CSV/TSV/HTML。源格保持稀疏映射，编码时遍历已准入矩形；两遍渲染先精确计量再分配完整内容，不在成功前写 stdout。公式仅取缓存，缺失缓存（含所选数组范围未存储成员）拒绝；CSV/TSV 文本默认拒绝公式式内容，显式 preserve 不净化。报告增加 conversion 而非 workbook，具体行为与信息损失见[转换契约](xlsx-table-conversion.md)。
 
+## PPTX 本地文本提取
+
+`pptx` 模块复用有界 ZIP/XML 工具，按主 presentation 的 slide ID/关系顺序读取局部文本，输出 `presentation.slides/text`，空白和隐藏页保留。局部形状按 XML 顺序展开，仅支持普通段落与简单矩形表格。母版/版式/主题内容不继承、不合并，不解析有效样式/可见性，不渲染；不支持的局部内容/关系整体失败。成功 fidelity 为 `slide_local_stored_text_only`，失败 presentation=null。全包解压、XML/关系和输出各有预算，仍非完整 OOXML 验证或进程隔离。详见[PPTX 契约](pptx-extraction.md)。
+
 ## 批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。

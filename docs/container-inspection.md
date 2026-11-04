@@ -2,7 +2,7 @@
 
 `inspect` 在 ZIP 前缀后读取中央目录、相应本地头及需要的 data descriptor，进行一致性、歧义和预算检查。它**不解压、不解析 XML、不校验载荷 CRC、不执行宏**，不是 ZIP 完整性检查器，也不是 Office 格式验证器。核心库的 `detect(bytes)` 仍然只做前缀检测；只有基于文件的 `inspect` 增加此检查。
 
-本文仅描述 `inspect`。显式 `extract --format xlsx|docx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)和[DOCX 提取契约](docx-extraction.md)。
+本文仅描述 `inspect`。显式 `extract --format xlsx|docx|pptx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)、[DOCX 提取契约](docx-extraction.md)和[PPTX 提取契约](pptx-extraction.md)。
 
 `inspect --sha256` 在上述检查成功后额外读取完整原始容器字节计算 SHA-256；这不是载荷 CRC 或 XML 验证，哈希 I/O 也不计入下列元数据读取预算。详见[哈希边界](architecture.md#可选完整输入-sha-256)。
 

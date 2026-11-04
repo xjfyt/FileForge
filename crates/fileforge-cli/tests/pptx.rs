@@ -1,0 +1,274 @@
+#![cfg(any(unix, windows))]
+use std::process::{Command, Output};
+fn run(root: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn json(out: &Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+fn archive(parts: &[(String, String)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut directory = Vec::new();
+    for (name, text) in parts {
+        let bytes = text.as_bytes();
+        let offset = out.len();
+        let data = bytes.to_vec();
+        let mut local = vec![0u8; 30];
+        local[..4].copy_from_slice(b"PK\x03\x04");
+        local[8..10].copy_from_slice(&0u16.to_le_bytes());
+        local[14..18].copy_from_slice(&crc32(bytes).to_le_bytes());
+        local[18..22].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        local[22..26].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        local[26..28].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend(&local);
+        out.extend(name.as_bytes());
+        out.extend(&data);
+        let mut central = vec![0u8; 46];
+        central[..4].copy_from_slice(b"PK\x01\x02");
+        central[10..12].copy_from_slice(&local[8..10]);
+        central[16..28].copy_from_slice(&local[14..26]);
+        central[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+        central[42..46].copy_from_slice(&(offset as u32).to_le_bytes());
+        directory.extend(central);
+        directory.extend(name.as_bytes());
+    }
+    let mut end = vec![0u8; 22];
+    end[..4].copy_from_slice(b"PK\x05\x06");
+    end[8..10].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+    end[10..12].copy_from_slice(&(parts.len() as u16).to_le_bytes());
+    end[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+    end[16..20].copy_from_slice(&(out.len() as u32).to_le_bytes());
+    out.extend(directory);
+    out.extend(end);
+    out
+}
+const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+const MAIN_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
+const SLIDE_TYPE: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
+fn shape(text: &str) -> String {
+    format!(
+        r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
+    )
+}
+fn slide(body: &str, hidden: bool) -> String {
+    format!(
+        r#"<p:sld xmlns:p="{P}" xmlns:a="{A}" xmlns:r="{R}" show="{}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{body}</p:spTree></p:cSld></p:sld>"#,
+        if hidden { "0" } else { "1" }
+    )
+}
+fn parts(bodies: &[(&str, bool)]) -> Vec<(String, String)> {
+    let mut types = format!(
+        r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="{MAIN_TYPE}"/>"#
+    );
+    let mut list = String::new();
+    let mut rels = format!(r#"<Relationships xmlns="{REL}">"#);
+    let mut parts = vec![(
+        "_rels/.rels".into(),
+        format!(
+            r#"<Relationships xmlns="{REL}"><Relationship Id="main" Type="{R}/officeDocument" Target="ppt/presentation.xml"/></Relationships>"#
+        ),
+    )];
+    for (i, (body, hidden)) in bodies.iter().enumerate() {
+        let number = bodies.len() - i;
+        let name = format!("ppt/slides/slide{number}.xml");
+        types += &format!(r#"<Override PartName="/{name}" ContentType="{SLIDE_TYPE}"/>"#);
+        list += &format!(r#"<p:sldId id="{}" r:id="r{number}"/>"#, 256 + i);
+        rels += &format!(
+            r#"<Relationship Id="r{number}" Type="{R}/slide" Target="slides/slide{number}.xml"/>"#
+        );
+        parts.push((name, slide(body, *hidden)));
+    }
+    types += "</Types>";
+    rels += "</Relationships>";
+    parts.push(("[Content_Types].xml".into(), types));
+    parts.push(("ppt/presentation.xml".into(),format!(r#"<p:presentation xmlns:p="{P}" xmlns:r="{R}"><p:sldIdLst>{list}</p:sldIdLst></p:presentation>"#)));
+    parts.push(("ppt/_rels/presentation.xml.rels".into(), rels));
+    parts
+}
+
+#[test]
+fn real_producer_extracts_slide_local_text_without_template_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = include_bytes!("../../fileforge-core/tests/fixtures/python-pptx.pptx");
+    std::fs::write(dir.path().join("deck.bin"), input).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "deck.bin", "--format", "pptx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        let report = if json_mode {
+            json(&out)
+        } else {
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.starts_with("PPTX slide-local stored text only"));
+            assert!(text.contains("Not complete presentation content or rendered/visible text"));
+            serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap()).unwrap()
+        };
+        let presentation = &report["presentation"];
+        assert_eq!(presentation["slides"].as_array().unwrap().len(), 1);
+        let text = presentation["text"].as_str().unwrap();
+        assert!(text.contains("FileForge POC"));
+        assert!(text.contains("MARKER_PPTX_731"));
+        assert!(text.contains("English and 中文测试"));
+        assert!(!text.contains("Click to edit"));
+        assert_eq!(report["outputs"], serde_json::json!([]));
+    }
+    assert_eq!(std::fs::read(dir.path().join("deck.bin")).unwrap(), input);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn slide_order_hidden_and_blank_slides_and_text_escaping_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&parts(&[
+            (&shape("first &amp; &lt;tag&gt;\t雪"), false),
+            ("", true),
+            (&shape("last"), false),
+        ])),
+    )
+    .unwrap();
+    let out = run(dir.path(), &["--json", "extract", "x", "--format", "pptx"]);
+    assert!(out.status.success());
+    let r = json(&out);
+    let slides = r["presentation"]["slides"].as_array().unwrap();
+    assert_eq!(slides[0]["part"], "ppt/slides/slide3.xml");
+    assert_eq!(slides[0]["blocks"][0]["text"], "first & <tag>\t雪");
+    assert_eq!(slides[1]["hidden"], true);
+    assert!(slides[1]["blocks"].as_array().unwrap().is_empty());
+    assert_eq!(slides[2]["blocks"][0]["text"], "last");
+}
+
+#[test]
+fn unsupported_objects_and_bad_paths_fail_without_partial_slide_text() {
+    let dir = tempfile::tempdir().unwrap();
+    for bad in ["<p:pic/>", "<p:oleObj/>"] {
+        std::fs::write(
+            dir.path().join("x"),
+            archive(&parts(&[
+                (&shape("PRIVATE_FIRST_SLIDE"), false),
+                (bad, false),
+            ])),
+        )
+        .unwrap();
+        let out = run(dir.path(), &["--json", "extract", "x", "--format", "pptx"]);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(json(&out)["presentation"].is_null());
+        assert!(!String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("PRIVATE_FIRST_SLIDE"));
+        let out = run(dir.path(), &["extract", "x", "--format", "pptx"]);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("unsupported_pptx"));
+    }
+    std::fs::write(dir.path().join("x"), archive(&parts(&[("<p:sp>", false)]))).unwrap();
+    let out = run(dir.path(), &["--json", "extract", "x", "--format", "pptx"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(json(&out)["presentation"].is_null());
+    for (input, code) in [("../x", 4), ("missing", 1)] {
+        let out = run(
+            dir.path(),
+            &["--json", "extract", input, "--format", "pptx"],
+        );
+        assert_eq!(out.status.code(), Some(code));
+        assert!(json(&out)["presentation"].is_null());
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "missing",
+            "--format",
+            "pptx",
+            "--sheet-index",
+            "1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+}
+
+#[test]
+fn capabilities_disclose_pptx_scope_and_hard_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(r["pptx_support"]["rendering_performed"], false);
+    assert_eq!(r["pptx_support"]["template_text_inherited"], false);
+    assert_eq!(r["pptx_support"]["not_complete_presentation_content"], true);
+    assert_eq!(
+        r["pptx_extraction_limits"]["max_json_bytes"],
+        16 * 1024 * 1024
+    );
+    assert_eq!(r["pptx_extraction_limits"]["max_slides"], 256);
+    assert!(r["extraction_formats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "pptx"));
+}
+
+#[test]
+fn json_escaping_expansion_exceeds_cap_without_partial_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    // Synthetic fixture: 90 paragraphs of 50,000 tabs, deflated at level 1.
+    // Source/decoded text stays within core limits; two escaped representations
+    // require >16 MiB JSON. No external producer/runtime is required by the test.
+    std::fs::write(
+        dir.path().join("x"),
+        include_bytes!("fixtures/pptx-json-limit.pptx"),
+    )
+    .unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "pptx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(4));
+        if json_mode {
+            assert!(out.stdout.len() < 2048);
+            assert_eq!(json(&out)["diagnostics"][0]["code"], "security_rejected");
+            assert!(json(&out)["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("output budget"));
+            assert!(json(&out)["presentation"].is_null());
+        } else {
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8(out.stderr)
+                .unwrap()
+                .contains("output budget"));
+        }
+    }
+}

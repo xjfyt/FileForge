@@ -201,7 +201,7 @@ fn discovery_lists_bounded_xlsx_and_conversion_routes() {
         assert!(out.status.success());
         assert_eq!(
             json(&out)["extraction_formats"],
-            serde_json::json!(["csv", "tsv", "xlsx", "docx"])
+            serde_json::json!(["csv", "tsv", "xlsx", "docx", "pptx"])
         );
     }
     let caps = json(&run(dir.path(), &["--json", "capabilities"]));
