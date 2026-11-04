@@ -3,6 +3,7 @@ use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
+pub mod fields;
 pub mod numbering;
 pub mod stories;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
@@ -66,6 +67,8 @@ struct Links<'a> {
     bytes: usize,
     numbering: numbering::Numbering,
     layout_breaks: Vec<LayoutBreak>,
+    allow_page_fields: bool,
+    cached_fields: Vec<fields::CachedField>,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -303,16 +306,7 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn append_run(
-    c: &Node,
-    result: &mut String,
-    paragraph_index: usize,
-    layout_breaks: &mut Vec<LayoutBreak>,
-) -> Result<(), Error> {
-    only(
-        c,
-        &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
-    )?;
+fn run_properties(c: &Node) -> Result<(), Error> {
     if let Some(p) = unique(c, "rPr")? {
         property(
             p,
@@ -352,6 +346,19 @@ fn append_run(
             ],
         )?;
     }
+    Ok(())
+}
+fn append_run(
+    c: &Node,
+    result: &mut String,
+    paragraph_index: usize,
+    layout_breaks: &mut Vec<LayoutBreak>,
+) -> Result<(), Error> {
+    only(
+        c,
+        &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
+    )?;
+    run_properties(c)?;
     for t in &c.children {
         if t.name == "rPr" {
             continue;
@@ -467,7 +474,13 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
         }
     }
     let mut result = String::new();
+    let mut field_parser = fields::Parser::default();
     for c in &n.children {
+        if links.allow_page_fields && field_parser.active() && !c.is(W, "r") {
+            return Err(unsupported(
+                "Field cannot cross non-run content or paragraph boundaries",
+            ));
+        }
         match c.name.as_str() {
             "pPr" => (),
             "bookmarkStart" | "bookmarkEnd" | "proofErr" => {
@@ -476,6 +489,13 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
                     return Err(invalid());
                 }
             }
+            "r" if links.allow_page_fields => field_parser.run(
+                c,
+                &mut result,
+                paragraph_index,
+                &mut links.layout_breaks,
+                &mut links.cached_fields,
+            )?,
             "r" => append_run(c, &mut result, paragraph_index, &mut links.layout_breaks)?,
             "hyperlink" => {
                 only(c, &["r"])?;
@@ -529,6 +549,7 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
             _ => return Err(invalid()),
         }
     }
+    field_parser.finish()?;
     Ok(result)
 }
 fn table(
@@ -920,6 +941,8 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         bytes: 0,
         numbering,
         layout_breaks: Vec::new(),
+        allow_page_fields: false,
+        cached_fields: Vec::new(),
     };
     let mut blocks = Vec::new();
     let mut paragraphs = 0;
@@ -952,6 +975,8 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         markdown_bytes: markdown.len(),
         breaks: links.layout_breaks.len(),
         xml_nodes,
+        fields: 0,
+        field_metadata_bytes: 0,
         style_reference_bytes: links
             .numbering
             .paragraph_styles
@@ -1020,7 +1045,7 @@ pub fn extract_with_stories(
                 "body_text_only"
             };
             if include_stories {
-                report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, fields and embedded content are unsupported; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
+                report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
             report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
@@ -1844,6 +1869,70 @@ mod tests {
             assert!(story.paragraph_styles[0].primary_style_exists);
             assert_eq!(story.paragraph_styles[0].paragraph_index, 0);
             assert_eq!(story.compatibility_ignorable.as_deref(), Some("w14"));
+        }
+    }
+    #[test]
+    fn page_fields_are_auxiliary_only_and_do_not_cross_paragraphs() {
+        let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>99</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+        let aux = format!("<w:tbl><w:tr><w:tc><w:p/><w:p>{field}</w:p></w:tc></w:tr></w:tbl>");
+        let refs = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let p = story_fixture(
+            refs,
+            &story_rel("h", "header", "h.xml"),
+            &[("word/h.xml", "header", &aux)],
+        );
+        let d = parse_with_options(&archive(&p, true), true).unwrap();
+        let stories = d.header_footer_stories.unwrap();
+        assert_eq!(stories[0].cached_fields[0].paragraph_index, 1);
+        assert_eq!(stories[0].cached_fields[0].end_byte, 2);
+        assert!(d.text.is_empty());
+        assert!(body(&format!("<w:p>{field}</w:p>")).is_err());
+        let broken = aux.replace(
+            "<w:instrText> PAGE </w:instrText></w:r>",
+            "<w:instrText> PAGE </w:instrText></w:r></w:p><w:p>",
+        );
+        assert!(parse_with_options(
+            &archive(
+                &story_fixture(
+                    refs,
+                    &story_rel("h", "header", "h.xml"),
+                    &[("word/h.xml", "header", &broken)]
+                ),
+                true
+            ),
+            true
+        )
+        .is_err());
+    }
+    #[test]
+    fn field_metadata_is_aggregate_across_distinct_stories() {
+        let instruction = " ".repeat(fields::MAX_INSTRUCTION_BYTES - 4) + "PAGE";
+        let field = format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>{instruction}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        );
+        let body = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/></w:sectPr>"#;
+        let rels = story_rel("h", "header", "h.xml") + &story_rel("f", "footer", "f.xml");
+        let first = format!("<w:p>{}</w:p>", field.repeat(2048));
+        for extra in [false, true] {
+            let second = format!("<w:p>{}</w:p>", field.repeat(2048 + usize::from(extra)));
+            let result = parse_with_options(
+                &archive(
+                    &story_fixture(
+                        body,
+                        &rels,
+                        &[
+                            ("word/h.xml", "header", &first),
+                            ("word/f.xml", "footer", &second),
+                        ],
+                    ),
+                    true,
+                ),
+                true,
+            );
+            assert_eq!(result.is_ok(), !extra);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
         }
     }
 }

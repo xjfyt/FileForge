@@ -19,6 +19,7 @@ pub struct Story {
     pub layout_breaks: Vec<LayoutBreak>,
     pub paragraph_styles: Vec<numbering::ParagraphStyle>,
     pub compatibility_ignorable: Option<String>,
+    pub cached_fields: Vec<fields::CachedField>,
 }
 #[derive(Debug, Serialize)]
 pub struct Reference {
@@ -293,6 +294,8 @@ pub(super) struct Totals {
     pub breaks: usize,
     pub xml_nodes: usize,
     pub style_reference_bytes: usize,
+    pub fields: usize,
+    pub field_metadata_bytes: usize,
 }
 pub(super) fn extract(
     requests: BTreeMap<String, Requested>,
@@ -345,6 +348,8 @@ pub(super) fn extract(
             bytes: 0,
             numbering: numbering::Numbering::default(),
             layout_breaks: Vec::new(),
+            allow_page_fields: true,
+            cached_fields: Vec::new(),
         };
         let paragraph_base = totals.paragraphs;
         let mut blocks = Vec::new();
@@ -370,6 +375,21 @@ pub(super) fn extract(
                     paragraph_base,
                 )?
             });
+        }
+        totals.fields = totals
+            .fields
+            .checked_add(links.cached_fields.len())
+            .ok_or_else(budget)?;
+        for field in &links.cached_fields {
+            totals.field_metadata_bytes = totals
+                .field_metadata_bytes
+                .checked_add(field.stored_instruction.len())
+                .ok_or_else(budget)?;
+        }
+        if totals.fields > fields::MAX_FIELDS
+            || totals.field_metadata_bytes > fields::MAX_FIELD_METADATA_BYTES
+        {
+            return Err(budget());
         }
         for style in &mut links.numbering.paragraph_styles {
             style.primary_style_exists = primary_style_ids.contains(style.style_id.as_str());
@@ -410,6 +430,7 @@ pub(super) fn extract(
             layout_breaks: links.layout_breaks,
             paragraph_styles: links.numbering.paragraph_styles,
             compatibility_ignorable,
+            cached_fields: links.cached_fields,
         });
     }
     Ok(result)
@@ -428,7 +449,7 @@ mod tests {
         (BTreeMap::from([("word/h.xml".into(),Requested{kind:"header",references:Vec::new()})]),
          BTreeMap::from([("word/h.xml".into(),format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>x</w:t><w:br w:type="page"/></w:r></w:p></w:hdr>"#).into_bytes())]),
          BTreeMap::from([("word/h.xml".into(),"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml".into())]),
-         Totals {blocks:0,paragraphs:0,cells:0,text_bytes:0,markdown_bytes:0,breaks:0,xml_nodes:0,style_reference_bytes:0})
+         Totals {blocks:0,paragraphs:0,cells:0,text_bytes:0,markdown_bytes:0,breaks:0,xml_nodes:0,style_reference_bytes:0,fields:0,field_metadata_bytes:0})
     }
     #[test]
     fn cumulative_output_and_break_limits_have_exact_boundaries() {
@@ -577,6 +598,28 @@ mod tests {
                 compatibility(&root, &bytes).is_ok(),
                 count == MAX_IGNORABLE_PREFIXES
             );
+        }
+    }
+    #[test]
+    fn field_count_and_instruction_metadata_share_document_budget() {
+        for (which, limit, added) in [
+            ("count", fields::MAX_FIELDS, 1),
+            ("metadata", fields::MAX_FIELD_METADATA_BYTES, 4),
+        ] {
+            for excess in [false, true] {
+                let (requests, mut parts, types, mut totals) = case();
+                parts.insert("word/h.xml".into(),format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:hdr>"#).into_bytes());
+                if which == "count" {
+                    totals.fields = limit - added + usize::from(excess);
+                } else {
+                    totals.field_metadata_bytes = limit - added + usize::from(excess);
+                }
+                let result = extract(requests, &parts, &types, &mut totals, &BTreeSet::new());
+                assert_eq!(result.is_ok(), !excess, "{which}");
+                if let Err(e) = result {
+                    assert_eq!(e.exit_code, 4);
+                }
+            }
         }
     }
 }

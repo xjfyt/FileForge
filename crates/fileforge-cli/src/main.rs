@@ -345,7 +345,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "max_shared_style_reference_bytes":docx::stories::MAX_STYLE_REFERENCE_BYTES,
                 "root_mc_ignorable":"declared_prefix_metadata_only_never_skips_content",
                 "max_ignorable_bytes":docx::stories::MAX_IGNORABLE_BYTES,
-                "max_ignorable_prefixes":docx::stories::MAX_IGNORABLE_PREFIXES
+                "max_ignorable_prefixes":docx::stories::MAX_IGNORABLE_PREFIXES,
+                "stored_complex_fields":["PAGE","NUMPAGES"], "field_execution":false,
+                "field_scope":"auxiliary_stories_only_same_paragraph_no_nesting",
+                "max_fields":docx::fields::MAX_FIELDS, "max_instruction_bytes":docx::fields::MAX_INSTRUCTION_BYTES,
+                "max_total_field_metadata_bytes":docx::fields::MAX_FIELD_METADATA_BYTES,
+                "field_cache_freshness":"unknown"
             });
             value["docx_table_formatting"] = json!({
                 "accepted_containers": ["tblBorders", "tcBorders", "tblCellMar", "tcMar"],

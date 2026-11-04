@@ -863,3 +863,71 @@ fn common_header_footer_style_text_is_available_but_not_visually_resolved() {
         assert!(json(&out)["document"].is_null());
     }
 }
+
+#[test]
+fn auxiliary_page_field_uses_only_stale_stored_cache_and_reports_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let refs = r#"<w:headerReference w:type="default" r:id="h"/>"#;
+    let field = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE \* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>999</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let source = format!("<w:p><w:r><w:t>雪😀</w:t></w:r>{field}</w:p>");
+    std::fs::write(
+        dir.path().join("page.docx"),
+        header_fixture(&source, refs, "header.xml"),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "page.docx",
+            "--format",
+            "docx",
+            "--include-headers-footers",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json(&out);
+    let story = &v["document"]["header_footer_stories"][0];
+    assert_eq!(story["text"], "雪😀999");
+    assert_eq!(v["document"]["text"], "body");
+    let f = &story["cached_fields"][0];
+    assert_eq!(f["field_type"], "PAGE");
+    assert_eq!(f["start_byte"], 7);
+    assert_eq!(f["end_byte"], 10);
+    assert_eq!(f["cache_refreshed"], false);
+    assert!(v["warnings"]
+        .to_string()
+        .contains("may be stale or arbitrary"));
+    for bad in [
+        source.replace(
+            "PAGE \\* MERGEFORMAT",
+            "INCLUDETEXT https://example.invalid",
+        ),
+        source.replace("<w:t>999</w:t>", ""),
+        source.replace("w:fldCharType=\"end\"", "w:fldCharType=\"begin\""),
+    ] {
+        std::fs::write(
+            dir.path().join("bad.docx"),
+            header_fixture(&bad, refs, "header.xml"),
+        )
+        .unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "bad.docx",
+                "--format",
+                "docx",
+                "--include-headers-footers",
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["document"].is_null());
+    }
+}
