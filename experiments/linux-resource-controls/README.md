@@ -119,3 +119,20 @@ Primary references:
 - [Kernel cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 - [Kernel seccomp: not a complete sandbox](https://docs.kernel.org/userspace-api/seccomp_filter.html)
 - [Bubblewrap's policy-dependent scope](https://github.com/containers/bubblewrap)
+
+## CI scope
+
+`Rust CI` has a separate `synthetic-resource-controls-linux` job on ubuntu-22.04.
+It requires the already installed `/usr/bin/python3`, then runs the entire suite
+in normal and optimized mode. Any failed test, skipped test, expected failure, or discovery of fewer
+than the current fourteen controls fails the job. The CLI's expected refusal
+status 78 is checked by the suite, not discarded with an ignored shell error.
+The CI job returning zero means its negative controls passed, not that strict
+execution became available.
+
+The job performs no installation, elevation, bubblewrap call, namespace or network
+setup, real-engine execution, document parsing or artifact upload. It respects
+runner restrictions: unsupported observations fail for investigation rather than
+being weakened or skipped. This new configuration still needs an exact-commit
+hosted run; it does not assert that every GitHub runner supports the observations.
+It is not six-platform product acceptance or a production sandbox certification.

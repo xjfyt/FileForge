@@ -110,6 +110,48 @@ jobs:
       - name: Test bounded lifecycle and original fixtures
         run: cargo test --locked
 
+  render-job-experiment:
+    name: Experimental RenderJob contract (fake engine only)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust for isolated experiment
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal
+          rustup default 1.98.1
+      - name: Test plan, strict refusal and synthetic lifecycle failures
+        timeout-minutes: 5
+        run: cargo +1.98.1 test --manifest-path experiments/render-job/Cargo.toml --locked --offline
+
+  synthetic-resource-controls-linux:
+    name: Experimental resource observations (not a sandbox)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require existing Linux fixture interpreter
+        run: |
+          test "$(uname -s)" = Linux
+          test -x /usr/bin/python3
+      - name: Require all synthetic negative controls in normal and optimized Python
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in normal optimized; do
+            flags=()
+            if [[ "$mode" == optimized ]]; then flags=(-O); fi
+            /usr/bin/python3 "${flags[@]}" - <<'PY'
+          import sys, unittest
+          suite = unittest.defaultTestLoader.discover('experiments/linux-resource-controls', pattern='test_*.py')
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          # The CLI's expected refusal is 78; unit tests must verify it, not hide it.
+          if not result.wasSuccessful() or result.skipped or result.expectedFailures or result.testsRun < 14:
+              raise SystemExit('Synthetic controls failed, skipped, expected failure, or incomplete discovery')
+          PY
+          done
+
   regression-corpus:
     name: Original regression corpus (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

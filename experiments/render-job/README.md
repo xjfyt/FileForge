@@ -51,3 +51,9 @@ Linux 需要已获准、可验证的命名空间/只读挂载/网络隔离及委
 - deadline 覆盖退出与清理观察之前的整个阶段；ReadyForOutputValidation 后需另行建立输出验证的预算。反复发送 terminal 事件按错误处理，不提供幂等成功语义。
 
 新增确定性测试覆盖四类累计预算边界、计数溢出、零值、退出/清理乱序、重复事件、取消、时间倒退、deadline 包含清理、首次错误保持，以及 16,807 种五事件序列的失败不可恢复性质。本次仍仅 Linux 执行测试；纯核心无平台分支不等于其他平台 CI 已通过。
+
+## 自动实验检查
+
+主 workspace 的 `cargo test --workspace` 不覆盖这个独立 workspace。`Rust CI` 另设 Linux `render-job-experiment` job，固定 Rust 1.98.1，并执行 `cargo +1.98.1 test --manifest-path experiments/render-job/Cargo.toml --locked --offline`。步骤失败会令 job 失败，没有 continue-on-error、条件跳过或产物上传。
+
+该 job 仅验证上述参数契约、自制假引擎以及非零退出、超时、取消、预算和生命周期失败路径，不运行真实 LibreOffice，不提供PDF/PNG渲染，不接入产品能力，也不改变许可或分发门禁。新配置尚需对应提交的 CI 实跑；Linux实验结果不能替代六平台产品验收或真实隔离验证。
