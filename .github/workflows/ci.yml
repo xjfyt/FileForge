@@ -61,7 +61,8 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Require no-replace publication and exclusive staging cleanup
-        run: cargo test -p fileforge-core --locked output::windows:: -- --nocapture
+        run: |
+          cargo test -p fileforge-core --locked output::windows:: -- --nocapture
 
   extraction-supervisor-linux:
     name: Experimental extraction supervisor (trusted fixtures only)
