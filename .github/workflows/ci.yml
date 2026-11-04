@@ -33,3 +33,17 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - run: cargo test --workspace --locked
+
+  atomic-output-linux:
+    name: Experimental atomic output (native support required)
+    runs-on: ubuntu-latest
+    env:
+      FILEFORGE_REQUIRE_ATOMIC_OUTPUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Require native atomic no-replace publication
+        run: cargo test -p fileforge-core --locked output:: -- --nocapture
