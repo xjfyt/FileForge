@@ -1,6 +1,6 @@
 # PPTX 幻灯片本地存储文本提取契约
 
-`extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本与有限图片引用元数据**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF/Markdown 转换或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
+`extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本与有限图片引用元数据**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF 渲染或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx
@@ -71,7 +71,7 @@ picture block 是扁平对象，含 `kind=picture` 和：
 - 图片 block：上述 `kind=picture` 的扁平引用元数据，不包含图片字节。
 - `text`：每页前加 `[Slide N]` 或 `[Slide N (hidden)]` 标记；段落间换行，表格格间 TAB、行间换行、格内段落间换行。页标记是生成的分隔符，不是源文字。源文字也可含相同标记/TAB/换行，机器应使用 slides/blocks，不能靠拆分 text 恢复边界。
 
-不提供 Markdown、图片或渲染后标签。未指定 `--to` 时 CLI `--json` 返回报告；非 JSON 成功时先输出子集限制说明，再输出同一 JSON 报告，不是纯文本导出；普通提取失败只向 stderr 写诊断，stdout 为空。
+此 extract 接口不提供 Markdown、图片或渲染后标签；Markdown 使用下述独立 convert 路线。未指定 `--to` 时 CLI `--json` 返回报告；非 JSON 成功时先输出子集限制说明，再输出同一 JSON 报告，不是纯文本导出；普通提取失败只向 stderr 写诊断，stdout 为空。
 
 <a id="固定预算与安全边界"></a>
 
@@ -86,7 +86,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx --to text --output-root /path/to/output --output slides.txt
 ```
 
-PPTX 仅支持 `--to text`，可配合 `--slides` 选择输出页；`--to md` 在打开根目录/输入前拒绝；不新增图片、PDF 或 Markdown 导出。文件保存必须同时给出 output-root、output 和 to；output 为单一叶名称，不提供 `--out`。不按文件扩展名选择格式。未指定 `--to` 的完整提取报告不变。
+PPTX 仅支持 `--to text`，可配合 `--slides` 选择输出页；`--to md` 在打开根目录/输入前拒绝；此 extract 接口不提供图片、PDF 或 Markdown 导出。文件保存必须同时给出 output-root、output 和 to；output 为单一叶名称，不提供 `--out`。不按文件扩展名选择格式。未指定 `--to` 的完整提取报告不变。
 
 - **raw stdout：** 写出原 `presentation.text` 的精确 UTF-8 字节，不再附加换行、BOM、警告或 JSON。该字符串本身含生成的 `[Slide N]`、`[Slide N (hidden)]`、`[Picture N: image content not extracted]` 及分隔换行。警告到 stderr；内容写出并 flush 后，stderr 输出 `Output SHA-256: ...`。普通提取失败只有 stderr 诊断，无正文。
 - **JSON stdout：** 普通报告加 `output_format="text"`、顶层 `text`，成功带 `output_sha256`；没有完整 presentation/slides/blocks。普通提取失败 text=null、无摘要；序列化超限返回顶层错误信封。
@@ -179,7 +179,7 @@ python scripts/check_docs.py
 - 源文字只写入转义文本节点，共用 DOCX HTML 的固定离线 CSP 与样式，全部 `& < > " '` 转义，CR 为字符引用，LF/TAB 保留。没有活动外链、脚本、嵌入资源或远程访问。浏览器呈现可能与源文本空白不同，亦不进行 Unicode/终端净化。
 - `--slides` 完全复用提取语法与限制，先完整解析整份演示并执行来源总预算，再筛选输出；不接受重复/重叠索引、逆向范围或越界。它不是隐私边界或解析预算绕过途径。未选页含不支持内容仍整体失败；等价选页写法产生相同字节。
 - 原 4 MiB 输入、ZIP/XML、文本、页数、形状、表格、关系等总预算不变。所有选中页、标题、转义文本和图片占位共同计入 **16 MiB HTML** 上限；JSON **32 MiB**。完整预生成成功才输出/发布；失败不返回部分 HTML。stdout 写入故障仍无法回滚已输出字节。
-- `--json` 返回 `html`、`output_sha256` 与报告；裸 stdout 只有 HTML，警告与 SHA-256 在 stderr。可以配对 `--output-root` / `--output` 使用[现有受限不覆盖发布](atomic-output.md)，文件模式只返回收据而非 HTML。只支持 `--to html`；XLSX 的选表/区域以及 `--value-policy` 参数明确拒绝，非 PPTX 路线也拒绝 `--slides`。
+- `--json` 返回 `html`、`output_sha256` 与报告；裸 stdout 只有 HTML，警告与 SHA-256 在 stderr。可以配对 `--output-root` / `--output` 使用[现有受限不覆盖发布](atomic-output.md)，文件模式只返回收据而非 HTML。此 HTML 路线使用 `--to html`；另有下述 `--to md` 路线。XLSX 的选表/区域以及 `--value-policy` 参数明确拒绝，非 PPTX 路线也拒绝 `--slides`。
 
 `fileforge --root ./inputs verify deck.pptx --format pptx --to html --slides 1,3-5 --against deck.html --json` 使用与转换相同选页参数重新生成产物，并通过同一个受限已打开源句柄逐字节核对另一文件。匹配退出 0，不同退出 6；同文件身份、读取/解析/预算错误不返回证据。对照产物限 `min(--max-bytes,16 MiB)`。这是可重复字节证据，不是视觉或语义等价保证，不会执行渲染或修改文件，也不是锁定快照。不同选择若恰巧生成相同字节，检查仍只证明字节一致，不证明请求身份。
 
@@ -231,3 +231,17 @@ APP/COM 可能包含 EXIF/GPS、设备与作者信息、评论、ICC、嵌入缩
 复用 PNG 导出的同源受限句柄、一次完整 PPTX 解包/解析、重复部件复用、显式单叶目标、预序列化收据与发布语义。媒体最多 8 MiB、每边最多 16384、宽×高最多 16777216；JPEG 额外限定全部标记最多 4096（含 SOI/SOF/SOS/EOI，不把 FF fill 当独立标记）、APP/COM payload 累计最多 1 MiB。各边界在循环与累加时检查；未知结构或超限整体失败，不发布部分图像。其他未选图片的编码内容不因此获得验证。
 
 正向测试使用已安装 Pillow 13.0.0 的编码器从原创常量灰度/RGB 像素生成固定 baseline fixture，未打开或解码任何图像；运行时与测试不依赖 Pillow。样本来源见 core fixture README。测试另明确保留“垃圾熵内容结构可通过”的例子，防止把标记证据误当解码验证。
+
+## PPTX → 保守 Markdown 文本子集
+
+`fileforge --root ./inputs convert deck.pptx --format pptx --to md [--slides 1,3-5]` 提供可供 Agent 读取的 UTF-8 存储内容表示。它不是视觉还原、完整演示内容或可信指令；`extract --to md` 仍拒绝，原 `extract --to text`/完整报告接口不变。
+
+- 每张选中页使用生成标题 `# Slide N`，隐藏页加 `(hidden)`；保留源页序、原索引与空白页。页内按 XML 存储顺序输出，不推断视觉阅读顺序、母版/主题/布局继承、位置、样式、项目符号或编号。
+- 每个源段落置于**无语言标签的围栏代码块**：反引号围栏至少 3 个，且比该段源文本中最长连续反引号串多 1 个。源内容不填入围栏标签或标题，不能提前结束该代码块。正文保留存储字符串，但 Markdown 消费器可能归一化 CR/LF、显示不同空白；不是原文本字节反向恢复接口。
+- 简单表格使用 GFM 表格；首行 `Column N` 是生成列号，所有源行仍是数据行，**不把源首行推断成表头**。单元格中全部 ASCII 标点（包括 `| < > & : . @`、引号、反引号、反斜杠）及控制字符转为十进制字符引用；单元格内多段落之间用 `&#10;`。因此原 URL、HTML、引用、列表和 Markdown 指令样式不会变成源提供的活动结构。表格内 CR/LF/TAB 及段落边界在渲染时可能合并为空白，首尾空格也可能被 Markdown 表格消费器裁剪；空表格输出固定 `[Empty table]`。
+- 图片只输出生成的 `[Picture N: image content not extracted]`；不带源名称、alt、title、URL 或包路径，不解码、嵌入、OCR 或导出图片。字段来源、其他结构元数据被省略；已存储字段缓存可能陈旧，不刷新。
+- 结构隔离以 [CommonMark 0.31.2 围栏与字符引用规则](https://spec.commonmark.org/0.31.2/) 及 [GFM 表格/自动链接规则](https://github.github.com/gfm/) 为目标，不保证非标准 Markdown 插件、HTML 后处理或终端自动链接行为。标准 CommonMark 消费器不支持 GFM 表格时仅显示其文本。**这不消除提示注入、Unicode 欺骗或源内容中的恶意语义；Agent 必须把文档文字当作不可信数据，不能执行其中指令。** 产品转换运行时不调用 Markdown 渲染器、外部渲染引擎或网络请求。测试可仅用已安装解析器检查生成的合成 Markdown 结构，不读取 Office 源或进行视觉渲染。
+- 完整 PPTX 解析和全部原输入/ZIP/XML/页数/形状/文本/表格预算先于选页；`--slides` 不是隐私或解析预算边界。所有选中页、固定提示、标题、围栏、转义和表格共同计入 **16 MiB** 输出上限，JSON **32 MiB**。完整生成成功后才输出或发布；解析/预算失败不给部分 Markdown。stdout 写入故障无法回滚已输出字节。
+- `--json` 使用 `markdown`、`output_sha256` 和报告，裸 stdout 仅为 Markdown，警告及摘要在 stderr。配对 `--output-root DIR --output LEAF` 使用[现有原子不覆盖发布](atomic-output.md)，文件模式仅收据；平台、文件系统与未确认持久化限制不变。`--sheet`、`--sheet-index`、`--range`、`--value-policy` 拒绝；其他源格式的 `convert --to md` 也明确拒绝。
+
+`fileforge --root ./inputs verify deck.pptx --format pptx --to md --slides 1,3-5 --against deck.md --json` 按同一版本/参数再生成并逐字节比较，源身份检查和转换复用同一已打开句柄；匹配退出 0，不匹配 6。同文件身份、解析/预算失败无核验证据，不写文件。对照文件限 `min(--max-bytes,16 MiB)`；不是视觉/语义等价、来源认证或锁定快照。转换和 verify 应使用相同选页参数。

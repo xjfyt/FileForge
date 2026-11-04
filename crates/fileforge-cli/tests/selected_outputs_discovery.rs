@@ -44,7 +44,18 @@ fn pptx_selected_output_capabilities_are_text_only_and_disclose_omissions() {
         caps["docx_selected_output"]["targets"],
         serde_json::json!(["text", "md"])
     );
+    assert!(caps["conversions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|route| route["from"] == serde_json::json!(["pptx"])
+            && route["to"] == serde_json::json!(["md"])
+            && route["prompt_injection_sanitized"] == false));
     let formats = json(&run(&["--json", "formats"]));
+    assert_eq!(
+        formats["pptx_conversion_output"],
+        serde_json::json!(["html", "md"])
+    );
     assert_eq!(formats["pptx_output_targets"], serde_json::json!(["text"]));
     assert_eq!(
         formats["pptx_output_command"],
@@ -56,7 +67,7 @@ fn pptx_selected_output_capabilities_are_text_only_and_disclose_omissions() {
     );
 }
 #[test]
-fn human_discovery_and_help_do_not_claim_pptx_markdown_or_full_content() {
+fn human_discovery_distinguishes_pptx_markdown_conversion_from_text_extraction() {
     for command in ["capabilities", "formats"] {
         let out = run(&[command]);
         assert!(out.status.success());
@@ -65,6 +76,7 @@ fn human_discovery_and_help_do_not_claim_pptx_markdown_or_full_content() {
         assert!(text.contains("generated slide/picture markers"));
         assert!(text.contains("metadata-only receipts"));
         assert!(text.contains("PPTX Markdown"));
+        assert!(text.contains("convert --format pptx --to md"));
     }
     let out = run(&["extract", "--help"]);
     let text = String::from_utf8(out.stdout).unwrap();

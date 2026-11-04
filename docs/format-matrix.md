@@ -111,3 +111,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 同一 `extract-image` 也接受限定 8-bit baseline 单帧单扫描 JPEG；仅标记/表声明检查，不验证熵码或像素，保留 APP/COM 内潜在 EXIF/GPS/缩略图隐私，不应用裁剪/旋转。见[JPEG 子集](pptx-extraction.md#单帧单扫描-baseline-jpeg-原始字节导出)。
 
 DOCX 另有显式 `extract --include-pictures` 正文 inline 图片引用子集与 `extract-image --format docx` 单图原字节导出；默认提取/HTML不扩展，不渲染或解码。见[DOCX 图片契约](docx-extraction.md#显式正文-inline-图片引用与原图导出)。
+
+`convert --format pptx --to md [--slides ...]` 与同参数 `verify` 提供保守 Markdown 内容表示：源页序/隐藏/空白页、围栏段落、转义 GFM 简单表格和固定图片占位。不是视觉还原或提示注入净化；完整解析先于选页。详见[Markdown 契约](pptx-extraction.md#pptx--保守-markdown-文本子集)。

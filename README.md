@@ -102,6 +102,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `extract <docx> --format docx --include-pictures` | 显式正文 inline 图片引用、固定缺失占位；`extract-image --format docx` 可导出单图 | 仅严格内部 DrawingML 子集，默认与HTML路线不变；[契约](docs/docx-extraction.md#显式正文-inline-图片引用与原图导出) |
 | `extract-image <pptx> --picture N --output-root DIR --output NAME` | 单个内嵌 PNG/限定 baseline JPEG 原字节到明确文件，原子不覆盖 | 受限结构检查（PNG含CRC），不解码/净化；隐私与下游解码风险见[契约](docs/pptx-extraction.md#单张内嵌-png-原始字节导出) |
 | `convert <input> --format pptx --to html [--slides 1,3-5]` | 按源页序的离线文本/表格 HTML，图片为固定缺失占位；支持同路线 `verify` | 包含隐藏/空白选中页；不还原布局/主题/视觉；[契约](docs/pptx-extraction.md#pptx--独立离线-html) |
+| `convert <input> --format pptx --to md [--slides 1,3-5]` | 源页序围栏段落、转义 GFM 表格、固定图片占位；支持同参数 `verify` | 包含隐藏/空白页；非视觉还原、不净化提示注入；[契约](docs/pptx-extraction.md#pptx--保守-markdown-文本子集) |
 | `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
 | `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |

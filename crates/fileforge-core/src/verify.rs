@@ -1,8 +1,8 @@
 //! Read-only exact-byte checks against deterministic table conversion output.
 //! This is reproducibility evidence, not semantic equivalence or Office validation.
 use crate::{
-    delimited, delimited_table, docx_html, html, pptx, pptx_html, xlsx, xlsx_table, Diagnostic,
-    Error, Policy, Report,
+    delimited, delimited_table, docx_html, html, pptx, pptx_html, pptx_markdown, xlsx, xlsx_table,
+    Diagnostic, Error, Policy, Report,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -18,6 +18,9 @@ pub const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub enum Route {
     DocxHtml,
+    PptxMarkdown {
+        selection: pptx::Selection,
+    },
     PptxHtml {
         selection: pptx::Selection,
     },
@@ -169,6 +172,9 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
             ));
         }
         let (converted_report, expected) = match route {
+            Route::PptxMarkdown { selection } => {
+                pptx_markdown::convert_opened(policy, source, selection, Ok(source_file))
+            }
             Route::PptxHtml { selection } => {
                 pptx_html::convert_opened(policy, source, selection, Ok(source_file))
             }
@@ -227,6 +233,8 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
     }
     report.engine = if matches!(route, Route::DocxHtml) {
         "fileforge-docx-html-verification"
+    } else if matches!(route, Route::PptxMarkdown { .. }) {
+        "fileforge-pptx-markdown-verification"
     } else if matches!(route, Route::PptxHtml { .. }) {
         "fileforge-pptx-html-verification"
     } else {
