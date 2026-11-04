@@ -176,3 +176,15 @@ cargo test --locked -p fileforge-cli --test docx
 全篇至多 10,000 个显式分页/分栏符，达到上限可成功，超过上限整体失败且不返回部分文档；其余 ZIP/XML、文本、JSON 和发布预算不变。未知 break 类型、未知属性、嵌套内容和非法 clear 值拒绝；分页/分栏的 `clear` 仅支持缺失或 `none`。textWrapping 的 `none/left/right/all` 可被接受，但不计算绕排。段落 `pageBreakBefore`、节属性、样式继承及渲染器自动换页不在此来源目录内。
 
 新增 JSON 字段是加法变化，旧的已支持文本内容保持不变；此前被静默忽略的非法/未知 break 属性现在严格拒绝。Rust `Document` 新增公开字段，外部使用结构字面量的调用方需相应更新。
+
+
+## 带边框和内边距的表格
+
+支持正文简单矩形表格中 `tblPr/tblBorders`、`tblPr/tblCellMar`、`tcPr/tcBorders`、`tcPr/tcMar` 的有限格式声明，使带常见边框/内边距的表格能够继续提取文字。**这些格式被有损忽略**，不会把边框、颜色、粗细、内边距或主题解析为 Markdown/CSS；成功报告的 `docx_subset` 警告明确说明不重现它们。格内文字、结构块及现有 Markdown HTML 表格表示保持不变，不推断表头、合并关系或视觉布局。
+
+- 每个容器至多一次，无属性；每个边的节点至多一次，必须为空叶节点，不允许嵌套内容。支持 top/left/bottom/right/start/end；边框还支持 insideH/insideV；仅单元格边框允许 tl2br/tr2bl。
+- 边框必须有 w:val，限定为 nil、none、single、thick、double、dotted、dashed、dotDash、dotDotDash、triple、wave、doubleWave、dashSmallGap、dashDotStroked、threeDEmboss、threeDEngrave、outset、inset。其他样式拒绝。
+- 可选 w:sz 接纳 0–96 整数、w:space 接纳 0–31 整数；这是安全提取的字面值接纳范围，不保证线框宽度符合 OOXML 有效值或消费软件的解释（例如 0/1 不据此认定为有效线框宽度），不计算钳制、默认值或显示粗细；w:color 为 auto 或六位十六进制；shadow/frame 为常用 OOXML 布尔值。允许有限 themeColor 名称（dark/light 1–2、accent1–6、hyperlink、followedHyperlink、background/text 1–2、none）及两位十六进制 themeTint/themeShade，但不求解主题或绘制效果。
+- 内边距必须显式 w:type=dxa、w:w 为 0–31680 非负十进制整数；百分比、负数、缺失属性和其他单位不支持。以上是实现支持范围，不是所有合法 OOXML 格式的完整清单。
+
+未知节点/属性、重复容器/边、非空内容、越界数值和无效字面值整体失败。全篇既有 ZIP/XML 深度/节点/输入预算、块/段落/单元格预算及输出预算不变，格式节点也计入 XML 限额。其他格式属性沿用原子集，不构成全 schema 验证；合并单元格、嵌套表格、修订、内容控件等原有拒绝策略不变。成功不表示还原了 Word 表格的视觉样式。

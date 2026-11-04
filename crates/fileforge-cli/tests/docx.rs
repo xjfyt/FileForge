@@ -612,3 +612,58 @@ fn layout_break_budget_is_global_and_never_emits_partial_text() {
     assert_eq!(out.status.code(), Some(4));
     assert!(json(&out)["document"].is_null());
 }
+
+#[test]
+fn bordered_table_text_is_extracted_without_reproducing_formatting() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="8" w:color="auto"/></w:tblBorders><w:tblCellMar><w:left w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tr><w:tc><w:tcPr><w:tcBorders><w:bottom w:val="double"/></w:tcBorders><w:tcMar><w:right w:w="0" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:t>雪 &amp; é</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    std::fs::write(dir.path().join("table.docx"), fixture(body)).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "table.docx", "--format", "docx"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(json(&out)["document"]["text"], "雪 & é");
+    assert!(json(&out)["warnings"]
+        .to_string()
+        .contains("borders and explicit dxa margins"));
+    let raw = run(
+        dir.path(),
+        &["extract", "table.docx", "--format", "docx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, "雪 & é".as_bytes());
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("not reproduced"));
+    let bad = body.replace("w:w=\"120\"", "w:w=\"120\" w:unknown=\"x\"");
+    std::fs::write(dir.path().join("bad.docx"), fixture(&bad)).unwrap();
+    let out = run(
+        dir.path(),
+        &["extract", "bad.docx", "--format", "docx", "--to", "text"],
+    );
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout.is_empty());
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "bad.docx", "--format", "docx"],
+    );
+    assert!(json(&out)["document"].is_null());
+}
+
+#[test]
+fn table_formatting_still_obeys_source_wide_xml_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let table = r#"<w:tbl><w:tblPr><w:tblBorders><w:top w:val="single"/><w:left w:val="single"/><w:bottom w:val="single"/><w:right w:val="single"/><w:insideH w:val="single"/><w:insideV w:val="single"/></w:tblBorders></w:tblPr><w:tr><w:tc><w:tcPr/><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let bytes = fixture(&table.repeat(7000));
+    assert!(bytes.len() < fileforge_core::docx::MAX_INPUT_BYTES as usize);
+    std::fs::write(dir.path().join("budget.docx"), bytes).unwrap();
+    let out = run(
+        dir.path(),
+        &["extract", "budget.docx", "--format", "docx", "--to", "text"],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+}

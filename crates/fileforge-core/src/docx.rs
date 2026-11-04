@@ -134,6 +134,147 @@ fn append(s: &mut String, text: &str) -> Result<(), Error> {
     s.push_str(text);
     Ok(())
 }
+// Formatting declarations admitted only to retain table text, not to render them.
+fn table_format_container(n: &Node) -> Result<(), Error> {
+    structural(n)?;
+    if !n.attrs.is_empty() {
+        return Err(unsupported(
+            "Unsupported table formatting container attributes",
+        ));
+    }
+    let borders = matches!(n.name.as_str(), "tblBorders" | "tcBorders");
+    let sides: &[&str] = if borders {
+        &[
+            "top", "left", "bottom", "right", "insideH", "insideV", "start", "end", "tl2br",
+            "tr2bl",
+        ]
+    } else {
+        &["top", "left", "bottom", "right", "start", "end"]
+    };
+    only(n, sides)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for c in &n.children {
+        structural(c)?;
+        if !c.children.is_empty() || !seen.insert(c.name.as_str()) {
+            return Err(invalid());
+        }
+        if n.name == "tblBorders" && ["tl2br", "tr2bl"].contains(&c.name.as_str()) {
+            return Err(unsupported("Diagonal table borders are unsupported"));
+        }
+        let allowed: &[&str] = if borders {
+            &[
+                "val",
+                "sz",
+                "space",
+                "color",
+                "shadow",
+                "frame",
+                "themeColor",
+                "themeTint",
+                "themeShade",
+            ]
+        } else {
+            &["w", "type"]
+        };
+        if c.attrs
+            .keys()
+            .any(|(ns, key)| ns != W || !allowed.contains(&key.as_str()))
+        {
+            return Err(unsupported("Unsupported table formatting attributes"));
+        }
+        let value = |name: &str| c.attrs.get(&(W.into(), name.into())).map(String::as_str);
+        if borders {
+            let style = value("val").ok_or_else(invalid)?;
+            if ![
+                "nil",
+                "none",
+                "single",
+                "thick",
+                "double",
+                "dotted",
+                "dashed",
+                "dotDash",
+                "dotDotDash",
+                "triple",
+                "wave",
+                "doubleWave",
+                "dashSmallGap",
+                "dashDotStroked",
+                "threeDEmboss",
+                "threeDEngrave",
+                "outset",
+                "inset",
+            ]
+            .contains(&style)
+            {
+                return Err(unsupported("Unsupported table border style"));
+            }
+            for (name, max) in [("sz", 96u32), ("space", 31)] {
+                if let Some(v) = value(name) {
+                    bounded_unsigned(v, max)?;
+                }
+            }
+            if value("color").is_some_and(|v| {
+                v != "auto" && !(v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            }) {
+                return Err(invalid());
+            }
+            for name in ["shadow", "frame"] {
+                if value(name)
+                    .is_some_and(|v| !["0", "1", "true", "false", "on", "off"].contains(&v))
+                {
+                    return Err(invalid());
+                }
+            }
+            if value("themeColor").is_some_and(|v| {
+                ![
+                    "dark1",
+                    "light1",
+                    "dark2",
+                    "light2",
+                    "accent1",
+                    "accent2",
+                    "accent3",
+                    "accent4",
+                    "accent5",
+                    "accent6",
+                    "hyperlink",
+                    "followedHyperlink",
+                    "background1",
+                    "text1",
+                    "background2",
+                    "text2",
+                    "none",
+                ]
+                .contains(&v)
+            }) {
+                return Err(invalid());
+            }
+            for name in ["themeTint", "themeShade"] {
+                if value(name)
+                    .is_some_and(|v| v.len() != 2 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Err(invalid());
+                }
+            }
+        } else {
+            if value("type") != Some("dxa") {
+                return Err(unsupported("Only explicit dxa table margins are supported"));
+            }
+            bounded_unsigned(value("w").ok_or_else(invalid)?, 31680)?;
+        }
+    }
+    Ok(())
+}
+fn bounded_unsigned(v: &str, max: u32) -> Result<(), Error> {
+    if v.is_empty()
+        || !v.bytes().all(|b| b.is_ascii_digit())
+        || v.parse::<u32>().map_or(true, |n| n > max)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
 // Property trees can alter interpretation (hidden text, numbering, revisions,
 // embedded objects). Admit only explicitly enumerated formatting declarations.
 fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
@@ -142,6 +283,13 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
         structural(c)?;
         if n.is(W, "pPr") && c.is(W, "numPr") {
             numbering::declaration(c)?;
+            continue;
+        }
+        if (n.is(W, "tblPr") && ["tblBorders", "tblCellMar"].contains(&c.name.as_str()))
+            || (n.is(W, "tcPr") && ["tcBorders", "tcMar"].contains(&c.name.as_str()))
+        {
+            unique(n, &c.name)?;
+            table_format_container(c)?;
             continue;
         }
         if !c.children.is_empty() {
@@ -392,6 +540,8 @@ fn table(
             p,
             &[
                 "tblStyle",
+                "tblBorders",
+                "tblCellMar",
                 "tblW",
                 "jc",
                 "tblInd",
@@ -424,6 +574,8 @@ fn table(
                     p,
                     &[
                         "tcW",
+                        "tcBorders",
+                        "tcMar",
                         "shd",
                         "vAlign",
                         "noWrap",
@@ -788,7 +940,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
             report.fidelity = "body_text_only";
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -1278,5 +1430,56 @@ mod tests {
         .unwrap();
         assert_eq!(old.text, "\n\n\n");
         assert!(old.layout_breaks.is_empty());
+    }
+    fn formatted_table(properties: &str, cell_properties: &str) -> String {
+        format!("<w:tbl><w:tblPr>{properties}</w:tblPr><w:tr><w:tc><w:tcPr>{cell_properties}</w:tcPr><w:p><w:r><w:t>雪 &amp; é</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")
+    }
+    #[test]
+    fn table_borders_and_margins_do_not_change_stored_text() {
+        let table = formatted_table(
+            r#"<w:tblBorders><w:top w:val="single" w:sz="8" w:space="0" w:color="auto"/><w:insideH w:val="dotted" w:themeColor="accent1" w:themeTint="FF" w:themeShade="00"/></w:tblBorders><w:tblCellMar><w:left w:w="120" w:type="dxa"/><w:right w:w="31680" w:type="dxa"/></w:tblCellMar>"#,
+            r#"<w:tcBorders><w:tl2br w:val="double" w:sz="96" w:space="31" w:color="aBcD09" w:shadow="true" w:frame="0"/></w:tcBorders><w:tcMar><w:top w:w="0" w:type="dxa"/></w:tcMar>"#,
+        );
+        let formatted = body(&table).unwrap();
+        let plain = body(&formatted_table("", "")).unwrap();
+        assert_eq!(formatted.text, "雪 & é");
+        assert_eq!(formatted.text, plain.text);
+        assert_eq!(formatted.markdown, plain.markdown);
+        match (&formatted.blocks[0], &plain.blocks[0]) {
+            (Block::Table { rows: a }, Block::Table { rows: b }) => assert_eq!(a, b),
+            _ => panic!("expected table blocks"),
+        }
+    }
+    #[test]
+    fn table_formatting_fails_closed_for_malformed_or_unsupported_declarations() {
+        for props in [
+            r#"<w:tblBorders unknown="x"/>"#,
+            r#"<w:tblBorders><w:top w:val="single"/><w:top w:val="double"/></w:tblBorders>"#,
+            r#"<w:tblBorders/><w:tblBorders/>"#,
+            r#"<w:tblBorders><w:unknown w:val="single"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single"><w:t>x</w:t></w:top></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single">x</w:top></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:bad="x"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="artBorder"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:sz="97"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:space="32"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:color="javascript:evil"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:shadow="yes"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:themeTint="FFF"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:top w:val="single" w:themeColor="invalid"/></w:tblBorders>"#,
+            r#"<w:tblBorders><w:tl2br w:val="single"/></w:tblBorders>"#,
+            r#"<w:tblCellMar><w:left w:w="31681" w:type="dxa"/></w:tblCellMar>"#,
+            r#"<w:tblCellMar><w:left w:w="-1" w:type="dxa"/></w:tblCellMar>"#,
+            r#"<w:tblCellMar><w:left w:w="999999999999999999999" w:type="dxa"/></w:tblCellMar>"#,
+            r#"<w:tblCellMar><w:left w:w="20"/></w:tblCellMar>"#,
+            r#"<w:tblCellMar><w:left w:w="20" w:type="pct"/></w:tblCellMar>"#,
+            r#"<w:tblCellMar><w:left w:type="dxa"/></w:tblCellMar>"#,
+        ] {
+            assert!(body(&formatted_table(props, "")).is_err(), "{props}");
+        }
+        assert!(body(&formatted_table("", r#"<w:tcMar/><w:tcMar/>"#)).is_err());
+        assert!(body(&formatted_table("", r#"<w:gridSpan w:val="2"/>"#)).is_err());
+        assert!(body(&formatted_table("", r#"<w:vMerge/>"#)).is_err());
     }
 }
