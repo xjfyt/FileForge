@@ -1611,7 +1611,7 @@ fn markdown_selection_does_not_bypass_errors_and_invalid_routes_fail() {
         assert_eq!(out.status.code(), Some(2));
         assert!(out.stdout.is_empty());
     }
-    for format in ["docx", "csv", "tsv", "xlsx"] {
+    for format in ["docx", "xlsx"] {
         for command in ["convert", "verify"] {
             let mut args = vec![command, "missing", "--format", format, "--to", "md"];
             if command == "verify" {

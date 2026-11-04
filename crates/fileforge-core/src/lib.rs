@@ -1,6 +1,7 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
 mod container;
 pub mod delimited;
+pub mod delimited_markdown;
 pub mod delimited_table;
 pub mod docx;
 pub mod docx_html;

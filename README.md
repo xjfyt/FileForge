@@ -96,6 +96,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |
 | `convert <input> --format xlsx --to html --all-sheets` | 全工作簿源序离线 HTML；支持同参数 `verify`、可选统一 range | **包含 hidden/veryHidden 数据**；合计矩形 100000 格；[契约](docs/xlsx-table-conversion.md#五显式全工作簿离线-html) |
 | `convert <input> --format xlsx --to md --sheet-index N` | 单表 GFM 文本表格，支持同参数 `verify`，可选 range/值策略 | 默认拒绝公式式文本，含负数文本；隐藏表仍输出；非提示注入净化；[契约](docs/xlsx-table-conversion.md#六选定工作表--保守-markdown) |
+| `convert <input> --format csv\|tsv --to md` | 全文件转义 GFM 表格，支持同策略 `verify` | 参差行补空格有损，原 row_widths 仅在元数据；默认拒绝负数等公式式文本；[契约](docs/delimited-conversion.md#csvtsv--保守-markdown) |
 | `extract <input> --format pptx [--slides 1,3-5] [--to text]` | 幻灯片本地已存储文本 | 空白/隐藏页保留；母版/版式文字不合并；不是完整或可见文本；[契约](docs/pptx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |

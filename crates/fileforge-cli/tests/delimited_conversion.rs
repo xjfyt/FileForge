@@ -361,3 +361,169 @@ fn confined_inputs_reject_symlinks_and_traversal() {
     assert_eq!(out.status.code(), Some(4));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn markdown_csv_tsv_ragged_unicode_verify_and_file_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    for (format, sep) in [("csv", ','), ("tsv", '\t')] {
+        let source = format!(
+            "\u{feff}\"雪😀|<script>[x](https://evil.invalid)&amp;`x`\r\n\t\"{sep}001\r\nx\n\n"
+        );
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let raw = convert(dir.path(), format, "md", &[]);
+        assert!(
+            raw.status.success(),
+            "{}",
+            String::from_utf8_lossy(&raw.stderr)
+        );
+        let md = String::from_utf8(raw.stdout.clone()).unwrap();
+        assert!(md.contains("雪😀&#124;&#60;script&#62;&#91;x&#93;&#40;https&#58;&#47;&#47;evil&#46;invalid&#41;&#38;amp&#59;&#96;x&#96;&#13;&#10;&#9; | 001 |"));
+        assert!(md.contains("| x |  |\n|  |  |\n"));
+        assert!(String::from_utf8_lossy(&raw.stderr).contains("lossy"));
+        let structured = convert(dir.path(), format, "md", &["--json"]);
+        let v = json(&structured);
+        assert_eq!(v["conversion"]["content"], md);
+        assert_eq!(v["conversion"]["row_widths"], serde_json::json!([2, 1, 1]));
+        assert_eq!(v["conversion"]["padded_cell_count"], 2);
+        assert_eq!(
+            v["output_sha256"],
+            fileforge_core::sha256_bytes(&raw.stdout)
+        );
+        std::fs::write(dir.path().join("artifact"), &raw.stdout).unwrap();
+        let args = [
+            "--json",
+            "verify",
+            "source",
+            "--format",
+            format,
+            "--to",
+            "md",
+            "--against",
+            "artifact",
+        ];
+        assert_eq!(run(dir.path(), &args).status.code(), Some(0));
+        std::fs::write(dir.path().join("artifact"), format!("{md}x")).unwrap();
+        assert_eq!(run(dir.path(), &args).status.code(), Some(6));
+        let output = format!("{format}.md");
+        let extra = [
+            "--json",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            output.as_str(),
+        ];
+        let published = convert(dir.path(), format, "md", &extra);
+        let p = json(&published);
+        assert_eq!(p["conversion"]["row_widths"], serde_json::json!([2, 1, 1]));
+        assert!(p["conversion"].get("content").is_none());
+        let path = dir.path().join(&output);
+        if path.exists() {
+            assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+            assert!(!convert(dir.path(), format, "md", &extra).status.success());
+            assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+        } else {
+            assert!(!published.status.success());
+            assert_eq!(p["publication"]["published"], false);
+        }
+    }
+}
+#[test]
+fn markdown_delimited_empty_formula_policy_nul_and_invalid_options() {
+    let dir = tempfile::tempdir().unwrap();
+    for source in ["", "\u{feff}", "\n", ",\n"] {
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let out = convert(dir.path(), "csv", "md", &["--json"]);
+        assert!(out.status.success());
+        let v = json(&out);
+        assert_eq!(
+            v["conversion"]["row_count"],
+            if source.is_empty() || source == "\u{feff}" {
+                0
+            } else {
+                1
+            }
+        );
+    }
+    for source in ["-12", "=1+1", "\u{200b}@cmd"] {
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let out = convert(dir.path(), "csv", "md", &["--json"]);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(json(&out)["conversion"].is_null());
+        assert!(
+            convert(dir.path(), "csv", "md", &["--value-policy", "preserve"])
+                .status
+                .success()
+        );
+    }
+    for source in [b"a\0b".as_slice(), b"\"unclosed".as_slice(), &[0xff]] {
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let out = convert(dir.path(), "csv", "md", &[]);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+    for command in ["convert", "verify"] {
+        for extra in [
+            vec!["--sheet", "a"],
+            vec!["--sheet-index", "1"],
+            vec!["--range", "A1"],
+            vec!["--slides", "1"],
+            vec!["--all-sheets"],
+        ] {
+            let mut args = vec![command, "missing", "--format", "csv", "--to", "md"];
+            args.extend(extra);
+            if command == "verify" {
+                args.extend(["--against", "missing2"]);
+            }
+            assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+        }
+    }
+}
+#[test]
+fn markdown_delimited_exact_rectangular_cell_budget_includes_padding() {
+    let dir = tempfile::tempdir().unwrap();
+    for (rows, cols, exit) in [(10_000, 10, 0), (9091, 11, 4)] {
+        let source = format!("{}{}", ",".repeat(cols - 1), "\n".repeat(rows));
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let out = convert(dir.path(), "csv", "md", &["--json"]);
+        assert_eq!(out.status.code(), Some(exit));
+        let v = json(&out);
+        if exit == 0 {
+            assert_eq!(
+                v["conversion"]["row_widths"].as_array().unwrap().len(),
+                rows
+            );
+            assert_eq!(v["conversion"]["column_count"], cols);
+        } else {
+            assert!(v["conversion"].is_null());
+        }
+    }
+}
+#[test]
+fn markdown_delimited_output_budget_and_huge_input_never_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    for source in [
+        vec!["&".repeat(60_000); 57].join("\n"),
+        "x".repeat(4 * 1024 * 1024 + 1),
+        "x".repeat(65_537),
+    ] {
+        std::fs::write(dir.path().join("source"), source).unwrap();
+        let out = convert(dir.path(), "csv", "md", &[]);
+        assert_eq!(out.status.code(), Some(4));
+        assert!(out.stdout.is_empty());
+        let out = convert(
+            dir.path(),
+            "csv",
+            "md",
+            &[
+                "--json",
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                "bad.md",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(4));
+        assert_eq!(json(&out)["publication"]["published"], false);
+        assert!(!dir.path().join("bad.md").exists());
+    }
+}

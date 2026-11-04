@@ -1,8 +1,8 @@
 //! Read-only exact-byte checks against deterministic table conversion output.
 //! This is reproducibility evidence, not semantic equivalence or Office validation.
 use crate::{
-    delimited, delimited_table, docx_html, html, pptx, pptx_html, pptx_markdown, xlsx, xlsx_html,
-    xlsx_table, Diagnostic, Error, Policy, Report,
+    delimited, delimited_markdown, delimited_table, docx_html, html, pptx, pptx_html,
+    pptx_markdown, xlsx, xlsx_html, xlsx_table, Diagnostic, Error, Policy, Report,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +26,10 @@ pub enum Route {
     },
     PptxHtml {
         selection: pptx::Selection,
+    },
+    DelimitedMarkdown {
+        format: delimited::Delimiter,
+        value_policy: delimited_markdown::ValuePolicy,
     },
     DelimitedHtml {
         format: delimited::Delimiter,
@@ -186,6 +190,19 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
                 pptx_html::convert_opened(policy, source, selection, Ok(source_file))
             }
             Route::DocxHtml => docx_html::convert_opened(policy, source, Ok(source_file)),
+            Route::DelimitedMarkdown {
+                format,
+                value_policy,
+            } => {
+                let r = delimited_markdown::convert_opened(
+                    policy,
+                    source,
+                    *format,
+                    *value_policy,
+                    Ok(source_file),
+                );
+                (r.report, r.conversion.map(|c| c.content))
+            }
             Route::DelimitedHtml { format } => {
                 html::convert_opened(policy, source, *format, Ok(source_file))
             }
