@@ -16,6 +16,7 @@ pub const MAX_PARAGRAPHS: usize = 10_000;
 pub const MAX_TABLE_CELLS: usize = 10_000;
 pub const MAX_RELATIONSHIPS: usize = 4096;
 pub const MAX_RELATIONSHIP_BYTES: usize = 1024 * 1024;
+pub const MAX_PICTURE_METADATA_BYTES: usize = 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_XML_NODES: usize = 250_000;
 pub const MAX_XML_RETAINED_BYTES: usize = 32 * 1024 * 1024;
@@ -48,8 +49,31 @@ pub struct Slide {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Block {
-    Paragraph { text: String },
-    Table { rows: Vec<Vec<Vec<String>>> },
+    Paragraph {
+        text: String,
+    },
+    Table {
+        rows: Vec<Vec<Vec<String>>>,
+    },
+    Picture {
+        #[serde(flatten)]
+        reference: PictureReference,
+    },
+}
+/// Untrusted declarations only. No image decoder, renderer or OCR is invoked.
+#[derive(Debug, Serialize)]
+pub struct PictureReference {
+    pub index: usize,
+    pub shape_id: u32,
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub relationship_id: String,
+    pub part: String,
+    pub declared_content_type: String,
+    pub image_payload_verified: bool,
+    pub image_decoded: bool,
+    pub ocr_performed: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct ExtractionReport {
@@ -67,6 +91,8 @@ struct Budget {
     relation_bytes: usize,
     xml_nodes: usize,
     xml_bytes: usize,
+    pictures: usize,
+    picture_metadata_bytes: usize,
 }
 fn invalid() -> Error {
     Error {
@@ -501,7 +527,180 @@ fn table(n: &Node, b: &mut Budget) -> Result<Block, Error> {
     }
     Ok(Block::Table { rows })
 }
-fn shapes(n: &Node, b: &mut Budget, blocks: &mut Vec<Block>) -> Result<(), Error> {
+struct ContentTypes {
+    overrides: BTreeMap<String, String>,
+    defaults: BTreeMap<String, String>,
+}
+impl ContentTypes {
+    fn parse(n: &Node) -> Result<Self, Error> {
+        let overrides = xlsx::content_types(n).map_err(mapped)?;
+        let mut defaults = BTreeMap::new();
+        for child in &n.children {
+            if child.name == "Default" {
+                let ext = child.required("Extension").map_err(mapped)?;
+                if ext.is_empty() || !ext.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(invalid());
+                }
+                let content_type = child.required("ContentType").map_err(mapped)?;
+                if defaults
+                    .insert(ext.to_ascii_lowercase(), content_type.into())
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(Self {
+            overrides,
+            defaults,
+        })
+    }
+    fn declared(&self, part: &str) -> Option<&str> {
+        self.overrides.get(part).map(String::as_str).or_else(|| {
+            let extension = part
+                .rsplit('/')
+                .next()?
+                .rsplit_once('.')?
+                .1
+                .to_ascii_lowercase();
+            self.defaults.get(&extension).map(String::as_str)
+        })
+    }
+}
+struct Pictures<'a> {
+    relations: Option<&'a BTreeMap<String, Relation>>,
+    content_types: &'a ContentTypes,
+    used: BTreeSet<String>,
+}
+// Only the embedded image ID may carry a picture relationship attribute.
+fn picture_relationship_attributes(n: &Node) -> Result<(), Error> {
+    for (ns, name) in n.attrs.keys() {
+        if ns == R && !(n.is(A, "blip") && name == "embed") {
+            return Err(unsupported(
+                "Linked or relationship-bearing picture properties are unsupported",
+            ));
+        }
+    }
+    for c in &n.children {
+        picture_relationship_attributes(c)?;
+    }
+    Ok(())
+}
+fn picture(n: &Node, b: &mut Budget, pictures: &mut Pictures<'_>) -> Result<Block, Error> {
+    picture_relationship_attributes(n)?;
+    only(n, P, &["nvPicPr", "blipFill", "spPr", "style"])?;
+    let nv = required(n, P, "nvPicPr")?;
+    only(nv, P, &["cNvPr", "cNvPicPr", "nvPr"])?;
+    let info = required(nv, P, "cNvPr")?;
+    // Reuse inert nonvisual checks; picture locks are a narrowly scoped addition.
+    decoration(info)?;
+    let locks = required(nv, P, "cNvPicPr")?;
+    only(locks, A, &["picLocks"])?;
+    if let Some(lock) = unique(locks, A, "picLocks")? {
+        structural(lock)?;
+        if !lock.children.is_empty() {
+            return Err(unsupported("Extended picture locks are unsupported"));
+        }
+    }
+    decoration(required(nv, P, "nvPr")?)?;
+    props(required(n, P, "spPr")?)?;
+    if let Some(style) = unique(n, P, "style")? {
+        props(style)?;
+    }
+    let fill = required(n, P, "blipFill")?;
+    only(fill, A, &["blip", "srcRect", "stretch", "tile"])?;
+    let blip = required(fill, A, "blip")?;
+    structural(blip)?;
+    if !blip.children.is_empty() {
+        return Err(unsupported(
+            "Picture effects and image extensions are unsupported",
+        ));
+    }
+    if attr(blip, R, "link").is_some()
+        || blip
+            .attrs
+            .keys()
+            .any(|(ns, name)| ns == R && name != "embed")
+    {
+        return Err(unsupported(
+            "Linked or ambiguous pictures are unsupported and never fetched",
+        ));
+    }
+    let id = attr(blip, R, "embed").ok_or_else(invalid)?;
+    let relations = pictures.relations.ok_or_else(invalid)?;
+    let part = related(relations, id, "image")?;
+    let content_type = pictures.content_types.declared(part).ok_or_else(invalid)?;
+    if !["image/png", "image/jpeg"].contains(&content_type) {
+        return Err(unsupported("Only declared PNG/JPEG picture references are supported; image payloads are not verified"));
+    }
+    if let Some(rect) = unique(fill, A, "srcRect")? {
+        structural(rect)?;
+        if !rect.children.is_empty() {
+            return Err(invalid());
+        }
+    }
+    let stretch = unique(fill, A, "stretch")?;
+    let tile = unique(fill, A, "tile")?;
+    if stretch.is_some() && tile.is_some() {
+        return Err(invalid());
+    }
+    if let Some(stretch) = stretch {
+        only(stretch, A, &["fillRect"])?;
+        if let Some(rect) = unique(stretch, A, "fillRect")? {
+            structural(rect)?;
+            if !rect.children.is_empty() {
+                return Err(invalid());
+            }
+        }
+    }
+    if let Some(tile) = tile {
+        structural(tile)?;
+        if !tile.children.is_empty() {
+            return Err(invalid());
+        }
+    }
+    let shape_id: u32 = info
+        .required("id")
+        .map_err(mapped)?
+        .parse()
+        .map_err(|_| invalid())?;
+    let name = info.required("name").map_err(mapped)?;
+    let title = info.attr("title");
+    let description = info.attr("descr");
+    charge(
+        &mut b.picture_metadata_bytes,
+        name.len()
+            + title.map_or(0, str::len)
+            + description.map_or(0, str::len)
+            + id.len()
+            + part.len()
+            + content_type.len(),
+        MAX_PICTURE_METADATA_BYTES,
+    )?;
+    charge(&mut b.pictures, 1, MAX_SHAPES)?;
+    pictures.used.insert(id.into());
+    Ok(Block::Picture {
+        reference: PictureReference {
+            index: b.pictures,
+            shape_id,
+            name: name.into(),
+            title: title.map(str::to_owned),
+            description: description.map(str::to_owned),
+            relationship_id: id.into(),
+            part: part.into(),
+            declared_content_type: content_type.into(),
+            image_payload_verified: false,
+            image_decoded: false,
+            ocr_performed: false,
+        },
+    })
+}
+fn shapes(
+    n: &Node,
+    b: &mut Budget,
+    blocks: &mut Vec<Block>,
+    pictures: &mut Pictures<'_>,
+) -> Result<(), Error> {
     only(
         n,
         P,
@@ -512,6 +711,7 @@ fn shapes(n: &Node, b: &mut Budget, blocks: &mut Vec<Block>) -> Result<(), Error
             "grpSp",
             "graphicFrame",
             "cxnSp",
+            "pic",
         ],
     )?;
     nonvisual(
@@ -524,7 +724,7 @@ fn shapes(n: &Node, b: &mut Budget, blocks: &mut Vec<Block>) -> Result<(), Error
             "nvGrpSpPr" | "grpSpPr" => (),
             "grpSp" => {
                 charge(&mut b.shapes, 1, MAX_SHAPES)?;
-                shapes(s, b, blocks)?;
+                shapes(s, b, blocks, pictures)?;
             }
             "sp" => {
                 charge(&mut b.shapes, 1, MAX_SHAPES)?;
@@ -539,6 +739,10 @@ fn shapes(n: &Node, b: &mut Budget, blocks: &mut Vec<Block>) -> Result<(), Error
                         blocks.push(Block::Paragraph { text });
                     }
                 }
+            }
+            "pic" => {
+                charge(&mut b.shapes, 1, MAX_SHAPES)?;
+                blocks.push(picture(s, b, pictures)?);
             }
             "cxnSp" => {
                 charge(&mut b.shapes, 1, MAX_SHAPES)?;
@@ -667,7 +871,8 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             xml.insert(name.clone(), n);
         }
     }
-    let types = xlsx::content_types(xml_part(&xml, "[Content_Types].xml")?).map_err(mapped)?;
+    let content_types = ContentTypes::parse(xml_part(&xml, "[Content_Types].xml")?)?;
+    let types = &content_types.overrides;
     let mut graph: BTreeMap<String, BTreeMap<String, Relation>> = BTreeMap::new();
     for (name, n) in &xml {
         if name.ends_with(".rels") {
@@ -807,7 +1012,27 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             }
         }
         let mut blocks = Vec::new();
-        shapes(required(common, P, "spTree")?, &mut b, &mut blocks)?;
+        let mut pictures = Pictures {
+            relations: graph.get(target),
+            content_types: &content_types,
+            used: BTreeSet::new(),
+        };
+        shapes(
+            required(common, P, "spTree")?,
+            &mut b,
+            &mut blocks,
+            &mut pictures,
+        )?;
+        if let Some(relations) = pictures.relations {
+            if relations
+                .iter()
+                .any(|(id, r)| r.kind == format!("{R}/image") && !pictures.used.contains(id))
+            {
+                return Err(unsupported(
+                    "Unreferenced slide-local image relationships are unsupported",
+                ));
+            }
+        }
         slides.push(Slide {
             index: slides.len() + 1,
             id,
@@ -837,7 +1062,7 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
                     .contains(&s)
                 })
             } else if targets.contains(source) {
-                suffix == Some("slideLayout")
+                matches!(suffix, Some("slideLayout" | "image"))
             } else {
                 match types.get(source).map(String::as_str) {
                     Some(LAYOUT_TYPE) => {
@@ -891,7 +1116,7 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
         }
     }
     // Reject orphan slides rather than silently omitting a second presentation.
-    for (part, kind) in &types {
+    for (part, kind) in types {
         if kind == SLIDE_TYPE && !targets.contains(part) {
             return Err(unsupported("Unreferenced slide parts are unsupported"));
         }
@@ -914,6 +1139,15 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
                 Block::Paragraph { text: t } => {
                     append(&mut text, t)?;
                     append(&mut text, "\n")?;
+                }
+                Block::Picture { reference } => {
+                    append(
+                        &mut text,
+                        &format!(
+                            "[Picture {}: image content not extracted]\n",
+                            reference.index
+                        ),
+                    )?;
                 }
                 Block::Table { rows } => {
                     for row in rows {
@@ -967,8 +1201,8 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
         Ok(p) => {
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
-            report.fidelity = "slide_local_stored_text_only";
-            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Notes, comments, fields, images/OCR, charts, diagrams, media, embedded objects and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            report.fidelity = "slide_local_stored_text_and_picture_references";
+            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Notes, comments, fields, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
             Some(p)
         }
         Err(e) => {
@@ -1095,7 +1329,7 @@ mod tests {
     }
     #[test]
     fn unsupported_objects_fields_and_merged_tables() {
-        for body in ["<p:pic/>".into(),"<p:oleObj/>".into(),"<p:contentPart/>".into(),"<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"/>".into(),shape("x").replace("<a:r>","<a:fld>").replace("</a:r>","</a:fld>"),table_shape().replace("<a:tc>","<a:tc gridSpan=\"2\">"),table_shape().replace("drawingml/2006/table","drawingml/2006/chart")] { assert_eq!(parse(&archive(&parts(&[(&shape("safe"),false),(&body,false)]))).unwrap_err().code,"unsupported_pptx"); }
+        for body in ["<p:audio/>".into(),"<p:oleObj/>".into(),"<p:contentPart/>".into(),"<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"/>".into(),shape("x").replace("<a:r>","<a:fld>").replace("</a:r>","</a:fld>"),table_shape().replace("<a:tc>","<a:tc gridSpan=\"2\">"),table_shape().replace("drawingml/2006/table","drawingml/2006/chart")] { assert_eq!(parse(&archive(&parts(&[(&shape("safe"),false),(&body,false)]))).unwrap_err().code,"unsupported_pptx"); }
     }
     #[test]
     fn duplicate_or_missing_relationships_and_slides() {
@@ -1171,7 +1405,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
             d.path().join("x"),
-            archive(&parts(&[(&shape("safe"), false), ("<p:pic/>", false)])),
+            archive(&parts(&[(&shape("safe"), false), ("<p:audio/>", false)])),
         )
         .unwrap();
         let policy = Policy::new(d.path(), MAX_INPUT_BYTES).unwrap();
@@ -1283,5 +1517,168 @@ mod tests {
         append(&mut text, &"x".repeat(MAX_OUTPUT_BYTES)).unwrap();
         assert!(append(&mut text, "x").is_err());
         assert_eq!(text.len(), MAX_OUTPUT_BYTES);
+    }
+    fn pic() -> String {
+        r#"<p:pic><p:nvPicPr><p:cNvPr id="2" name="Picture" title="untrusted title" descr="untrusted alt"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="image1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr/></p:pic>"#.into()
+    }
+    fn picture_parts(body: &str) -> Vec<(String, String)> {
+        let mut p = parts(&[(body, false)]);
+        replace(
+            &mut p,
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Default Extension="png" ContentType="image/png"/></Types>"#,
+        );
+        p.push(("ppt/slides/_rels/slide1.xml.rels".into(),format!(r#"<Relationships xmlns="{REL}"><Relationship Id="image1" Type="{R}/image" Target="../media/image.png"/></Relationships>"#)));
+        // Deliberately not a PNG. This route never verifies or decodes image payloads.
+        p.push((
+            "ppt/media/image.png".into(),
+            "not a decoded or verified image".into(),
+        ));
+        p
+    }
+    #[test]
+    fn picture_references_are_declared_metadata_not_verified_pixels() {
+        let p = parse(&archive(&picture_parts(&pic()))).unwrap();
+        let Block::Picture { reference } = &p.slides[0].blocks[0] else {
+            panic!()
+        };
+        assert_eq!(reference.part, "ppt/media/image.png");
+        assert_eq!(reference.declared_content_type, "image/png");
+        assert_eq!(reference.description.as_deref(), Some("untrusted alt"));
+        assert!(
+            !reference.image_payload_verified
+                && !reference.image_decoded
+                && !reference.ocr_performed
+        );
+        assert_eq!(
+            p.text,
+            "[Slide 1]\n[Picture 1: image content not extracted]\n"
+        );
+        assert!(!p.text.contains("untrusted"));
+        let mut parts = picture_parts(&pic());
+        replace(
+            &mut parts,
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Override PartName="/ppt/media/image.png" ContentType="image/jpeg"/></Types>"#,
+        );
+        let p = parse(&archive(&parts)).unwrap();
+        assert!(
+            matches!(&p.slides[0].blocks[0],Block::Picture{reference} if reference.declared_content_type=="image/jpeg" && !reference.image_payload_verified)
+        );
+    }
+    #[test]
+    fn actual_png_fixture_retains_text_and_reference() {
+        let p = parse(include_bytes!("../tests/fixtures/picture-reference.pptx")).unwrap();
+        assert!(p.text.contains("MARKER_PPTX_731"));
+        assert!(p.text.contains("[Picture 1: image content not extracted]"));
+        assert!(
+            matches!(p.slides[0].blocks.last(),Some(Block::Picture{reference}) if reference.description.as_deref()==Some("Red and blue test pixels") && reference.declared_content_type=="image/png")
+        );
+        assert!(!p.text.contains("Red and blue"));
+    }
+    #[test]
+    fn picture_links_actions_media_and_effects_fail_closed() {
+        for body in [
+            pic().replace("<p:pic>", "<p:pic r:link=\"image1\">"),
+            pic().replace("<p:cNvPicPr>", "<p:cNvPicPr r:link=\"image1\">"),
+            pic().replace("r:embed=", "r:link="),
+            pic().replace("r:embed=\"image1\"", "r:embed=\"image1\" r:link=\"image1\""),
+            pic().replace(
+                "<p:nvPr/>",
+                "<p:nvPr><a:videoFile r:link=\"image1\"/></p:nvPr>",
+            ),
+            pic().replace("<p:nvPr/>", "<p:nvPr><p:oleObj/></p:nvPr>"),
+            pic().replace(
+                "descr=\"untrusted alt\"/>",
+                "descr=\"untrusted alt\"><a:hlinkClick r:id=\"image1\"/></p:cNvPr>",
+            ),
+            pic().replace(
+                "<a:blip r:embed=\"image1\"/>",
+                "<a:blip r:embed=\"image1\"><a:extLst/></a:blip>",
+            ),
+            pic().replace("<a:stretch>", "<a:tile/><a:stretch>"),
+        ] {
+            assert!(parse(&archive(&picture_parts(&body))).is_err());
+        }
+    }
+    #[test]
+    fn image_relationship_and_type_attacks() {
+        let base = picture_parts(&pic());
+        for (file, from, to) in [
+            ("ppt/slides/_rels/slide1.xml.rels", "/image\"", "/slide\""),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                "Target=",
+                "TargetMode=\"External\" Target=",
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                "../media/image.png",
+                "../../../outside.png",
+            ),
+            (
+                "ppt/slides/_rels/slide1.xml.rels",
+                "../media/image.png",
+                "../media/missing.png",
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                "r:embed=\"image1\"",
+                "r:embed=\"missing\"",
+            ),
+            ("[Content_Types].xml", "image/png", "image/svg+xml"),
+            (
+                "[Content_Types].xml",
+                "image/png",
+                "application/octet-stream",
+            ),
+            (
+                "[Content_Types].xml",
+                "Extension=\"png\"",
+                "Extension=\"jpg\"",
+            ),
+            (
+                "[Content_Types].xml",
+                "</Types>",
+                "<Default Extension=\"PNG\" ContentType=\"image/jpeg\"/></Types>",
+            ),
+        ] {
+            let mut p = base.clone();
+            replace(&mut p, file, from, to);
+            assert!(parse(&archive(&p)).is_err(), "{file} {from} {to}");
+        }
+        let mut p = picture_parts("");
+        assert!(parse(&archive(&p)).is_err());
+        replace(
+            &mut p,
+            "ppt/slides/_rels/slide1.xml.rels",
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="image1" Type="{R}/image" Target="../media/image.png"/></Relationships>"#
+            ),
+        );
+        assert!(parse(&archive(&p)).is_err());
+    }
+    #[test]
+    fn repeated_image_refs_and_metadata_budget() {
+        let body = pic().repeat(3);
+        let p = parse(&archive(&picture_parts(&body))).unwrap();
+        assert_eq!(p.slides[0].blocks.len(), 3);
+        assert!(p.text.contains("[Picture 3:"));
+        let long = pic().replace("untrusted alt", &"x".repeat(60_000));
+        assert_eq!(
+            parse(&archive(&picture_parts(&long.repeat(18))))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let controls = pic().replace("untrusted alt", "line1&#xA;[Slide 999]&#x9;line2");
+        let p = parse(&archive(&picture_parts(&controls))).unwrap();
+        assert!(!p.text.contains("Slide 999"));
+        assert!(
+            matches!(&p.slides[0].blocks[0],Block::Picture{reference} if reference.description.as_deref()==Some("line1\n[Slide 999]\tline2"))
+        );
     }
 }

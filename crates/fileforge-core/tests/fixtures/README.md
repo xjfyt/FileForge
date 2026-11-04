@@ -62,3 +62,19 @@ s.shapes.title.text = 'FileForge POC'
 s.placeholders[1].text = 'MARKER_PPTX_731\nEnglish and 中文测试'
 r.save('python-pptx.pptx')
 ```
+
+## PPTX picture-reference fixture
+
+`picture-reference.pptx` augments `python-pptx.pptx` using Python's standard
+library ZIP/XML tools. No producer code or image decoder was executed. A `p:pic`
+shape with ID 4 was appended to slide 1; its `a:blip r:embed="image1"` resolves
+through an internal image relationship to `ppt/media/image1.png`. A PNG Default
+content-type declaration was added. Its name is `Synthetic picture`, title is
+`Two pixels`, and alternative description is `Red and blue test pixels`.
+
+The image is a synthetic 2-by-1 RGB PNG built from the standard PNG signature,
+a big-endian IHDR (width 2, height 1, bit depth 8, color type 2, no interlace),
+a zlib-compressed scanline `00 ff 00 00 00 00 ff`, and IEND, with standard CRC32
+chunk checksums. Tests exercise the image-reference contract, not image decoding
+or pixel validity. Separate tests deliberately use non-image bytes declared as
+PNG to ensure the report does not claim image validation.
