@@ -4,7 +4,9 @@
 
 另有独立的[XLSX → CSV/TSV/HTML 转换命令](xlsx-table-conversion.md)，要求选定一张表并生成有界矩形，使用缓存而非公式。本文 `extract` 的稀疏输出与预算保持不变。
 
-## 使用与报告
+<a id="使用与报告"></a>
+
+## 一、使用与报告
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book.xlsx --format xlsx
@@ -38,7 +40,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、有效显示样式已解析、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
 
-## 工作表与区域选择
+<a id="工作表与区域选择"></a>
+
+## 二、工作表与区域选择
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book.xlsx --format xlsx --sheet '销售 明细' --range A1:D20
@@ -67,7 +71,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 `capabilities.xlsx_selection` 声明名称精确区分大小写、一基索引、大写 A1 范围、无工作表时应用全部表、`parsing_scope=entire_workbook`、`privacy_boundary=false`，以及区域外锚点 `formula_only_no_values_or_styles`。
 
-## 共享与数组公式元数据
+<a id="共享与数组公式元数据"></a>
+
+## 三、共享与数组公式元数据
 
 只保留声明与已有缓存，不展开共享公式引用、不计算数组结果，也不补齐范围内缺失的单元格。**`formula=null` 不再足以判断该格不是公式格：还须检查 `formula_metadata`。** 普通公式和不属于上述范围的字面值格省略此字段。
 
@@ -94,7 +100,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 `capabilities.xlsx_formula_support` 分别声明 `normal=stored_text`、`shared=anchor_text_and_follower_metadata`、`array=anchor_text_range_and_member_metadata`，以及 `translation_performed=false`、`calculation_performed=false`、`cached_values_freshness=unknown`、`data_tables=unsupported`。这些是读取/保留能力，不是公式求值能力。
 
-## 合并范围元数据
+<a id="合并范围元数据"></a>
+
+## 四、合并范围元数据
 
 工作表有合并范围时输出 `merged_ranges`，没有时省略。数组按 XML 中的声明顺序排列；每项使用同一一基、两端包含的 `CellRange`：
 
@@ -108,7 +116,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 `capabilities.xlsx_merge_support` 声明 `representation=merged_ranges_metadata`、`fills_missing_cells=false`、`alters_stored_cells=false`；`xlsx_extraction_limits.max_merged_ranges_per_sheet` 为 1024。
 
-## 数字格式声明元数据
+<a id="数字格式声明元数据"></a>
+
+## 五、数字格式声明元数据
 
 通过唯一的工作簿 styles 关系和对应 content type 读取样式部件，有该部件时输出 `workbook.number_format_metadata`，没有时省略。它包含：
 
@@ -127,9 +137,11 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 `capabilities.xlsx_number_format_support` 声明 `interpretation=declared_only_not_effective`，且 `effective_format_computed`、`display_rendering_performed`、`date_serial_conversion_performed` 均为 false。`xlsx_extraction_limits` 提供 `max_cell_formats=4096`、`max_base_styles=4096`、`max_custom_number_formats=1024`。
 
-## 接受范围与拒绝
+<a id="接受范围与拒绝"></a>
 
-- 接受 stored / raw DEFLATE ZIP 条目，以及[标准非 ZIP64 12/16 字节 data descriptor](container-inspection.md#标准-data-descriptor-子集)；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。前置 descriptor 检查仅比较元数据字段一致性，这里的 CRC 则由实际解压字节计算。DEFLATE 必须完整结束且不能有尾随压缩字节。
+## 六、接受范围与拒绝
+
+- 接受 stored / raw DEFLATE ZIP 条目，以及[标准非 ZIP64 12/16 字节 data descriptor](container-inspection.md#三标准-data-descriptor-子集)；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。前置 descriptor 检查仅比较元数据字段一致性，这里的 CRC 则由实际解压字节计算。DEFLATE 必须完整结束且不能有尾随压缩字节。
 - 只支持传统 `xl/workbook.xml` 位置、Transitional SpreadsheetML 命名空间和普通 XLSX 工作簿 content type。通过包根关系、工作簿关系和 content-type overrides 定位工作表与共享字符串。不凭扩展名认定 XLSX。
 - 检查所有 `.rels` 文件的关系目标必须存在且位于包内；拒绝外部关系，包括外部超链接，不联网。检查关系 ID、工作表名称/ID/目标与单元格坐标的重复或歧义。
 - 解析部分仅支持 UTF-8 XML 1.0，拒绝 DTD、处理指令、未知实体与未绑定命名空间；支持正常命名空间前缀。要求显式行号和单元格坐标。
@@ -138,7 +150,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 **只验证提取所需结构，不完整验证 OOXML。** 已知的视图、其他样式元数据、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。数字格式声明与索引按上述子集读取/检查，但不解析有效样式，数字日期序列不转日期；命名范围、格式、合并显示效果、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
 
-## 硬预算
+<a id="硬预算"></a>
+
+## 七、硬预算
 
 | 项目 | 上限 |
 | --- | --- |
@@ -159,11 +173,13 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 | 每个 XML 树保留的名称、展开命名空间、属性和文本字节 | 8 MiB，重复继承的命名空间按每次使用计量 |
 | CLI JSON 报告 | 16 MiB，含最后换行；文本输出也受 16 MiB 限制 |
 
-另外继承[ZIP 元数据预算](container-inspection.md#固定安全预算)，包括条目数、目录字节和声明压缩比。`capabilities.xlsx_extraction_limits` 列出公开的主要预算，包括 `max_shared_formula_groups_per_sheet` 和 `max_array_formulas_per_sheet`；当前没有调高这些固定预算的 CLI 选项，`--max-bytes` 只能在固定输入上限内收紧准入。
+另外继承[ZIP 元数据预算](container-inspection.md#二固定安全预算)，包括条目数、目录字节和声明压缩比。`capabilities.xlsx_extraction_limits` 列出公开的主要预算，包括 `max_shared_formula_groups_per_sheet` 和 `max_array_formulas_per_sheet`；当前没有调高这些固定预算的 CLI 选项，`--max-bytes` 只能在固定输入上限内收紧准入。
 
 内存中完成解压与解析，预算不是进程 RSS/CPU 硬限额。没有 worker 隔离、超时、取消或 OS 沙箱；不要将其视为可安全处理任意恶意 Office 文件的生产隔离方案。
 
-## 失败与验证
+<a id="失败与验证"></a>
+
+## 八、失败与验证
 
 - `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、合并范围错误/重叠、样式索引/自定义格式引用错误、CRC/长度不一致。
 - `unsupported_xlsx` / 退出 3：明确不支持的 XLSX/XML 特性。
@@ -179,6 +195,8 @@ cargo test --locked -p fileforge-cli --test xlsx
 
 合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、合并范围预算/重叠/稀疏与从属值保留、数字格式声明/索引/引用/预算、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
 
-### 真实生成器烟测记录
+<a id="真实生成器烟测记录"></a>
+
+### 1、真实生成器烟测记录
 
 在 Linux 使用 openpyxl 3.1.5 生成含中文、布尔、数字、未缓存公式、日期序列值与样式索引、错误单元格及隐藏空工作表的合成 XLSX，读取结果符合上述子集语义，读取前后输入 SHA-256 不变。此为一次烟测，不代表 Excel/WPS 文件全兼容。OOXML 转义序列按规范解码，例如未转义的 `_x0041_` 会成为 `A`，不保证与生成器内存对象的原始字符串逐字往返。

@@ -2,14 +2,18 @@
 
 审计日期：2026-11-04。范围：离线 Rust CLI 的文档内容提取与渲染候选。**当前 FileForge 没有接入下列引擎。** 本文是选型材料，不是全依赖许可证合规证明、兼容性认证或生产性能基准。
 
-## 证据口径
+<a id="证据口径"></a>
+
+## 一、证据口径
 
 - 下表的 `main` 指审计时读取的官方仓库清单，不是已锁定提交，也不保证等于发行版本。网页缓存可能滞后；正式接入前必须固定 release/commit、校验包哈希并保存完整依赖图。
 - `rust-version` 是上游声明，不代表本项目已在该最低版本构建成功。未声明时不能从 edition 推定完整依赖树的 MSRV。
 - 实测版本来自官方注册表包，独立 POC 使用 Python bindings 或 Rust CLI；这不证明 Rust adapter、Windows/macOS 或完整质量回归已经通过。
 - 维护信号只采用可见版本、源码结构及发布包；没有完成逐提交响应时间、贡献者集中度或安全响应 SLA 审计。不以星数、README 的速度或“100%”宣传作为验收。
 
-## 候选清单
+<a id="候选清单"></a>
+
+## 二、候选清单
 
 | 上游 | 核查版本/来源 | 代码许可证 | 声明 MSRV | 适合的范围与结论 |
 | --- | --- | --- | --- | --- |
@@ -25,7 +29,9 @@
 
 清单来源：[WordCraft Cargo.toml](https://raw.githubusercontent.com/storytold/wordcraft/main/Cargo.toml)、[GridCraft Cargo.toml](https://raw.githubusercontent.com/storytold/gridcraft/main/Cargo.toml)、[DeckCraft Cargo.toml](https://raw.githubusercontent.com/storytold/deckcraft/main/Cargo.toml)、[PdfCraft Cargo.toml](https://raw.githubusercontent.com/storytold/pdfcraft/main/Cargo.toml)、[AnyDoc Cargo.toml](https://raw.githubusercontent.com/firecrawl/anydoc/main/Cargo.toml)、[OfficeCLI Cargo.toml](https://raw.githubusercontent.com/RainLib/OfficeCli-rust/main/Cargo.toml)、[office_oxide Cargo.toml](https://raw.githubusercontent.com/yfedoseev/office_oxide/main/Cargo.toml)、[officekit 0.1.1 源码](https://docs.rs/crate/officekit/0.1.1/source/)、[libreoffice-pure 0.5.8 源码](https://docs.rs/crate/libreoffice-pure/0.5.8/source/)。officekit 与 libreoffice-pure 的版本/MSRV 也直接核查了 POC Cargo registry 内的发布包 Cargo.toml。
 
-## 集成与维护风险
+<a id="集成与维护风险"></a>
+
+## 三、集成与维护风险
 
 Storytold 四项目均为多 crate 应用 workspace，有 CLI、GUI 与共享库边界，但稳定独立库 API 尚未在此验证。WordCraft/DeckCraft 使用固定 git revision 的 craft-libs，并 patch Krilla；四项目还涉及 egui fork，PdfCraft 有 vendored Hayro/lopdf/render patch。把内部 crate 拆出来不等于只增加一个 crates.io 依赖。应锁定完整来源、测试 headless 构建，并排除应用更新检查/网络功能。上述清单可直接核实这些依赖；本审计没有执行这些仓库的软件。
 
@@ -33,7 +39,9 @@ AnyDoc 与 office_oxide 有官方注册表包、语言绑定与版本化源码�
 
 OfficeCLI 所读清单的 repository 字段指向不同地址，与实际 RainLib 来源不一致；README、根清单及发布包必须重新对齐再接入。注册表 `officecli` 0.1.2 指向 Boos4721/officecli-rs，`wordcraft` 0.1.2 是另一文本分析项目，均不可代替本次指定仓库。
 
-## POC 结论
+<a id="poc-结论"></a>
+
+## 四、POC 结论
 
 可随仓库阅读的摘要见 [POC 报告](poc-results.md)。独立 POC 原始材料在交付工作区 `fileforge-poc/`：README、生成/执行脚本、`extraction-results.json`、`libreoffice-results.json`、`edge-results.json`、输入输出与 LibreOffice 参考图。若单独发布此仓库，应另附这些材料，不能将本节当作完整可复现实验包。
 
@@ -45,7 +53,9 @@ OfficeCLI 所读清单的 repository 字段指向不同地址，与实际 RainLi
 
 这些是小型合成 smoke tests，非真实办公语料覆盖、跨平台认证或性能排名。JSON 中 PASS_BASIC 仅表示结构/marker 通过，不能覆盖已发现的视觉失败。
 
-## 许可证与发布门槛
+<a id="许可证与发布门槛"></a>
+
+## 五、许可证与发布门槛
 
 这是工程许可证盘点，不是法律意见。仓库顶层宽松许可证不覆盖所有依赖、字体、图标、样本和商标。
 

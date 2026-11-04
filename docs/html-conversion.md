@@ -13,7 +13,9 @@ fileforge --root ./inputs --json plan table.csv --format csv --to html
 - All parsing and rendering finish before stdout is touched. A broken pipe or other stdout I/O failure can still leave partial bytes in the receiving process; output streams cannot be rolled back. Without explicit output-file flags, FileForge does not open output files. Shell redirection is the caller's responsibility and can overwrite/truncate files before FileForge runs, including accidentally destroying the input.
 - `plan --format csv|tsv --to html` runs the same complete parser and HTML budget checks, discards the artifact, and returns a report with empty `outputs`. It is a validation result for that read, not a reservation or stable file snapshot. Without an explicit dialect, planning remains unsupported. Other targets remain unsupported.
 
-## Output SHA-256
+<a id="output-sha-256"></a>
+
+## 一、Output SHA-256
 
 Successful stdout JSON conversion adds top-level `output_sha256`, hashing the exact
 UTF-8 bytes of the decoded `html` string, not the JSON envelope or its final newline.
@@ -26,9 +28,11 @@ not roll back the file. Planning does not claim a published artifact digest.
 
 This is an artifact identifier, not source authentication, a stable input snapshot,
 HTML safety certification or a durability guarantee. Compare decoded content bytes,
-not a rendered browser view. See [full semantics](architecture.md#转换产物-sha-256).
+not a rendered browser view. See [full semantics](architecture.md#四转换产物-sha-256).
 
-## Input and output contract
+<a id="input-and-output-contract"></a>
+
+## 二、Input and output contract
 
 The existing confined Policy file handle is used without reopening the path. Only regular files under the root are allowed; symlinks/reparse points, traversal and other existing Policy restrictions remain enforced. Unix and Windows implementations are shared with extraction; other platforms fail closed. Concurrent file changes are not prevented.
 
@@ -38,7 +42,9 @@ The HTML contains only a static document, static CSP, a static whitespace-preser
 
 `fidelity: decoded_cell_strings` means decoded string values and row boundaries are preserved as HTML cell text, not that the original CSV quoting, BOM, delimiter/record encoding, source bytes or exact visual appearance round-trip. Browsers control visual layout and may present control characters differently. `white-space: pre-wrap` retains spaces and line breaks; trailing spaces can have browser-dependent visual treatment. No header semantics are inferred.
 
-## Hard limits
+<a id="hard-limits"></a>
+
+## 三、Hard limits
 
 - Input: min(`--max-bytes`, 4 MiB), with an extra bounded byte read to detect growth.
 - Rows: 10,000; columns per row: 256; decoded field: 64 KiB UTF-8.

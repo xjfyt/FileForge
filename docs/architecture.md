@@ -1,6 +1,10 @@
 # 架构与报告契约
 
-## 当前结构
+<a id="当前结构"></a>
+
+## 一、当前结构
+
+图示导航：[当前软件架构](01-visual-atlas.md#三当前软件架构)与[表格转换和字节核对](01-visual-atlas.md#四表格转换与字节核对)。图示是概念概览，本页与功能合同仍是具体行为的事实源。
 
 ```text
 crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
@@ -10,7 +14,9 @@ crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DO
 
 当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
 
-## 单文件探测流程
+<a id="单文件探测流程"></a>
+
+## 二、单文件探测流程
 
 1. `Policy::new` 建立根目录策略。Unix 规范化根目录并持有目录描述符；Windows 将相对根目录与当前目录组合，从盘符锚点逐组件打开并持有目录句柄，不先跟随 junction 做 canonicalize。
 2. 将输入转换为根目录内的相对路径。拒绝 `..`、不支持的路径前缀和空路径；绝对输入必须与策略中解析后的根目录词法前缀匹配。
@@ -21,7 +27,9 @@ crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DO
 
 Unix 根目录本身在 `canonicalize` 阶段可以解析符号链接；输入路径组件不允许符号链接。根目录必须由可信调用方选定并保护，不能把这个策略视作通用文件系统沙箱。文件内容的并发改写不受阻止。
 
-### Windows 路径约束与验证状态
+<a id="windows-路径约束与验证状态"></a>
+
+### 1、Windows 路径约束与验证状态
 
 - 只支持盘符根目录语法，例如 `C:\data`，也接受盘符的 verbatim 形式；拒绝 UNC、设备命名空间、drive-relative 路径和根目录中的 `..`。
 - 驱动器锚点后的根目录与输入组件逐一打开；拒绝所有已检查对象的 reparse point，包括符号链接、junction 及带 reparse 属性的云占位对象，不只拒绝指向根外的链接；根目录自身及盘符锚点下各祖先也受检查。拒绝 ADS（冒号）、设备保留名和尾部空格/点等模糊组件。
@@ -35,7 +43,9 @@ Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actio
 
 `plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
 
-## 可选完整输入 SHA-256
+<a id="可选完整输入-sha-256"></a>
+
+## 三、可选完整输入 SHA-256
 
 `inspect <input> --sha256` 对安全打开的同一普通文件句柄执行额外哈希遍历，默认关闭。核心接口为 `inspect_with_options(..., InspectOptions { sha256: true })`；原 `inspect`、`plan` 和 `batch` 路径不启用哈希，CLI 的 `--sha256` 也不接受在 `batch`、`plan` 或 `extract` 上使用。
 
@@ -51,7 +61,9 @@ Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actio
 
 `capabilities.hashing` 报告 `algorithms=["sha256"]`、`opt_in=true`、`command="inspect --sha256"`、`max_input_bytes="policy_max_bytes"`、`default_max_input_bytes=67108864`、`stable_snapshot=false`。人类可读输出附加摘要、字节数和非快照提示。输出文件仍为空，不改写输入。
 
-## 转换产物 SHA-256
+<a id="转换产物-sha-256"></a>
+
+## 四、转换产物 SHA-256
 
 转换产物摘要自动用于已实现的 CSV/TSV → HTML 和 XLSX → CSV/TSV/HTML 路线，不需要 `inspect --sha256` 开关。该开关只控制输入摘要，两者不可混淆。
 
@@ -65,7 +77,9 @@ Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actio
 
 stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON 可作为报告；不能依赖截断报告内碰巧出现的摘要。文件发布后回执输出失败不撤销文件，不属于“未发布”，须根据[原子输出契约](atomic-output.md)核对目标，不能盲目重试。
 
-## CSV/TSV 提取流程
+<a id="csvtsv-提取流程"></a>
+
+## 五、CSV/TSV 提取流程
 
 `extract <input> --format csv|tsv` 经同一 `Policy::open` 打开普通文件，但不复用前缀探测或 ZIP 检查。`delimited` 模块检查元数据后读取至 EOF，最多读取 `min(max_bytes, 4 MiB) + 1` 字节以发现超限；只接受严格 UTF-8，消耗开头 UTF-8 BOM，并按指定方言解析引号和记录。格式不从扩展名或内容猜测。
 
@@ -73,7 +87,9 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 提取仍在主进程内运行，没有 worker 隔离、超时、取消或输出文件事务。成功只证明输入满足所述 UTF-8 与方言语法，不能证明用户选对方言或满足业务 schema。详见[提取契约](delimited-extraction.md)。
 
-## XLSX 提取流程
+<a id="xlsx-提取流程"></a>
+
+## 六、XLSX 提取流程
 
 `extract <input> --format xlsx` 使用同一安全打开策略，在 4 MiB 输入上限内读取完整包。`xlsx` 模块复用 ZIP 元数据检查，然后有界解压并校验各部件长度与 CRC，解析提取所需 UTF-8 XML、包内关系和稀疏单元格。所有部件的实际解压量均计入预算；不获取外部资源，不写文件。
 
@@ -81,7 +97,9 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 报告增加 `workbook` 而非 CSV/TSV 的 `table`。成功为 `engine=fileforge-xlsx-subset`、`evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`；公式文本与缓存值分开，共享/数组关系由可选 `formula_metadata` 和工作表 `array_formulas` 保留，不展开缺失格或翻译共享引用；可选 `merged_ranges` 仅保留合并边界，不填充/改写格；可选 `number_format_metadata` 保存数字格式声明并校验索引，不解析继承或显示值，`calculation_performed=false`，缓存新鲜度为 unknown。失败不返回部分工作簿。该路径不是完整 OOXML 验证，也没有进程隔离或硬超时，详细字段、预算与拒绝范围见[XLSX 契约](xlsx-extraction.md)。
 
-## DOCX 提取流程
+<a id="docx-提取流程"></a>
+
+## 七、DOCX 提取流程
 
 `extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和包内路径工具，再由 `docx` 模块检查关系和受限正文结构。输出 `document.blocks/text/markdown/hyperlinks/numbering`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
 
@@ -91,21 +109,29 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 `numbering` 仅保留主 numbering/styles 部件的 abstract、实例/覆盖、主样式和文档默认声明，以及直接段落 numPr/pStyle。null 不合成默认值，numId=0 保留抑制声明；段落索引包含表格内段落。引用和 basedOn 链检查不是继承解析，不生成标签或改变 text/markdown，也不解析条件/表格样式或 stylesWithEffects。编号定义、实例、主样式各限 1024，保留字符串总量限 1 MiB。
 
-## XLSX 表格转换流程
+<a id="xlsx-表格转换流程"></a>
+
+## 八、XLSX 表格转换流程
 
 `xlsx_table::convert` 先通过 `xlsx::extract_selected` 完整验证工作簿、选择明确的一张工作表，再生成受行/列/矩形格数/编码输出预算约束的 CSV/TSV/HTML。源格保持稀疏映射，编码时遍历已准入矩形；两遍渲染先精确计量再分配完整内容，不在成功前写 stdout。公式仅取缓存，缺失缓存（含所选数组范围未存储成员）拒绝；CSV/TSV 文本默认拒绝公式式内容，显式 preserve 不净化。报告增加 conversion 而非 workbook，具体行为与信息损失见[转换契约](xlsx-table-conversion.md)。
 
-## PPTX 本地文本提取
+<a id="pptx-本地文本提取"></a>
 
-`pptx` 模块复用有界 ZIP/XML 工具，按主 presentation 的 slide ID/关系顺序读取局部文本，输出 `presentation.slides/text`，空白和隐藏页保留。局部形状按 XML 顺序展开，仅支持普通段落与简单矩形表格。母版/版式/主题内容不继承、不合并，不解析有效样式/可见性，不渲染；不支持的局部内容/关系整体失败。成功 fidelity 为 `slide_local_stored_text_only`，失败 presentation=null。全包解压、XML/关系和输出各有预算，仍非完整 OOXML 验证或进程隔离。详见[PPTX 契约](pptx-extraction.md)。
+## 九、PPTX 本地文本提取
 
-## 批量流程
+`pptx` 模块复用有界 ZIP/XML 工具，按主 presentation 的 slide ID/关系顺序读取局部文本，输出 `presentation.slides/text`，空白和隐藏页保留。局部形状按 XML 顺序展开，支持普通段落、简单矩形表格及有限 PNG/JPEG 图片引用声明，图片块仅保留未信任元数据，text 用固定缺失内容标记；不验证图片载荷、不解码/导出/OCR。母版/版式/主题内容不继承、不合并，不解析有效样式/可见性，不渲染；不支持的局部内容/关系整体失败。成功 fidelity 为 `slide_local_stored_text_and_picture_references`，失败 presentation=null。全包解压、XML/关系和输出各有预算，仍非完整 OOXML 验证或进程隔离。详见[PPTX 契约](pptx-extraction.md)。
+
+<a id="批量流程"></a>
+
+## 十、批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
 
 单项失败不停止其他项。全部成功返回 `success/0`；混合成功失败返回 `partial/5`；全部失败且均为安全拒绝返回 `failed/4`；其他全失败情况返回 `failed/1`。工作线程 panic 返回 `worker_failed/1`；线程创建失败返回 `worker_start_failed/1`，已启动线程会被 join。这些错误不能提供完整批量结果。
 
-## 报告形状
+<a id="报告形状"></a>
+
+## 十一、报告形状
 
 `schema_version` 当前为字符串 `"1.0"`，属于发布前协议，尚不承诺稳定兼容。消费者应容忍新增字段，不应把 `duration_ms`、任务 ID 或平台相关错误文案写死在快照中。
 
@@ -134,7 +160,9 @@ stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON �
 
 CLI 参数错误、策略初始化失败、batch 参数/线程失败和提取序列化预算失败使用顶层错误信封，`input` 为 null、`engine` 为 `fileforge`，而非普通单文件 input 对象。批量成功生成报告时，顶层只有 `schema_version/status/jobs/reports/exit_code`，没有顶层 `job_id`；任务 ID 位于各子报告。`capabilities` 和 `formats` 另有查询响应结构。消费者应先根据命令与信封形状解析，不能假定所有命令共用同一结构。
 
-## 路径编码（发布前契约）
+<a id="路径编码发布前契约"></a>
+
+## 十二、路径编码（发布前契约）
 
 JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outputs` 中每个路径元素使用同一字符串或对象联合类型：
 
@@ -147,19 +175,27 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 代码还为 Windows 非 Unicode 路径定义了 `windows_utf16` 编码对象（`value` 为原始 u16 单元数组），其他非 Unix/非 Windows 平台使用 `os_str_encoded_bytes_hex`。Windows 分支已有 c31e4d1 原生 CI 通过记录；其他未覆盖平台仍未验证。未知 encoding 应明确拒绝解释，不做猜测。
 
-## 后续扩展原则（尚未实现）
+<a id="后续扩展原则尚未实现"></a>
+
+## 十三、后续扩展原则（尚未实现）
 
 引擎适配、真实格式验证、转换计划、资源限制及输出事务应各有明确边界。先建立失败与损失报告契约，再接转换引擎；不能通过增加格式名称宣称转换完成。具体阶段见[路线图](roadmap.md)。
 
-### 提取进程隔离提案
+<a id="提取进程隔离提案"></a>
+
+### 1、提取进程隔离提案
 
 [ADR-0002：通过受监督独立进程隔离内容提取](decisions/ADR-0002-extraction-containment.md) 记录拟议的 worker/监督器边界、有界 IPC、输出事务和 Linux、Windows、macOS 各自的限制及验收门槛。**这是尚未实现、尚未进行跨平台验收的提案，不改变当前没有隔离提取 worker 或生产沙箱的事实。**
 
-## macOS 实验性 APFS 输出
+<a id="macos-实验性-apfs-输出"></a>
+
+## 十四、macOS 实验性 APFS 输出
 
 可选文件输出提供实验性本地 APFS 后端；[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项及 macOS workspace/corpus 作业已通过，该提交整次 Rust CI 已完成并成功。该证据仅覆盖此提交和运行环境，不代表所有 APFS 配置或后续提交。要求挂载启用所有权检查，根目录属于有效用户、不可组/全局写入且无扩展 ACL 条目。通过私有具名目录及 payload 暂存，持有目录描述符并原子链接不覆盖；同 UID/特权对手和并发权限修改不在威胁模型内。清理尽力执行，异常终止可留下暂存残留。确认链接返回 PublishedNotDurable，未知结果返回 PublicationUnknown，不能盲目重试/删除。详见[原子输出契约](atomic-output.md)。
 
-## 确定性转换产物核对
+<a id="确定性转换产物核对"></a>
+
+## 十五、确定性转换产物核对
 
 `verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。仅支持 CSV/TSV → HTML，以及明确选择单张 XLSX 工作表的 CSV/TSV/HTML。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
 

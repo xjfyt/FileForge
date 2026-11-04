@@ -8,7 +8,9 @@ CSV dialect treats tabs as data, and TSV treats commas as data. Thus selecting
 the wrong dialect may produce one column rather than an error. `inspect`,
 `plan`, and `batch` retain their existing behavior.
 
-## Grammar and values
+<a id="grammar-and-values"></a>
+
+## 一、Grammar and values
 
 - Only strict UTF-8 is accepted. An initial UTF-8 BOM is consumed; other BOMs and
   unsupported encodings are not decoded. Invalid UTF-8 returns
@@ -27,7 +29,9 @@ the wrong dialect may produce one column rather than an error. `inspect`,
   line is one empty cell. A trailing record ending adds no extra row. A trailing
   delimiter adds an empty cell.
 
-## Budgets and security
+<a id="budgets-and-security"></a>
+
+## 二、Budgets and security
 
 The core uses the existing Policy handle, requiring a confined regular file
 without symlink/reparse traversal. Maximum input is the smaller of `--max-bytes`
@@ -47,7 +51,9 @@ bounded by the hard input/cell/row limits. Budget rejection exits 4. Other I/O
 errors exit 1. Core callers receive a bounded table and are responsible for
 applying an appropriate output serialization budget themselves.
 
-## Output
+<a id="output"></a>
+
+## 三、Output
 
 JSON output adds `table` to the usual report fields. It contains `format`,
 `encoding: "utf-8"`, `row_count`, `column_count` and `rows` (array of string

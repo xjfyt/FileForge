@@ -2,7 +2,9 @@
 
 Date: 2026-11-04. These are executed synthetic-fixture smoke tests, not a compatibility certification or production benchmark. No candidate was accepted merely because its README advertised a route.
 
-## Tested versions and provenance
+<a id="tested-versions-and-provenance"></a>
+
+## 一、Tested versions and provenance
 
 | Candidate | Executed version | Source |
 |---|---|---|
@@ -13,7 +15,9 @@ Date: 2026-11-04. These are executed synthetic-fixture smoke tests, not a compat
 
 The libreoffice-pure lockfile resolved `lo_core` 0.5.5 and `lo_impress` 0.5.3. Toolchain: Rust 1.99.1, Linux x86_64. Registry releases, not arbitrary Git HEAD, were tested.
 
-## Fixtures and validation
+<a id="fixtures-and-validation"></a>
+
+## 二、Fixtures and validation
 
 Four locally generated inputs contain unique markers:
 
@@ -26,7 +30,9 @@ Installed real LibreOffice converted the OOXML fixtures to genuine binary OLE DO
 
 Checks included output existence, process exit, decoded PNG dimensions/nonblank pixels, independently parsed PDF page count and text markers, inspection of generated Markdown/CSV/HTML, and visual inspection of rendered images. Markdown escapes were normalized before marker comparison. All timings were single runs with mixed startup conditions and are deliberately not promoted as comparative benchmarks.
 
-## Extraction results
+<a id="extraction-results"></a>
+
+## 三、Extraction results
 
 | Input → Markdown | AnyDoc 0.2.4 | Office Oxide 0.1.16 |
 |---|---|---|
@@ -46,7 +52,9 @@ Additional negative tests:
 
 Conclusion: both are credible local extraction candidates on this very small corpus. AnyDoc supplies the tested PDF text route; neither uncached XLSX result should be presented as a recalculated value.
 
-## libreoffice-pure 0.5.8 results
+<a id="libreoffice-pure-058-results"></a>
+
+## 四、libreoffice-pure 0.5.8 results
 
 | Route | Actual result | Acceptance caveat |
 |---|---|---|
@@ -67,7 +75,9 @@ The raster failures are also source-backed: published `lo_core-0.5.5/src/raster.
 
 **Decision:** do not use libreoffice-pure as FileForge's default fidelity renderer based on its artifact-success rate or upstream speed claims. The failed tiny PPTX and CJK PNG tests already prevent that conclusion. XLSX export needs an explicit formula-value policy.
 
-## officekit build and scope
+<a id="officekit-build-and-scope"></a>
+
+## 五、officekit build and scope
 
 The default release build of officekit-cli 0.1.1 failed with rustc `signal: 9, SIGKILL` while compiling `officekit-markup-core`. Memory pressure is a plausible explanation, not a confirmed diagnostic. No successful CLI execution is claimed for that build.
 
@@ -75,13 +85,17 @@ Published-source inspection: CLI formats are Binary, Docx, Markdown, Pptx and Xl
 
 A single bounded lower-memory retry uses `--no-default-features --debug -j 1`, with debug symbols disabled and a 180-second wall-clock limit. Its terminal result is appended below.
 
-## Candidates not executed
+<a id="candidates-not-executed"></a>
+
+## 六、Candidates not executed
 
 Storytold app/release builds and RainLib/OfficeCli-rust release binaries were not run. Repository-software execution requires a separate specific approval in this environment; source/read-only assessment is not an executed conversion POC. Published Storytold components may enable later approved library integration experiments, but were not integrated here.
 
 Package-name caution: crates.io `wordcraft` 0.1.2 is unrelated text analytics, and `officecli` 0.1.2 points to Boos4721/officecli-rs, not RainLib/OfficeCli-rust. Neither was substituted as evidence for the requested project.
 
-## Reproduction outline
+<a id="reproduction-outline"></a>
+
+## 七、Reproduction outline
 
 Install isolated, pinned packages:
 
@@ -111,19 +125,27 @@ libreoffice-pure convert --to md sample.xls legacy-xls.md
 
 Independently parse output PDFs, decode PNGs and inspect images, compare extracted text with fixture content, and compare spreadsheet formula cells with 49. A zero exit or valid PNG/PDF alone is insufficient.
 
-## Evidence retained
+<a id="evidence-retained"></a>
+
+## 八、Evidence retained
 
 The evaluation workspace retains generator scripts, command logs, raw JSON results, synthetic inputs, outputs, and real-LibreOffice baseline render. These are separate from the FileForge source tree; no downloaded corpus or large compiler cache is included in this repository. Reported fixture facts and failures above are portable and do not rely on access to that workspace.
 
-### Officekit retry terminal result
+<a id="officekit-retry-terminal-result"></a>
+
+### 1、Officekit retry terminal result
 
 The single lower-memory retry reached its 180-second limit and exited 124 while compiling dependencies. It did not produce an `officekit` executable. This is an environment/time-bound build result, **not** evidence of an Officekit conversion failure or an intrinsic inability to compile. No CLI route was executed; the scope findings remain source-inspection findings only. No further retry was made.
 
-## Rust adapter follow-up: isolated Milestone B proof
+<a id="rust-adapter-follow-up-isolated-milestone-b-proof"></a>
+
+## 九、Rust adapter follow-up: isolated Milestone B proof
 
 A separate, locked AnyDoc 0.2.4 Rust POC now exercises DOCX/PDF byte-based extraction under Linux resource limits and network-denying seccomp. All nine runtime checks and two unit tests passed. Reproducible source and original fixture generation are included, but **the AnyDoc adapter is not integrated into FileForge's main CLI**. See [exact checks, dependency/license evidence and remaining security gates](anydoc-rust-poc.md), including pdf-inspector 1.25.2 and its separately licensed Adobe bcmaps.
 
 
-## Main CLI scope update: bounded delimited text
+<a id="main-cli-scope-update-bounded-delimited-text"></a>
+
+## 十、Main CLI scope update: bounded delimited text
 
 FileForge now separately exposes `extract <input> --format csv|tsv` for bounded, strict UTF-8 table extraction. This built-in parser has no new external engine dependencies and returns string cells in the report without writing files. It is not the AnyDoc adapter, does not enable Office/PDF extraction or conversion, and does not implement the proposed isolated worker. See [the exact dialect, limits and report contract](delimited-extraction.md). The candidate POC observations above remain scoped to their tested versions and synthetic fixtures.

@@ -1,12 +1,14 @@
 # PPTX 幻灯片本地存储文本提取契约
 
-`extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF/Markdown 转换或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
+`extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本与有限图片引用元数据**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF/Markdown 转换或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx
 ```
 
-## 顺序、空白页与可见性
+<a id="顺序空白页与可见性"></a>
+
+## 一、顺序、空白页与可见性
 
 主部件由包根 officeDocument 关系定位；幻灯片顺序由 presentation 的 `sldIdLst` 及其关系确定，不按 ZIP 顺序或 slide 文件名排序。重复 ID/目标、缺失或错误类型目标、未被引用的 slide 部件拒绝，不任意补入或选择。幻灯片 ID 要求至少为 256；不等于展示序号。
 
@@ -14,37 +16,66 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 
 形状按 XML 顺序遍历，组形状递归展开；不是视觉阅读顺序。保存普通形状/文本框中的本地段落和简单矩形表格，空段落保留。无文本形状和连接线可被接受，但不产生文本块，形状身份、分组和几何不会保留到输出。
 
-## 明确省略的内容
+<a id="明确省略的内容"></a>
+
+## 二、明确省略的内容
 
 **母版、版式和主题的文字不合并到幻灯片。** 其 XML 和关系接受有限检查，但不做内容语义解释或继承求解，不复制模板提示文字，不解析占位符替换、页脚/日期/页码、主样式或列表标签。局部 placeholder 中实际存储的文字按普通文字处理；这不保证它是有效显示内容。
 
 文字可能因形状或样式隐藏、位于画布外、被遮挡而不可见，仍可出现在输出。字体、字号、颜色、强调、布局、动画、项目符号/编号、自动换行和视觉阅读顺序不重现。打印设置忽略。成功不能证明抽取了全部展示文字，或已排除不可见文字。
 
-## 受支持的局部内容与拒绝范围
+<a id="受支持的局部内容与拒绝范围"></a>
+
+## 三、受支持的局部内容与拒绝范围
 
 - DrawingML 普通 run 的 `a:t` 顺序连接，实体被解码，`a:br` 转为换行。保存解析后的空格/Unicode，不保证原 XML 字节往返。
 - 表格须有非空列网格，每行格数与网格一致，每格有至少一个段落。格内多段落保留，不把首行猜作表头。
 - 有限格式/几何声明可接受但不输出；不支持的声明仍可能导致常见生产器文件被拒绝。
-- 幻灯片本地图像、图片/OCR、图表、SmartArt/图示、音视频、OLE/嵌入对象、内容部件、动态字段（`a:fld`，包括页码/日期）、备注、批注、超链接和外部关系不支持。
+- 图片内容提取/OCR、图表、SmartArt/图示、音视频、OLE/嵌入对象、内容部件、动态字段（`a:fld`，包括页码/日期）、备注、批注、超链接和外部关系不支持。
 - 合并或不规则表格、AlternateContent、未知 graphic frame、超出子集的形状/格式/关系拒绝。Strict、宏启用、加密、ZIP64 和不支持的压缩/XML 特性拒绝。
 
-所有外部关系均拒绝且不访问目标。主文档允许有限的幻灯片、母版及属性/主题/表格样式/打印设置关系；slide 只接受 slideLayout 关系。版式/母版/主题内部的有限图像关系可作为被省略的辅助资源接受，不表示支持局部图片或解码图片。包缩略图同样不输出。
+所有外部关系均拒绝且不访问目标。主文档允许有限的幻灯片、母版及属性/主题/表格样式/打印设置关系；slide 接受 slideLayout 和受支持图片实际使用的内部 image 关系，未使用的局部 image 关系拒绝。版式/母版/主题内部的有限图像关系可作为被省略的辅助资源接受，不表示解码图片或提取其像素内容。包缩略图同样不输出。
 
 **整体成功或整体失败。** 任意受检局部内容或关系超出子集，即使先前幻灯片已解析，也不返回部分 presentation。母版/版式被省略且不完整语义验证，是明确的支持范围，不应误读为全包所有内容均已验证。
 
-## 报告
+<a id="有限图片引用不读取图片内容"></a>
 
-成功使用 `engine=fileforge-pptx-subset`、`input.detected_format=ooxml_presentation`、`input.evidence=bounded_transitional_pptx_subset_parse`、`fidelity=slide_local_stored_text_only` 和 `pptx_subset` 警告。`outputs` 为空，不写文件。`presentation` 包含：
+## 四、有限图片引用（不读取图片内容）
+
+支持局部 `p:pic` 通过唯一 `r:embed` 引用包内 image 关系，且 content type **声明**为 `image/png` 或 `image/jpeg`。只核对包内目标存在和声明类型；不检查 PNG/JPEG 签名、尺寸、像素、有效编码或真实 MIME。即使图片字节不是有效图像，也可能成功返回引用。ZIP 解压长度/CRC 仍检查，但 CRC 不等于图片有效性验证。
+
+picture block 是扁平对象，含 `kind=picture` 和：
+
+- `index`：整个 presentation 的图片遍历序号，从 1 开始，含隐藏页和组内图片，不是 shape_id。
+- `shape_id`：源非可视属性中的整数 ID；`name` 是源名称。
+- `title` / `description`：源 title/descr，缺失为 null；空字符串与缺失区分。
+- `relationship_id`、`part`、`declared_content_type`：关系 ID、解析后的包内路径和声明类型。
+- `image_payload_verified=false`、`image_decoded=false`、`ocr_performed=false`：不应推断为已验证、解码或识别图片。
+
+名称、标题和替代描述是**未信任的源元数据**，不是图像内容的证据，不作为正文文字输出。它们可能包含误导内容、敏感信息或类似指令的文字；消费者应作为数据处理，分享 JSON/日志前检查。非图片形状的名称/替代描述仍不保留。
+
+合成 `text` 中仅添加固定 `[Picture N: image content not extracted]` 标记，不插入源 name/title/description。普通源段落也可能恰好包含相同标记；应以 JSON `blocks[].kind` 判定图片引用，不能从 text 字符串推断来源或图片数量。
+
+不解码、不导出图片、不做 OCR、不渲染，因此图片中的文字和视觉信息仍然缺失。不重现裁剪、效果、几何或视觉位置。链接/外部图片、双重/缺失/错误关系、其他声明 MIME、图片效果/扩展、媒体/动作/OLE 等不支持并整体失败；允许的元数据不扩大成图片转换能力。
+
+<a id="报告"></a>
+
+## 五、报告
+
+成功使用 `engine=fileforge-pptx-subset`、`input.detected_format=ooxml_presentation`、`input.evidence=bounded_transitional_pptx_subset_parse`、`fidelity=slide_local_stored_text_and_picture_references` 和 `pptx_subset` 警告。`outputs` 为空，不写文件。`presentation` 包含：
 
 - `format`：`pptx`。
 - `slides`：每项含 `index`、`id`、`part`、`hidden`、`blocks`。空白页的 blocks 可以为 `[]`。
 - 段落 block：`{"kind":"paragraph","text":"..."}`。
 - 表格 block：`{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
+- 图片 block：上述 `kind=picture` 的扁平引用元数据，不包含图片字节。
 - `text`：每页前加 `[Slide N]` 或 `[Slide N (hidden)]` 标记；段落间换行，表格格间 TAB、行间换行、格内段落间换行。页标记是生成的分隔符，不是源文字。源文字也可含相同标记/TAB/换行，机器应使用 slides/blocks，不能靠拆分 text 恢复边界。
 
 不提供 Markdown、图片或渲染后标签。CLI `--json` 返回报告；非 JSON 成功时先输出子集限制说明，再输出同一 JSON 报告，不是纯文本导出；普通提取失败只向 stderr 写诊断，stdout 为空。
 
-## 固定预算与安全边界
+<a id="固定预算与安全边界"></a>
+
+## 六、固定预算与安全边界
 
 | 项目 | 上限 |
 | --- | --- |
@@ -54,17 +85,21 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 | 形状（包含组、连接线和表格框） | 全部局部幻灯片合计 10000 |
 | 段落 / 表格单元格 | 各合计 10000 |
 | 保留局部文字 / 合成 text | 各 8 MiB，合成 text 包含页标记/分隔符 |
+| 图片引用元数据字符串 | 独立 1 MiB，累计 name/title/description/relationship_id/part/declared_content_type；重复引用重复计量 |
+| 图片引用数 | 计入全局 10000 形状预算 |
 | 全包关系数 / 关系字符串 | 4096 / 1 MiB，计 Id、Type 和解析后的 Target 字节 |
 | 全包保留 XML 节点 / 字符串 | 250000 / 32 MiB |
 | 单 XML 部件 | 100000 节点、400000 事件、深度 64、每节点 32 属性（含命名空间声明） |
 | 单 XML 节点文本/属性值 / 单 XML 树保留字符串 | 65536 字节 / 8 MiB |
 | CLI 报告 | 16 MiB，包含最终换行及非 JSON 说明文字 |
 
-另继承 [ZIP 元数据预算](container-inspection.md#固定安全预算)。所有包部件均有界解压，检查长度和 CRC；XML 与关系采用有限语法/引用检查，不是完整 OPC/OOXML schema 验证、恶意文件扫描或来源真实性认证。`capabilities.pptx_extraction_limits` 公布主要预算，`pptx_support` 声明关系页序、XML 形状顺序、空白/隐藏页保留、未继承模板文字及非完整内容语义。固定预算不能通过 CLI 调高。
+另继承 [ZIP 元数据预算](container-inspection.md#二固定安全预算)。所有包部件均有界解压，检查长度和 CRC；XML 与关系采用有限语法/引用检查，不是完整 OPC/OOXML schema 验证、恶意文件扫描或来源真实性认证。`capabilities.pptx_extraction_limits` 公布主要预算，`pptx_support` 声明关系页序、XML 形状顺序、空白/隐藏页保留、未继承模板文字及非完整内容语义。`pptx_support.pictures` 声明支持的 MIME、未验证/解码/OCR/导出/渲染、alt 仅结构元数据、text 标记为生成内容及外部图片拒绝；`pptx_extraction_limits.max_picture_metadata_bytes` 为 1048576。固定预算不能通过 CLI 调高。
 
 使用现有受限句柄打开策略；仍在主进程内解析，没有进程隔离、CPU/RSS 硬限额、超时、取消或输入快照。不能据此声称任意恶意 PPTX 可安全处理。
 
-## 失败与验证
+<a id="失败与验证"></a>
+
+## 七、失败与验证
 
 畸形/歧义结构为 `invalid_pptx` / 2，超出子集为 `unsupported_pptx` / 3，路径/ZIP/预算拒绝为 `security_rejected` / 4，I/O 为 1。普通失败 `presentation=null`；CLI 序列化超限在 JSON 模式使用顶层错误信封，非 JSON 模式只向 stderr 写错误，不返回部分 slides。完整报告在写 stdout 前准备，stdout 写入仍非原子，写失败可能截断。核心 API 调用方负责自身序列化预算。
 
@@ -74,4 +109,4 @@ cargo test --locked -p fileforge-cli --test pptx
 python scripts/check_docs.py
 ```
 
-仓库 `python-pptx.pptx` 是从既有 POC 复制的合成生产器样本；本轮没有重新运行生产器。合成包与该烟测用于验证声明的存储文本子集，不是复杂 PowerPoint/WPS/LibreOffice 兼容性、视觉/分页保真、完整提取率或平台安全认证。最终提交仍需实际测试和原生 CI 结果，不能继承先前提交的通过结论。
+仓库 `python-pptx.pptx` 是从既有 POC 复制的合成生产器样本；本轮没有重新运行生产器。`picture-reference.pptx` 用标准库在既有样本上加入合成 2×1 PNG，不运行生产器或解码器；测试另含声明为 PNG/JPEG 的无效图片字节以证明不做图片有效性验证。合成包与该烟测用于验证声明的存储文本子集，不是复杂 PowerPoint/WPS/LibreOffice 兼容性、视觉/分页保真、完整提取率或平台安全认证。最终提交仍需实际测试和原生 CI 结果，不能继承先前提交的通过结论。

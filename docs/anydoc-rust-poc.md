@@ -2,13 +2,17 @@
 
 Executed 2026-11-04 on Linux x86_64, Rust 1.99.1. **No extraction command or engine was added to FileForge.** This establishes a reproducible narrow API experiment, not production containment or format compatibility.
 
-## Reproduce and inspect
+<a id="reproduce-and-inspect"></a>
+
+## 一、Reproduce and inspect
 
 The [isolated experiment](../experiments/anydoc-rust/README.md) includes source, a standard-library synthetic fixture generator, smoke runner, separate `Cargo.lock` and a license-expression inventory. It is not a root workspace member. No binary, large fixture, compiler cache or external corpus is checked in.
 
 `anydoc = "=0.2.4"` came from the official crates.io registry. Archive SHA-256: `cf0d78e4cfe3654eb3ea04422ec5a94352000ee56e97902125e68e51f7527062`. The fresh dependency graph resolves **pdf-inspector 1.25.2**, not the minimum 1.14.2 in AnyDoc's manifest; this must not be conflated with the earlier Python-wheel dependency tree. The committed lockfile records all exact versions/checksums. AnyDoc and pdf-inspector declare Rust 1.88; only 1.99.1 was exercised here.
 
-## Exact checks and results
+<a id="exact-checks-and-results"></a>
+
+## 二、Exact checks and results
 
 All nine runtime checks passed using the repository's generated minimal fixtures:
 
@@ -24,7 +28,9 @@ All nine runtime checks passed using the repository's generated minimal fixtures
 
 Two Rust unit tests also passed (oversize input and malformed DOCX), plus `cargo fmt --check` and strict Clippy. The earlier isolated run used richer sibling fixtures and also passed nine checks; its DOCX/output sizes differ. Neither run is a performance benchmark, full quality suite or hostile-input certification.
 
-## Actual boundaries and missing guarantees
+<a id="actual-boundaries-and-missing-guarantees"></a>
+
+## 三、Actual boundaries and missing guarantees
 
 The adapter uses `anydoc::to_markdown_bytes`, not `to_markdown(path)`, and accepts only explicit DOCX/PDF selections. Stdin reads are capped at 8 MiB + 1; accepted input is at most 8 MiB, returned Markdown at most 4 MiB. Upstream's path helper calls `std::fs::read` and would bypass FileForge's descriptor-based path policy if used directly.
 
@@ -40,7 +46,9 @@ The socket and configured-limit checks are tested. Exhaustion of every OS limit 
 
 The locked pdf-inspector node enables only `default`, whose feature list is empty. OCR, model download, Python, vision and render-pdfium are not enabled. Runtime network denial is separate from this source/feature evidence; no document was uploaded.
 
-## License and release gates
+<a id="license-and-release-gates"></a>
+
+## 四、License and release gates
 
 The [license inventory](../experiments/anydoc-rust/licenses.json) records 138 third-party registry packages across the metadata target graphs; no declaration was missing. It is an engineering inventory, **not** a finished redistribution audit or legal opinion. `r-efi` offers MIT OR Apache-2.0 OR LGPL-2.1-or-later, so LGPL is not its sole option. Unicode, BSD and Zlib materials need their applicable notices too.
 

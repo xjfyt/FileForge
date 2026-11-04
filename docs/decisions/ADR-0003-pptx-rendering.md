@@ -4,13 +4,17 @@
 - 状态：**提案，未集成、未完成验收**；DeckCraft 仓库软件的构建/执行仍待用户具体批准
 - 依据：[上游审计](../upstreams.md)、[已执行 POC](../poc-results.md)、[ADR-0001](ADR-0001-dependency-selection.md)
 
-## 结果优先的选择
+<a id="结果优先的选择"></a>
+
+## 一、结果优先的选择
 
 不选择 libreoffice-pure 0.5.8 为默认 PPTX 渲染器：已有小型 POC 出现继承布局重叠、4:3 变 16:9、PDF 丢正文段与 PNG 中文方框。同一输入的真正 LibreOffice 参考输出正常。这只证明该合成样本上的差异，不是 LibreOffice 完全兼容或生产安全认证。
 
 **DeckCraft 是下一轮纯 Rust 实测候选；真正 LibreOffice 是显式可选的外部后端候选。** 若纯 Rust、单二进制、无外部办公软件均为硬约束，当前没有已验收的通用 PPTX 保真实现。AnyDoc/office_oxide 的提取结果与 officekit 的 OOXML 模型能力不能替代渲染证据。
 
-## DeckCraft 的已知边界
+<a id="deckcraft-的已知边界"></a>
+
+## 二、DeckCraft 的已知边界
 
 只读源码检查显示独立的 PPTX/model/fonts/text/render/pdf crate，CPU 渲染与 OpenType shaping；工作区声明 MIT OR Apache-2.0、Rust 1.95，并有固定 git craft-libs、Krilla patch 与 egui fork。应先固定提交，执行独立 headless POC，再决定最小库集成范围，不整体引入 GUI/更新/MCP 功能。上游平台声明不能代替本项目平台实测。[清单](https://raw.githubusercontent.com/storytold/deckcraft/main/Cargo.toml)、[CLI](https://raw.githubusercontent.com/storytold/deckcraft/main/apps/deckcraft-cli/src/help.rs)
 
@@ -19,7 +23,9 @@
 
 以上是可变 main 的源码观察，不是锁定发布包的执行结果。尚未执行 DeckCraft，也未证明其输出优于其他候选。
 
-## 拟议架构与安全门槛
+<a id="拟议架构与安全门槛"></a>
+
+## 三、拟议架构与安全门槛
 
 1. 使用窄 `RenderBackend` 边界，按引擎/版本/输入/输出分别登记能力；报告页面数、字体策略、警告和已知损失。
 2. DeckCraft 保持实验性可选后端。外部 LibreOffice 仅在用户明确选择或配置允许时启用，不静默 fallback、不自动安装。缺失时返回明确错误。
@@ -29,7 +35,9 @@
 
 LibreOffice 官方支持 Windows/macOS/Linux，但安装体积、独立更新与字体一致性仍是部署成本。其 MPL-2.0 及第三方组件许可不能误写成 MIT；若捆绑，需逐版本核对分发、源码提供、NOTICE 与字体义务。DeckCraft 的顶层宽松许可同样不代表全传递依赖与字体审计完成。[平台要求](https://www.libreoffice.org/system-requirements/)、[许可](https://www.libreoffice.org/licenses/)
 
-## 验收与重新决策
+<a id="验收与重新决策"></a>
+
+## 四、验收与重新决策
 
 - 固定版本/提交、锁文件、字体集与参考产物；取得执行批准后再运行 DeckCraft。保留真实 LibreOffice 对照，有条件时使用 PowerPoint 导出参考。
 - 覆盖 4:3/16:9/自定义尺寸、多页、母版/主题/占位符继承、简繁中文与中英混排、字体缺失、段落换行、表格/图表、图片裁剪、透明度、旋转组合及 EMF/SVG。SmartArt、OLE、公式等逐项定义支持或明确警告。

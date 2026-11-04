@@ -6,7 +6,9 @@
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract sample.docx --format docx
 ```
 
-## 支持与保留语义
+<a id="支持与保留语义"></a>
+
+## 一、支持与保留语义
 
 - 使用常规主部件 `word/document.xml`、Transitional WordprocessingML 命名空间和普通 DOCX 主部件 content type；支持受限 ZIP stored/deflated 包。
 - 正文段落按顺序连接 run 中的 `w:t`；XML 实体被解码。保留解析后的空格、空段落、TAB、换行、不换行连字符 U+2011 和软连字符 U+00AD。XML 本身的规范化仍会发生，不承诺原始 XML 字节往返。
@@ -17,7 +19,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 **存储文本不等于可见文本。** 直接 run 隐藏属性 `w:vanish` 会拒绝；有限 `w:numPr` 现在作为直接声明保存，不生成标签；然而样式引用可以被接受而不解析继承，所以经样式继承的隐藏文字仍可能被返回，基于样式生成的列表编号/项目符号可能缺失。不要把成功结果用于证明“文档中用户能看到的全部文字”或“没有隐藏内容”。
 
-## 不支持的结构
+<a id="不支持的结构"></a>
+
+## 二、不支持的结构
 
 遇到不支持的正文元素或非允许的关系，整个提取失败，不返回前面已成功解析的段落。典型拒绝项包括：
 
@@ -29,7 +33,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 这不是穷举的兼容性清单；一个常见的 Word 文件也可能因格式声明超出子集而失败。外部关系不会被下载或访问。
 
-## 超链接元数据
+<a id="超链接元数据"></a>
+
+## 三、超链接元数据
 
 `document.hyperlinks` 始终是数组，没有链接时为 `[]`；按正文遍历顺序列出实际 `w:hyperlink`，不是未使用关系的目录。每条包含：
 
@@ -46,7 +52,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 **输出可能含敏感数据。** Target 可以包含查询参数、凭据、令牌或其他秘密，提取器不脱敏。JSON 和非 JSON 模式都会输出完整元数据；分享报告、日志或提交测试产物前应检查这些内容。Markdown 只包含显示文字，不包含链接目标，但显示文字本身仍可能敏感。
 
-## 编号与主样式声明元数据
+<a id="编号与主样式声明元数据"></a>
+
+## 四、编号与主样式声明元数据
 
 `document.numbering` 始终存在，`interpretation` 为 `declared_only_labels_and_effective_styles_unresolved`。这是声明目录，不是有效列表结构或标签生成器；即使直接 `numPr` 被接受，`text` 和 `markdown` 也不添加编号/项目符号，不运行计数器、重启逻辑或样式继承。
 
@@ -68,7 +76,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 仅提取选定主样式声明，不完整验证样式 schema，不解析条件/表格样式、默认样式应用、样式链接、字体/项目符号字形或 stylesWithEffects；也不重现编号对齐、缩进、制表和 run 格式。因此不能由这些元数据直接宣称恢复了 Word 的有效编号或可见标签。
 
-## 报告与输出
+<a id="报告与输出"></a>
+
+## 五、报告与输出
 
 成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。`outputs` 仍为空，不创建输出文件。`document` 包含：
 
@@ -83,7 +93,9 @@ Markdown 不是严格的显示保真格式：空段落、连续空格、TAB 和�
 
 `--json` 返回完整报告。非 JSON 模式先给出子集限制说明，再输出同一 JSON 报告，并不是纯文本或独立 Markdown 导出。尚无 `--to md|text` 或 `--out` 工作流。
 
-## 预算与安全边界
+<a id="预算与安全边界"></a>
+
+## 六、预算与安全边界
 
 | 项目 | 上限 |
 | --- | --- |
@@ -107,13 +119,15 @@ Markdown 不是严格的显示保真格式：空段落、连续空格、TAB 和�
 | 每份 text / markdown 表示 | 各 8 MiB |
 | CLI 完整序列化输出 | 16 MiB，包含换行；非 JSON 模式包含说明文字 |
 
-另继承 [ZIP 元数据预算](container-inspection.md#固定安全预算)。`capabilities.docx_extraction_limits` 公布输入、JSON、块数、格数、每份输出表示及关系/链接元数据的主要预算；`docx_support` 声明存储文本语义、未渲染/未解析样式/未生成列表标签和整体失败策略，并在 `hyperlinks` 中声明段落/字节索引、只支持主文档链接、不访问/不验证 URL 安全/不生成实时链接及不解析 anchor。`docx_support.numbering` 另外声明仅有直接段落/主样式元数据、不计算有效样式/计数器/标签，以及全局段落索引；`max_numbering_definitions_per_collection=1024` 和 `max_numbering_metadata_bytes=1048576` 公布编号预算。关系字符串、输出链接字符串和编号保留字符串各有独立的 1 MiB 预算。固定预算不能通过 CLI 调高。
+另继承 [ZIP 元数据预算](container-inspection.md#二固定安全预算)。`capabilities.docx_extraction_limits` 公布输入、JSON、块数、格数、每份输出表示及关系/链接元数据的主要预算；`docx_support` 声明存储文本语义、未渲染/未解析样式/未生成列表标签和整体失败策略，并在 `hyperlinks` 中声明段落/字节索引、只支持主文档链接、不访问/不验证 URL 安全/不生成实时链接及不解析 anchor。`docx_support.numbering` 另外声明仅有直接段落/主样式元数据、不计算有效样式/计数器/标签，以及全局段落索引；`max_numbering_definitions_per_collection=1024` 和 `max_numbering_metadata_bytes=1048576` 公布编号预算。关系字符串、输出链接字符串和编号保留字符串各有独立的 1 MiB 预算。固定预算不能通过 CLI 调高。
 
 输入通过既有受限句柄策略打开。包内所有部件均有界解压并校验长度/CRC；以 `.xml` 命名的部件检查 XML 语法，以 `.rels` 命名的关系部件检查关系，内部目标检查包内存在性，外部超链接只保留字符串。辅助 XML 不做完整 schema/语义验证，未引用部件也不意味着其文档语义已获认可。成功不是完整 OPC/OOXML 合法性认证，更不是恶意文件扫描。
 
 处理在主进程内，未提供隔离 worker、CPU/RSS 硬限制、超时、取消或不可变输入快照。预算不等同于任意恶意 Office 文件的生产隔离保障。
 
-## 失败与验证
+<a id="失败与验证"></a>
+
+## 七、失败与验证
 
 - `invalid_docx` / 退出 2：畸形或歧义结构，例如 CRC/长度错误、缺失关系目标或重复关键元素。
 - `unsupported_docx` / 退出 3：超出受支持 DOCX/XML 子集。

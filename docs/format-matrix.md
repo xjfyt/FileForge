@@ -23,7 +23,9 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 未显式支持的 `plan --to ...` 路线仍返回缺少引擎，目标名称本身不构成能力声明；已实现的显式规划路线见下文。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
 
-## 显式 CSV/TSV 表格提取
+<a id="显式-csvtsv-表格提取"></a>
+
+## 一、显式 CSV/TSV 表格提取
 
 `formats` 的 `extraction_formats` 列出 `csv`、`tsv`、`xlsx`、`docx` 和 `pptx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_office_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
 
@@ -34,7 +36,9 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 两者只支持规定的引号与 LF/CRLF 记录语法，不代表支持所有 CSV/TSV 变体。输入最多 `min(--max-bytes, 4 MiB)`，最多 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节；CLI JSON 报告含最终换行最多 16 MiB。超限或非法输入不返回部分表格，不写输出文件。详见[CSV/TSV 提取契约](delimited-extraction.md)。PDF/媒体和通用归档内容提取仍未接入主 CLI。
 
-## 显式 XLSX 子集提取
+<a id="显式-xlsx-子集提取"></a>
+
+## 二、显式 XLSX 子集提取
 
 `extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本、受限共享/数组公式元数据、合并范围、数字格式声明及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
 
@@ -46,7 +50,9 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 `workbook.number_format_metadata` 只保留数字格式声明和 cellXfs 索引映射（每工作簿各 4096 条 cellXfs/基础记录、1024 个自定义格式），检查索引/引用，不解析继承、行列默认值或区域设置，不生成有效样式或显示值，原数值/日期不变。
 
-## 显式 DOCX 正文子集提取
+<a id="显式-docx-正文子集提取"></a>
+
+## 三、显式 DOCX 正文子集提取
 
 `extract --format docx` 返回 Transitional DOCX 已存储正文的结构块、文本和有限 Markdown，按 XML 顺序读取段落和简单矩形表格。不是可见文本或渲染：样式继承未解析，继承的隐藏文字可能被包含，生成的列表编号/项目符号可能缺失。Markdown 转义源文字并使用 HTML 表格，渲染时空白可能归一化。
 
@@ -58,18 +64,28 @@ DOCX 简单 `w:hyperlink` 的显示文字并入段落，目标/模式/anchor 独
 
 DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式和文档默认声明、直接段落编号及样式引用。null 不代表默认值，numId=0 保留编号抑制声明；不求解继承/有效样式，不生成编号标签。定义、实例、主样式各限 1024 条，保留字符串合计限 1 MiB，层号为 0–8。图片项目符号、自定义/未知编号格式和编号修订超出子集。
 
-## 显式 CSV/TSV → HTML
+<a id="显式-csvtsv--html"></a>
+
+## 四、显式 CSV/TSV → HTML
 
 `convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
 
-## 显式 XLSX 工作表 → CSV/TSV/HTML
+<a id="显式-xlsx-工作表--csvtsvhtml"></a>
+
+## 五、显式 XLSX 工作表 → CSV/TSV/HTML
 
 `convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；详见[XLSX 表格转换](xlsx-table-conversion.md)。
 
-## 确定性产物核对（不是通用格式验证）
+<a id="确定性产物核对不是通用格式验证"></a>
 
-`verify` 仅重跑当前已支持的 CSV/TSV → HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#确定性转换产物核对)。
+## 六、确定性产物核对（不是通用格式验证）
 
-## 显式 PPTX 本地文本子集提取
+`verify` 仅重跑当前已支持的 CSV/TSV → HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
 
-`extract --format pptx` 按 presentation 关系顺序保留幻灯片（含空白/隐藏页），返回局部普通文本和简单矩形表格；形状按 XML 顺序，不是视觉顺序。不合并母版/版式/主题文字，不解析占位符继承、可见性、样式或列表标签，不渲染。局部动态字段、图片/图表/图示、媒体、备注/批注、对象、超链接及外部关系等整体拒绝。支持有限子集不代表完整 PPTX 支持或完整提取。4 MiB 输入、256 页、32 MiB 总解压、16 MiB CLI 输出；详见[PPTX 契约](pptx-extraction.md)。
+<a id="显式-pptx-本地文本子集提取"></a>
+
+## 七、显式 PPTX 本地文本子集提取
+
+`extract --format pptx` 按 presentation 关系顺序保留幻灯片（含空白/隐藏页），返回局部普通文本和简单矩形表格；形状按 XML 顺序，不是视觉顺序。不合并母版/版式/主题文字，不解析占位符继承、可见性、样式或列表标签，不渲染。局部动态字段、图表/图示、媒体、备注/批注、对象、超链接及外部关系等整体拒绝。支持有限子集不代表完整 PPTX 支持或完整提取。4 MiB 输入、256 页、32 MiB 总解压、16 MiB CLI 输出；详见[PPTX 契约](pptx-extraction.md)。
+
+PPTX 局部图片仅支持包内 image 关系且声明 PNG/JPEG 的引用：picture block 保留未信任名称/title/description 和包内目标，text 使用固定缺失内容标记。声明类型不是图片载荷验证；不解码、导出或 OCR。链接/外部图片和不支持的 MIME/图片扩展整体拒绝，图片元数据总字符串限 1 MiB，并计入形状预算。

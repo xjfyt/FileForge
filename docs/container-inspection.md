@@ -4,9 +4,11 @@
 
 本文仅描述 `inspect`。显式 `extract --format xlsx|docx|pptx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)、[DOCX 提取契约](docx-extraction.md)和[PPTX 提取契约](pptx-extraction.md)。
 
-`inspect --sha256` 在上述检查成功后额外读取完整原始容器字节计算 SHA-256；这不是载荷 CRC 或 XML 验证，哈希 I/O 也不计入下列元数据读取预算。详见[哈希边界](architecture.md#可选完整输入-sha-256)。
+`inspect --sha256` 在上述检查成功后额外读取完整原始容器字节计算 SHA-256；这不是载荷 CRC 或 XML 验证，哈希 I/O 也不计入下列元数据读取预算。详见[哈希边界](architecture.md#三可选完整输入-sha-256)。
 
-## 三个家族候选
+<a id="三个家族候选"></a>
+
+## 一、三个家族候选
 
 同时出现精确名称 `[Content_Types].xml`、`_rels/.rels`，并有下列一个主部件条目时，报告对应候选：
 
@@ -20,7 +22,9 @@
 
 成功报告：`engine=fileforge-container-probe`、`input.evidence=zip_directory_and_local_headers`、警告 `payloads_not_validated`，`outputs=[]`。失败不能依据前缀证据推断 ZIP 通过检查。
 
-## 固定安全预算
+<a id="固定安全预算"></a>
+
+## 二、固定安全预算
 
 | 项目 | 当前上限 |
 | --- | --- |
@@ -35,7 +39,9 @@
 
 除输入大小外，其余是实现中的固定限制，没有 CLI 覆盖开关。`input.bytes_probed` 累计已完成读取，重复区间也计数，因此可能大于文件大小。声明压缩量检查不是实际解压限额；XLSX 提取器另外限制实际解压量，其他未来提取器也需要独立执行限制。
 
-## 标准 data descriptor 子集
+<a id="标准-data-descriptor-子集"></a>
+
+## 三、标准 data descriptor 子集
 
 支持通用标志 bit 3 指示的非 ZIP64 data descriptor：无签名 12 字节，或带 `PK\x07\x08` 签名的 16 字节。CRC-32、压缩长度、未压缩长度均为 32 位字段。每条目的本地头和中央目录标志必须一致；本地头中的上述三个字段分别允许为零或与中央目录相等，非零冲突拒绝。
 
@@ -45,7 +51,9 @@ descriptor 必须紧随按中央目录长度定位的载荷，且恰好填满到
 
 拒绝截断、额外间隙、重叠、错误签名、字段不一致和 ZIP64 的 20/24 字节 descriptor。ZIP64 及其扩展/哨兵值仍不支持；这不是对任意流式 ZIP 布局的兼容承诺。
 
-## 严格拒绝，而非猜测成功
+<a id="严格拒绝而非猜测成功"></a>
+
+## 四、严格拒绝，而非猜测成功
 
 仅支持 stored / deflate 方法的受限元数据子集。以下情况返回 `failed`、`security_rejected`、退出码 `4`：
 
@@ -58,7 +66,9 @@ descriptor 必须紧随按中央目录长度定位的载荷，且恰好填满到
 
 `plan` 仍没有转换引擎：检查成功后返回 `unsupported/3`；检查拒绝时保留 `failed/4`，不宣称已找到转换路线。
 
-## 可复现 smoke 测试
+<a id="可复现-smoke-测试"></a>
+
+## 五、可复现 smoke 测试
 
 先构建 `cargo build --workspace --locked`。下面是 Linux/macOS 的开发检查示例；Python 只用于生成 ZIP 测试数据，不是 FileForge 运行依赖。使用全新临时目录避免覆盖现有文件。
 

@@ -9,7 +9,9 @@ Native local-NTFS core and CLI publication tests passed for commit `c31e4d1` in
 Windows version or NTFS configuration. The backend remains experimental;
 directory durability remains unconfirmed.
 
-## Linux contract and mechanism
+<a id="linux-contract-and-mechanism"></a>
+
+## 一、Linux contract and mechanism
 
 - Open an existing root directory component-by-component using directory handles,
   `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`. Reject `..` and NUL. Do not canonicalize
@@ -28,7 +30,9 @@ directory durability remains unconfirmed.
 - After linking, `fsync` the root directory. Callback errors or unwinding panics
   before linking drop the unnamed inode; no named partial output is left behind.
 
-## Linux required platform support and fail-closed behavior
+<a id="linux-required-platform-support-and-fail-closed-behavior"></a>
+
+## 二、Linux required platform support and fail-closed behavior
 
 The root must report the filesystem magic of Linux ext-family, XFS, Btrfs or tmpfs.
 Network filesystems, FUSE, overlayfs and unknown filesystems are deliberately rejected;
@@ -47,7 +51,9 @@ unprivileged publication therefore fails there. Other environments may return
 `EPERM`/`ENOENT` at publication. Do not add privileges to work around failure. CI must
 exercise this behavior on its actual kernel; broader support remains unverified.
 
-## Windows local-NTFS mechanism and verified CI scope
+<a id="windows-local-ntfs-mechanism-and-verified-ci-scope"></a>
+
+## 三、Windows local-NTFS mechanism and verified CI scope
 
 Windows opens the existing drive-letter root component-by-component using held
 handles, rejects UNC/reparse roots and ancestors, and validates local disk device
@@ -84,7 +90,9 @@ delete-on-close cleanup, collisions, exclusive sharing, reparse refusal and
 failure-state behavior. This does not establish power-loss durability, network
 filesystem support, arbitrary NTFS configurations or future-commit results.
 
-## macOS local-APFS mechanism and native verification scope
+<a id="macos-local-apfs-mechanism-and-native-verification-scope"></a>
+
+## 四、macOS local-APFS mechanism and native verification scope
 
 The root must be an existing, effective-user-owned directory on **local APFS with
 ownership enforcement enabled**. Remote filesystems, other filesystem types and
@@ -120,7 +128,9 @@ leave private named residue, even after final publication. Do not blindly delete
 staging or retry an unknown publication. There is no overwrite/copy fallback,
 permission repair, elevation or crash-recovery service.
 
-## Error and durability semantics
+<a id="error-and-durability-semantics"></a>
+
+## 五、Error and durability semantics
 
 `PublishError::NotPublished` means this operation did not create the final name;
 another writer may still own that name. `PublishedNotDurable` means linking succeeded
@@ -135,7 +145,9 @@ Tmpfs is volatile and does not survive reboot. Abrupt process termination after
 linking but before a returned result can leave a complete output with an unknown
 durability/result state; callers must reconcile that state rather than assume failure.
 
-## Security and scope limits
+<a id="security-and-scope-limits"></a>
+
+## 六、Security and scope limits
 
 The root must be provisioned and selected by trusted code. During opening, the
 handles pin the directories actually opened; this does not prove that a concurrent
@@ -153,7 +165,9 @@ backup, cancellation, byte quota, timeout or decoder sandbox is provided. Caller
 must bound their output production and must not treat this primitive as extraction
 containment. Windows local-NTFS has the scoped native evidence cited above; macOS local-APFS has passed the APFS-specific and macOS workspace/corpus jobs for `4cf17fc`, with the complete Rust CI run successful for that commit. Other platforms remain unsupported.
 
-## Artifact SHA-256 receipts
+<a id="artifact-sha-256-receipts"></a>
+
+## 七、Artifact SHA-256 receipts
 
 Successful conversion file receipts include `publication.sha256`, a lowercase
 SHA-256 digest of the exact prepared UTF-8 artifact bytes passed to publication.
@@ -172,10 +186,12 @@ none. A completion-report write failure **after** publication does not undo the
 file or change the publication outcome; reconcile the destination before retrying.
 
 The digest is not authentication, a source snapshot, content validation, safety
-certification or persistence proof. See [conversion hash semantics](architecture.md#转换产物-sha-256)
+certification or persistence proof. See [conversion hash semantics](architecture.md#四转换产物-sha-256)
 for stdout JSON and raw delivery details.
 
-## Verification
+<a id="verification"></a>
+
+## 八、Verification
 
 Native Linux tests cover complete publication and absence of staging names, 0600
 permissions, existing-file/directory/symlink collisions, invalid target names,
@@ -206,7 +222,9 @@ seven tests passing and no skips. [Run 41779028928](https://github.com/xjfyt/Fil
 passed all jobs, including the required Linux and Windows publication jobs; later
 commits still require their own CI evidence.
 
-## Opt-in CLI file output
+<a id="opt-in-cli-file-output"></a>
+
+## 九、Opt-in CLI file output
 
 ```sh
 # Existing trusted root required; Windows: local NTFS; macOS: owner-controlled local APFS.

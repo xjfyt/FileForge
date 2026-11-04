@@ -5,7 +5,9 @@
 - 范围：AnyDoc 的 DOCX/PDF → Markdown 窄范围提取；不涉及渲染、OCR、联网服务或通用转换
 - 本地证据：[AnyDoc Rust POC](../anydoc-rust-poc.md)、[当前架构](../architecture.md)、[依赖决策](ADR-0001-dependency-selection.md)
 
-## 背景与当前边界
+<a id="背景与当前边界"></a>
+
+## 一、背景与当前边界
 
 当前 `fileforge-core` 仅提供路径策略、前缀探测、只读规划与批量调度，没有提取执行器、进程监督器、取消机制或输出事务。独立 POC 不属于根 workspace，也没有向 CLI 注册提取能力。
 
@@ -13,9 +15,13 @@ POC 使用 `anydoc::to_markdown_bytes`，限制输入为 8 MiB、返回 Markdown
 
 独立进程可以隔离崩溃并允许外部终止；**独立进程本身不是文件系统或网络沙箱**。Rust 内存安全也不能替代资源预算、依赖审计和 OS 权限隔离。
 
-## 拟议决策
+<a id="拟议决策"></a>
 
-### 1. 可信监督器与一次性 worker
+## 二、拟议决策
+
+<a id="1-可信监督器与一次性-worker"></a>
+
+### 1、可信监督器与一次性 worker
 
 新增独立的提取 worker 可执行文件，固定 AnyDoc 及传递依赖版本，默认只启用所需离线 features。第一阶段每份文档启动一个 worker，完成或失败后退出，不跨任务复用解析器状态。
 
@@ -27,7 +33,9 @@ POC 使用 `anydoc::to_markdown_bytes`，限制输入为 8 MiB、返回 Markdown
 
 worker 从可信安装位置启动，不通过 shell 或任意 PATH 查找。清理环境变量，显式允许继承的描述符/句柄，不继承策略根目录、网络 socket、凭据或无关文件。
 
-### 2. 输入快照与有界 IPC
+<a id="2-输入快照与有界-ipc"></a>
+
+### 2、输入快照与有界 IPC
 
 复用 `Policy::open` 返回的同一文件对象，不能重新打开原路径或调用上游 path helper。元数据大小只用于初步拒绝；实际读取必须限制为 `input_limit + 1`，超过即拒绝。
 
@@ -37,17 +45,23 @@ IPC 使用有版本、长度上限的协议：小型元数据帧加 Markdown 字
 
 worker 返回的数据和路径均不可信。父进程决定输出位置，不按 worker 给出的任意路径读取、移动或发布文件。
 
-### 3. 输出事务
+<a id="3-输出事务"></a>
+
+### 3、输出事务
 
 只在私有 staging 区保存有界结果；协议完整、worker 成功退出且检查通过后才发布。超时、取消、崩溃、超限或协议损坏不得留下被当作成功的部分输出。
 
 输出目录需要独立的句柄相对/no-follow 策略、冲突策略和同文件系统原子发布设计，不得把现有输入路径策略描述为已经实现的输出安全能力。禁止覆盖源文件；清理只能作用于本任务拥有的临时对象。
 
-## 平台方案及未决门槛
+<a id="平台方案及未决门槛"></a>
+
+## 三、平台方案及未决门槛
 
 以下是设计方向，**均未由本 ADR 实现或在对应平台验收**。
 
-### Linux
+<a id="linux"></a>
+
+### 1、Linux
 
 严格模式拟组合以下机制：
 
@@ -64,7 +78,9 @@ cgroup 写入需要真实委派/权限，namespace 可能被发行版或宿主�
 
 来源：[cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)、[seccomp](https://kernel.org/doc/html/latest/userspace-api/seccomp_filter.html)、[no_new_privs](https://docs.kernel.org/userspace-api/no_new_privs.html)、[Landlock](https://docs.kernel.org/userspace-api/landlock.html)。内核文档明确指出系统调用过滤本身不是完整沙箱。
 
-### Windows
+<a id="windows"></a>
+
+### 2、Windows
 
 拟用 AppContainer 或经过兼容性验证的 LPAC 建立文件/网络访问边界，默认不授予网络 capability，仅允许必要资源。Job Object 独立承担生命周期和资源控制，不能代替 AppContainer。
 
@@ -74,7 +90,9 @@ worker 以 suspended 状态创建，在恢复执行前加入配置完成的 Job 
 
 来源：[Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)、[提交内存限制](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_extended_limit_information)、[AppContainer 启动](https://learn.microsoft.com/en-us/windows/win32/secauthz/implementing-an-appcontainer)。
 
-### macOS
+<a id="macos"></a>
+
+### 3、macOS
 
 拟优先评估带独立最小权限 App Sandbox 的签名 XPC helper，无网络 entitlement，通过字节或受限描述符接收输入。它需要 app bundle、签名、entitlements 和 XPC 集成，不是当前 Rust CLI 直接调用 `Command` 就能获得的能力。
 
@@ -86,7 +104,9 @@ worker 以 suspended 状态创建，在恢复执行前加入配置完成的 Job 
 
 来源：[XPC 服务与权限分离](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingXPCServices.html)、[沙箱 helper 打包](https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app)、[归档资源限制说明](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/setrlimit.2.html)。归档文档需结合目标 macOS SDK 和原生实测，不视为当前兼容性认证。
 
-## 超时、取消和错误契约
+<a id="超时取消和错误契约"></a>
+
+## 四、超时、取消和错误契约
 
 监督器拥有进程句柄、平台约束对象和单调时钟截止时间。取消、到期或输出溢出后，终止受控进程集合、关闭输入、回收进程并清理 staging。只有确认清理完成才报告清理成功；不能用丢弃任务句柄替代此流程。
 
@@ -96,7 +116,9 @@ worker 以 suspended 状态创建，在恢复执行前加入配置完成的 Job 
 
 需要明确截止时间是否包含排队、源文件读取和发布，还是仅包含 worker 执行。当前路径策略不排除映射网络磁盘；不可中断的内核 I/O 也意味着不能保证任意文件系统上的绝对端到端返回时间。
 
-## 最小可交付范围与验收
+<a id="最小可交付范围与验收"></a>
+
+## 五、最小可交付范围与验收
 
 拟先完成独立 DOCX/PDF worker、有界 IPC、输入/输出上限、显式取消、输出事务和全局资源准入，再接命令。8 MiB 输入、4 MiB 输出可以沿用为起始默认值；POC 的 1 GiB/10 秒 CPU/20 秒墙钟只作为待校准实验配置，不直接成为跨平台保证。
 
@@ -113,7 +135,9 @@ worker 以 suspended 状态创建，在恢复执行前加入配置完成的 Job 
 - 输入并发修改、输出符号链接/reparse 竞争、源文件冲突、磁盘满和发布失败。
 - 支持的 OS/架构原生构建及执行；交叉编译、静态审查或一个平台的 smoke test 均不代替它们。
 
-## 后果
+<a id="后果"></a>
+
+## 六、后果
 
 增加一个小型可执行文件和平台 launcher 会带来打包、签名、IPC 与原生测试成本，但能把崩溃、资源消耗和权限边界从 CLI/core 中分离。相比先把解析库嵌入 core 再补超时，这条路线更容易明确失败状态和可验证保证。
 

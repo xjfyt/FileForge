@@ -1,0 +1,41 @@
+{
+  "source_context": "9005f26 plus current workspace documentation; actual code and contracts are authoritative",
+  "assets": [
+    {
+      "file": "images/01-fileforge-panorama.png",
+      "sha256": "c5f299d1a1f923eaaebf1586d994a4e9e4f564eaf94ce903a974c4e3b2a4a0a3",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "9005f26",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed; not test evidence",
+      "prompt": "绘制 FileForge 产品能力全景图，白底蓝绿色专业技术信息图，横向16:9，中文准确清晰。中央“FileForge”，左侧“本地文件”，右侧“JSON / 文本 / HTML / CSV / TSV”。中央并列四块，不要串行箭头：格式探测、文档文本子集、表格转换、字节校验。底部紫色框“实验性文件发布”，右侧橙色虚线框“规划中：PDF 提取、PPTX 渲染、MCP / Skill”。底注“子集提取不等于完整还原”。只含以上标签，不画 GUI 或云服务。"
+    },
+    {
+      "file": "images/02-fileforge-architecture.png",
+      "sha256": "24df158f0e9f08ea8b86699e510f6b2a2c5670c58653e1f02f5a01eb3e1ca290",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "9005f26",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed; not test evidence",
+      "prompt": "制作 FileForge 当前软件架构图，白底、深蓝青色、横向16:9，中文清晰。布局为左右流向：最左框写“本地输入文件”，其右箭头明确指向中央大框“Rust 核心”；顶部框“CLI 命令行”箭头向下指向同一中央核心；核心分为并列四格“安全路径与预算”“探测与解析”“表格转换与校验”“报告”；核心右侧箭头指向“标准输出 / 实验性文件输出”。下方独立虚线框“提取进程监督实验：未接入主链路”，不要连接到主流程。严格保证箭头从本地输入文件指向核心，而非反方向；不画额外箭头、GUI或云服务。"
+    },
+    {
+      "file": "images/03-convert-verify-flow.png",
+      "sha256": "afef14e39e73c8f9dee1ca5163c5bc10b035702d2331cf40b2178e831afa85e3",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "9005f26",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed; not test evidence",
+      "prompt": "绘制 FileForge 表格转换与校验流程图，白底深蓝青色，横向16:9，中文准确。上方主线从左到右：输入与明确选项 → 安全打开 → 有界解析 → 生成完整内容 → 输出到 stdout 或 实验性文件发布。下方独立泳道：相同选项重新生成 → 与候选文件逐字节比较 → 一致 / 不一致。底部小字“校验字节一致，不代表视觉或语义等价”。虚线标注“Office 渲染：规划中”。不展示不存在的功能。"
+    }
+  ]
+}

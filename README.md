@@ -2,7 +2,9 @@
 
 面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；另提供显式 CSV/TSV → HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
 
-## 当前能做什么
+<a id="当前能做什么"></a>
+
+## 一、当前能做什么
 
 - 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
@@ -19,11 +21,13 @@
 
 - 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；另保留有限编号/主样式声明，不解析样式继承或可见性，不生成列表标签；不支持的内容使整个提取失败。
 
-- 显式提取 PPTX 本地段落和简单表格，按 presentation 关系顺序保留空白/隐藏页；不合并母版/版式文字，不解析可见性/继承，不渲染，局部不支持内容整体失败。
+- 显式提取 PPTX 本地段落、简单表格及声明为 PNG/JPEG 的内部图片引用（不验证图片载荷、不解码/导出/OCR），按 presentation 关系顺序保留空白/隐藏页；不合并母版/版式文字，不解析可见性/继承，不渲染，局部不支持内容整体失败。
 
 **尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
-## 快速开始
+<a id="快速开始"></a>
+
+## 二、快速开始
 
 需要 Rust stable 工具链与 Cargo。尚未声明并验证最低 Rust 版本；锁文件纳入版本管理。
 
@@ -47,7 +51,9 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 第二个文件命令故意包含不存在的文件，预期退出码为 `5`；`plan` 预期为 `3`。这不是转换成功的示例。需要直接调用时，二进制为 `target/debug/fileforge`。
 
-## CLI 契约
+<a id="cli-契约"></a>
+
+## 三、CLI 契约
 
 全局选项：`--json`、`--root <目录>`（默认 `.`）、`--max-bytes <字节>`（默认 67108864，即 64 MiB，必须大于 0）。
 
@@ -63,7 +69,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
-| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 只能到 HTML；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#确定性转换产物核对) |
+| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 只能到 HTML；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
@@ -82,7 +88,9 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
 
-## XLSX 表格转换
+<a id="xlsx-表格转换"></a>
+
+## 四、XLSX 表格转换
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
@@ -90,15 +98,19 @@ cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --forma
 
 必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
 
-## 可选 SHA-256
+<a id="可选-sha-256"></a>
+
+## 五、可选 SHA-256
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt --sha256
 ```
 
-仅 `inspect` 支持此开关；默认探测仍不读取全文。哈希成功时增加 `input.sha256`（小写十六进制）和 `input.bytes_hashed`；失败或未启用时省略。哈希遍历从头到 EOF，实际内容上限为 `--max-bytes`（默认 64 MiB），另最多读取 1 字节发现超限；原有探测读取量额外计入 I/O，不在此预算内。输入并发改写可能使大小、探测和哈希不同步。完整契约见[架构文档](docs/architecture.md#可选完整输入-sha-256)。
+仅 `inspect` 支持此开关；默认探测仍不读取全文。哈希成功时增加 `input.sha256`（小写十六进制）和 `input.bytes_hashed`；失败或未启用时省略。哈希遍历从头到 EOF，实际内容上限为 `--max-bytes`（默认 64 MiB），另最多读取 1 字节发现超限；原有探测读取量额外计入 I/O，不在此预算内。输入并发改写可能使大小、探测和哈希不同步。完整契约见[架构文档](docs/architecture.md#三可选完整输入-sha-256)。
 
-## 开发检查
+<a id="开发检查"></a>
+
+## 六、开发检查
 
 ```sh
 cargo fmt --all --check
@@ -108,7 +120,11 @@ cargo test --workspace --locked
 
 [测试指南](docs/testing.md)列出覆盖范围和待补充项。[CI 配置](.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。[c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 全部作业通过，包括 Windows 原生 NTFS 输出与 CLI 测试；这不代替后续提交或未覆盖平台的验收。
 
-## 文档导航
+<a id="文档导航"></a>
+
+## 七、文档导航
+
+- [图解总览：能力全景、软件架构与转换核对流程](docs/01-visual-atlas.md)
 
 - [架构、模块边界与 JSON 报告](docs/architecture.md)
 - [格式能力矩阵](docs/format-matrix.md)
@@ -124,11 +140,13 @@ cargo test --workspace --locked
 
 工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
 
-## 只读产物核对
+<a id="只读产物核对"></a>
+
+## 八、只读产物核对
 
 ```sh
 fileforge --root ./inputs --json verify table.csv --format csv --to html --against table.html
 fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to csv --against selected.csv
 ```
 
-候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。XLSX 的工作表、范围与 `--value-policy` 必须匹配原转换选项；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#确定性转换产物核对)。
+候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。XLSX 的工作表、范围与 `--value-policy` 必须匹配原转换选项；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#十五确定性转换产物核对)。

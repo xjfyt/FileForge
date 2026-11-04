@@ -1,6 +1,8 @@
 # 测试与验收指南
 
-## 标准检查
+<a id="标准检查"></a>
+
+## 一、标准检查
 
 在仓库根目录执行：
 
@@ -12,7 +14,9 @@ cargo test --workspace --locked
 
 不要用 `cargo fmt` 自动改写来代替格式检查结果。依赖首次获取可能需要网络；`--locked` 保证不隐式改写锁文件，不能保证依赖已缓存。
 
-## 当前自动化覆盖
+<a id="当前自动化覆盖"></a>
+
+## 二、当前自动化覆盖
 
 核心测试包括：主要前缀签名、空/未知输入、路径遍历拒绝、扩展名与内容不一致、输入大小预算、无转换规划、符号链接/目录拒绝、批量边界与顺序及部分失败、根目录描述符在路径替换后保持原对象、8192 字节读取预算、根外绝对路径拒绝、FIFO 不阻塞拒绝。
 
@@ -29,16 +33,20 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
 - `crates/fileforge-core/src/container.rs` 中的容器测试
 
-## 可选 SHA-256 检查
+<a id="可选-sha-256-检查"></a>
+
+## 三、可选 SHA-256 检查
 
 ```sh
 cargo test --locked -p fileforge-core hash
 cargo test --locked -p fileforge-cli --test hash
 ```
 
-`crates/fileforge-core/src/hash.rs` 覆盖空输入/abc/跨缓冲区已知向量、实际读取预算加 1 字节停止、读取失败不返回部分摘要或底层敏感错误、默认关闭和安全路径拒绝。CLI 测试在 `crates/fileforge-cli/tests/hash.rs`，检查 JSON/文本字段、缺省省略、失败退出码、inspect 专用参数和能力声明。这些测试不证明并发修改时获得稳定快照；详见[哈希契约](architecture.md#可选完整输入-sha-256)。
+`crates/fileforge-core/src/hash.rs` 覆盖空输入/abc/跨缓冲区已知向量、实际读取预算加 1 字节停止、读取失败不返回部分摘要或底层敏感错误、默认关闭和安全路径拒绝。CLI 测试在 `crates/fileforge-cli/tests/hash.rs`，检查 JSON/文本字段、缺省省略、失败退出码、inspect 专用参数和能力声明。这些测试不证明并发修改时获得稳定快照；详见[哈希契约](architecture.md#三可选完整输入-sha-256)。
 
-## 表格提取检查
+<a id="表格提取检查"></a>
+
+## 四、表格提取检查
 
 CSV/TSV 核心与 CLI 测试位于 `crates/fileforge-core/src/delimited.rs` 和 `crates/fileforge-cli/tests/extract.rs`。XLSX 核心与 CLI 测试位于 `crates/fileforge-core/src/xlsx.rs` 和 `crates/fileforge-cli/tests/xlsx.rs`。
 
@@ -49,7 +57,9 @@ cargo test --locked -p fileforge-cli --test xlsx
 
 XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命名空间前缀、稀疏坐标、公式缓存缺失/空字符串、共享跟随格先于锚点、跨表独立共享组、稀疏数组成员、缺失/重复共享锚点与范围冲突、公式组预算、合并范围 1024/1025 边界与重叠/反向/越界拒绝、合并区域不物化且保留从属值、数字格式声明/继承标志保留与样式索引/自定义 ID/计数预算检查、精确工作表/区域选择与空区域、区域外公式锚点不带缓存/样式、先全量验证再过滤、非法关系和坐标、CRC/长度、压缩流结束与尾随字节、XML/输入/解压与文本扩张预算。CLI 检查能力列表、JSON/文本输出、失败退出码、无部分工作簿、路径拒绝和输入不变。具体语义与预算见[XLSX 契约](xlsx-extraction.md)。这些测试不是完整 OOXML 验证、真实 Excel 文件兼容性认证或所有预算边界的穷举；Windows 仍需原生执行。
 
-## DOCX 正文子集检查
+<a id="docx-正文子集检查"></a>
+
+## 五、DOCX 正文子集检查
 
 核心测试位于 `crates/fileforge-core/src/docx.rs`，CLI 测试位于 `crates/fileforge-cli/tests/docx.rs`。
 
@@ -62,7 +72,9 @@ cargo test --locked -p fileforge-cli --test docx
 
 成功仅保证[存储正文子集契约](docx-extraction.md)，不证明可见文字完整、隐藏文字已剔除、列表标签已生成、Markdown 空白显示保真或完整 OOXML 有效。尚未穷举所有预算边界，平台验证仍以最终 CI 为准。
 
-## 最小人工验收
+<a id="最小人工验收"></a>
+
+## 六、最小人工验收
 
 1. 使用 README 的文本样本，确认 `inspect` 为 `success`，格式为 `utf8_text`，有 `not_validated`，`outputs` 为空。
 2. 在 `.txt` 文件里写入 `%PDF-1.7` 前缀，确认识别为 `pdf`，但仍声明未验证。
@@ -71,9 +83,11 @@ cargo test --locked -p fileforge-cli --test docx
 5. 对输入 `../outside`、输入符号链接和目录进行探测，确认拒绝，且没有访问/写入输出。
 6. 检查 `--json` 输出可被 JSON 解析器完整解析，应用诊断不混入 stdout 文本。
 
-签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。[容器 smoke 示例](container-inspection.md#可复现-smoke-测试)使用真实 ZIP 结构检查分类和拒绝，但同样不构成 Office 兼容性测试。
+签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。[容器 smoke 示例](container-inspection.md#五可复现-smoke-测试)使用真实 ZIP 结构检查分类和拒绝，但同样不构成 Office 兼容性测试。
 
-## 尚缺的验证
+<a id="尚缺的验证"></a>
+
+## 七、尚缺的验证
 
 - 正式 JSON Schema 与消费者兼容性测试。
 - 真实复杂文件语料、模糊测试、系统性竞态/挂载点/硬链接威胁测试。
@@ -84,7 +98,9 @@ cargo test --locked -p fileforge-cli --test docx
 
 CI 为配置而非结果：应在最终提交上核验实际任务日志，不把本地 Linux 通过表述为所有平台通过。
 
-## 转换与产物摘要检查
+<a id="转换与产物摘要检查"></a>
+
+## 八、转换与产物摘要检查
 
 ```sh
 cargo test --locked -p fileforge-core html
@@ -93,9 +109,11 @@ cargo test --locked -p fileforge-cli --test convert
 cargo test --locked -p fileforge-cli --test xlsx
 ```
 
-CSV/TSV → HTML 测试覆盖严格方言、转义、控制字符、输出预算及规划验证。XLSX 转换测试覆盖矩形膨胀预算、引号/类型、空区域、公式缓存及数组缺失成员、公式注入默认拒绝/显式保留、HTML 转义/NUL 拒绝、raw/JSON 输出预算与失败无部分内容。摘要测试比较精确 UTF-8 内容字节，检查 JSON 解码后摘要、raw stdout 不变、stderr 确认、空产物及内容写失败无摘要；不是来源认证或持久性证明。详见[HTML 转换](html-conversion.md)、[XLSX 转换](xlsx-table-conversion.md)和[摘要契约](architecture.md#转换产物-sha-256)。
+CSV/TSV → HTML 测试覆盖严格方言、转义、控制字符、输出预算及规划验证。XLSX 转换测试覆盖矩形膨胀预算、引号/类型、空区域、公式缓存及数组缺失成员、公式注入默认拒绝/显式保留、HTML 转义/NUL 拒绝、raw/JSON 输出预算与失败无部分内容。摘要测试比较精确 UTF-8 内容字节，检查 JSON 解码后摘要、raw stdout 不变、stderr 确认、空产物及内容写失败无摘要；不是来源认证或持久性证明。详见[HTML 转换](html-conversion.md)、[XLSX 转换](xlsx-table-conversion.md)和[摘要契约](architecture.md#四转换产物-sha-256)。
 
-## 实验性 Linux 文件输出检查
+<a id="实验性-linux-文件输出检查"></a>
+
+## 九、实验性 Linux 文件输出检查
 
 ```sh
 FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 cargo test -p fileforge-core --locked output:: -- --nocapture
@@ -105,7 +123,9 @@ FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 cargo test -p fileforge-cli --locked --test xl
 
 声明支持的 Linux 环境必须通过这些强制命令且无跳过；普通模式中已知平台不支持的跳过不算验收。核心检查原子不覆盖、冲突/符号链接、回调错误与 panic 清理、目录路径替换、并发发布和注入同步/链接失败。CLI 检查成对参数、内容与元数据分离、输入/硬链接冲突、非 Unicode 名称、预算/转换失败、回执输出失败不隐藏已发布结果。状态测试核对 published 与 published_not_durable 均有 publication.sha256，而未发布失败无摘要。目录同步失败不回滚或盲目重试；见[输出契约](atomic-output.md)。这些测试不模拟断电，也不证明所有 Linux 内核/文件系统支持。
 
-## 原创回归语料与实验性监督器
+<a id="原创回归语料与实验性监督器"></a>
+
+## 十、原创回归语料与实验性监督器
 
 ```sh
 cargo build --workspace --locked
@@ -117,22 +137,32 @@ python -O tests/corpus/corpus.py --binary target/debug/fileforge --timeout 15 --
 
 实验性监督器另在 `experiments/extraction-supervisor` 中执行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`；可信 fixture 生命周期测试与沙箱前置条件探测不代表已将不可信输入隔离接入主 CLI，具体限制见[实验说明](../experiments/extraction-supervisor/README.md)。
 
-## Windows NTFS 输出：已验证的原生 CI 范围
+<a id="windows-ntfs-输出已验证的原生-ci-范围"></a>
+
+## 十一、Windows NTFS 输出：已验证的原生 CI 范围
 
 Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占共享、错误/panic 清理、冲突、junction 拒绝、UTF-16 名称、固定目录句柄、并发发布与未知状态。Windows 交叉编译不能验证这些运行时行为。[c31e4d1 / run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 已完成且全部作业成功，包括本地 NTFS 原生核心发布测试与 CLI 测试。该结果不是断电持久性或所有 Windows/NTFS 配置的证明，后续提交仍须重新检查 CI。
 
 确认链接的预期结果为 PublishedNotDurable（CLI 退出 1，但 published=true 且摘要保留），不是失败后自动重试。PublicationUnknown 必须保持 published/bytes_published=null、无摘要、无输出路径成功声明，并要求先核对目标。暂存有名称、delete-on-close、文件继承目录 ACL，测试不能偷换为 Linux 无名暂存或 0600 保证。详见[输出契约](atomic-output.md)。
 
-## macOS APFS 输出：已验证的原生作业范围
+<a id="macos-apfs-输出已验证的原生作业范围"></a>
+
+## 十二、macOS APFS 输出：已验证的原生作业范围
 
 新增 `atomic-output-macos` 原生作业运行 `cargo test -p fileforge-core --locked output::macos:: -- --nocapture`。源码测试包含本地 APFS/所有权挂载标志、根目录权限与扩展 ACL 拒绝、缺失/空 ACL 接受、私有暂存与错误/panic 清理、冲突不覆盖、固定根句柄、并发发布、非 UTF-8 名称及注入同步/链接结果。[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项作业与 macOS workspace/corpus 作业已通过，包括原生 CLI 测试；该提交整次 Rust CI 已完成并成功，[文档完整性运行](https://github.com/xjfyt/FileForge/actions/runs/41780372159)也成功。当前尚未提交的能力声明/测试扩展不属于这些运行的验证范围。该证据仅对应此提交和运行环境，后续提交仍需复验，交叉编译和 Linux 测试不能替代。确认发布应返回 `published_not_durable`（退出 1，完整 bytes/hash），未知结果应为 null 发布字段且无摘要、不能重试。测试不证明断电持久性、同 UID 对抗安全或所有 APFS 配置兼容性。
 
-## 窄 verify 核对测试
+<a id="窄-verify-核对测试"></a>
+
+## 十三、窄 verify 核对测试
 
 核心测试命令：`cargo test -p fileforge-core --locked verify::`。覆盖完整相等、空内容、同长差异、短/长候选、EOF、64 KiB 边界、实际读取上限加 1 字节探测、短读/Interrupted、匹配前缀后 I/O 失败、文件增长、同文件/硬链接拒绝、已打开源不按改名后的路径重开，以及畸形源/过大候选不产生证据。CLI 专项命令 `cargo test -p fileforge-cli --locked --test verify` 检查显式路线/选表、0/6 与错误退出码区分、JSON/文本、无内容/文件写出、原生路径策略和报告预算。
 
 这些用例只验证当前生成器的字节复现，不是通用格式、语义、视觉或 Office 兼容性验证。新 verify 修改须单独运行本地与各原生 CI，不能继承此前 APFS/NTFS 输出通过的结论。
 
-## PPTX 本地文本子集检查
+<a id="pptx-本地文本子集检查"></a>
+
+## 十四、PPTX 本地文本子集检查
 
 运行 `cargo test --locked -p fileforge-core pptx` 和 `cargo test --locked -p fileforge-cli --test pptx`。检查 presentation 关系顺序（不按文件名排序）、空白/隐藏页、局部段落/矩形表格、母版/版式文字不注入、动态字段/对象/外部关系拒绝、预算和后页失败不返回部分结果。烟测不等于复杂幻灯片兼容性或视觉提取认证，完整语义见[PPTX 契约](pptx-extraction.md)。新提交仍须独立完成原生 CI 验证。
+
+PPTX 图片引用专项检查内部 PNG/JPEG 声明、组/隐藏页顺序、未信任 alt/name 不进入 text、固定标记的来源歧义、错误/外部/未使用关系与扩展拒绝、元数据预算。有效小 PNG fixture 仅检查引用保留；无效图片载荷仍可返回引用的负例明确证明未进行图片验证/解码，不能作为图像兼容性通过证据。
