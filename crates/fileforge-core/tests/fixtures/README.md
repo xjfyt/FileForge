@@ -22,3 +22,13 @@ t.cell(1, 0).text = 'Apple'
 t.cell(1, 1).text = '42'
 d.save('python-docx.docx')
 ```
+
+## Hyperlink producer fixture
+
+`python-docx-hyperlinks.docx` is generated locally with installed python-docx.
+It contains a Unicode body paragraph, a one-cell table, and external HTTP/mailto
+hyperlinks to reserved `.invalid` destinations. These addresses are inert test
+values; fixture generation and extraction do not fetch them. Hyperlinks use
+python-docx's `part.relate_to(..., RT.HYPERLINK, is_external=True)` and
+`OxmlElement` for `w:hyperlink`/`w:r`/`w:t`, then `Document.save`. The expected
+stored text is `雪 链接😀 after`, followed by table text `cell contact`.

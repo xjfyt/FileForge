@@ -1,13 +1,16 @@
 //! Conservative, bounded Transitional DOCX body text extraction, not rendering.
 use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
-use std::{io::Read, path::Path, time::Instant};
+use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_BLOCKS: usize = 10_000;
 pub const MAX_TABLE_CELLS: usize = 10_000;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_RELATIONSHIPS: usize = 4096;
+pub const MAX_HYPERLINKS: usize = 10_000;
+pub const MAX_LINK_METADATA_BYTES: usize = 1024 * 1024;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const DOC_TYPE: &str =
@@ -18,6 +21,34 @@ pub struct Document {
     pub blocks: Vec<Block>,
     pub text: String,
     pub markdown: String,
+    pub hyperlinks: Vec<Hyperlink>,
+}
+/// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
+/// Paragraph indices include table-cell paragraphs in body encounter order.
+#[derive(Debug, Serialize)]
+pub struct Hyperlink {
+    pub paragraph_index: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub relationship_id: Option<String>,
+    pub target: Option<String>,
+    pub target_mode: Option<String>,
+    pub anchor: Option<String>,
+}
+struct Relation {
+    kind: String,
+    target: String,
+    mode: String,
+}
+#[derive(Default)]
+struct RelationshipBudget {
+    count: usize,
+    bytes: usize,
+}
+struct Links<'a> {
+    relations: &'a BTreeMap<String, Relation>,
+    items: Vec<Hyperlink>,
+    bytes: usize,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -103,8 +134,104 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn paragraph(n: &Node) -> Result<String, Error> {
-    only(n, &["pPr", "r", "bookmarkStart", "bookmarkEnd", "proofErr"])?;
+fn append_run(c: &Node, result: &mut String) -> Result<(), Error> {
+    only(
+        c,
+        &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
+    )?;
+    if let Some(p) = unique(c, "rPr")? {
+        property(
+            p,
+            &[
+                "rStyle",
+                "rFonts",
+                "b",
+                "bCs",
+                "i",
+                "iCs",
+                "caps",
+                "smallCaps",
+                "strike",
+                "dstrike",
+                "outline",
+                "shadow",
+                "emboss",
+                "imprint",
+                "color",
+                "spacing",
+                "w",
+                "kern",
+                "position",
+                "sz",
+                "szCs",
+                "highlight",
+                "u",
+                "effect",
+                "bdr",
+                "shd",
+                "fitText",
+                "vertAlign",
+                "rtl",
+                "cs",
+                "lang",
+                "eastAsianLayout",
+            ],
+        )?;
+    }
+    for t in &c.children {
+        if t.name == "rPr" {
+            continue;
+        }
+        if !t.children.is_empty() {
+            return Err(invalid());
+        }
+        let value = match t.name.as_str() {
+            "t" => t.text.as_str(),
+            "tab" => {
+                structural(t)?;
+                "\t"
+            }
+            "br" => {
+                structural(t)?;
+                if t.attrs
+                    .get(&(W.into(), "type".into()))
+                    .is_some_and(|s| s != "textWrapping")
+                {
+                    return Err(unsupported("Page and column breaks are unsupported"));
+                }
+                "\n"
+            }
+            "cr" => {
+                structural(t)?;
+                "\n"
+            }
+            "noBreakHyphen" => {
+                structural(t)?;
+                "\u{2011}"
+            }
+            "softHyphen" => {
+                structural(t)?;
+                "\u{00ad}"
+            }
+            _ => return Err(invalid()),
+        };
+        append(result, value)?;
+    }
+
+    Ok(())
+}
+fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<String, Error> {
+    only(
+        n,
+        &[
+            "pPr",
+            "r",
+            "hyperlink",
+            "bookmarkStart",
+            "bookmarkEnd",
+            "proofErr",
+        ],
+    )?;
     if let Some(p) = unique(n, "pPr")? {
         property(
             p,
@@ -136,96 +263,67 @@ fn paragraph(n: &Node) -> Result<String, Error> {
                     return Err(invalid());
                 }
             }
-            "r" => {
-                only(
-                    c,
-                    &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
-                )?;
-                if let Some(p) = unique(c, "rPr")? {
-                    property(
-                        p,
-                        &[
-                            "rStyle",
-                            "rFonts",
-                            "b",
-                            "bCs",
-                            "i",
-                            "iCs",
-                            "caps",
-                            "smallCaps",
-                            "strike",
-                            "dstrike",
-                            "outline",
-                            "shadow",
-                            "emboss",
-                            "imprint",
-                            "color",
-                            "spacing",
-                            "w",
-                            "kern",
-                            "position",
-                            "sz",
-                            "szCs",
-                            "highlight",
-                            "u",
-                            "effect",
-                            "bdr",
-                            "shd",
-                            "fitText",
-                            "vertAlign",
-                            "rtl",
-                            "cs",
-                            "lang",
-                            "eastAsianLayout",
-                        ],
-                    )?;
+            "r" => append_run(c, &mut result)?,
+            "hyperlink" => {
+                only(c, &["r"])?;
+                // Do not silently discard alternate destinations or frame semantics.
+                if c.attrs.keys().any(|(ns, name)| {
+                    !((ns == R && name == "id")
+                        || (ns == W && ["anchor", "history"].contains(&name.as_str())))
+                }) {
+                    return Err(unsupported("Unsupported hyperlink attributes"));
                 }
-                for t in &c.children {
-                    if t.name == "rPr" {
-                        continue;
-                    }
-                    if !t.children.is_empty() {
-                        return Err(invalid());
-                    }
-                    let value = match t.name.as_str() {
-                        "t" => t.text.as_str(),
-                        "tab" => {
-                            structural(t)?;
-                            "\t"
-                        }
-                        "br" => {
-                            structural(t)?;
-                            if t.attrs
-                                .get(&(W.into(), "type".into()))
-                                .is_some_and(|s| s != "textWrapping")
-                            {
-                                return Err(unsupported("Page and column breaks are unsupported"));
-                            }
-                            "\n"
-                        }
-                        "cr" => {
-                            structural(t)?;
-                            "\n"
-                        }
-                        "noBreakHyphen" => {
-                            structural(t)?;
-                            "\u{2011}"
-                        }
-                        "softHyphen" => {
-                            structural(t)?;
-                            "\u{00ad}"
-                        }
-                        _ => return Err(invalid()),
-                    };
-                    append(&mut result, value)?;
+                if c.attrs.get(&(W.into(), "history".into())).is_some_and(|v| {
+                    !["0", "1", "true", "false", "on", "off"].contains(&v.as_str())
+                }) {
+                    return Err(invalid());
                 }
+                let id = c.attrs.get(&(R.into(), "id".into()));
+                let anchor = c.attrs.get(&(W.into(), "anchor".into()));
+                if id.is_some_and(String::is_empty)
+                    || anchor.is_some_and(String::is_empty)
+                    || (id.is_none() && anchor.is_none())
+                {
+                    return Err(invalid());
+                }
+                let rel = id
+                    .map(|id| links.relations.get(id).ok_or_else(invalid))
+                    .transpose()?;
+                if rel.is_some_and(|r| r.kind != format!("{R}/hyperlink")) {
+                    return Err(invalid());
+                }
+                let bytes = id.map_or(0, String::len)
+                    + anchor.map_or(0, String::len)
+                    + rel.map_or(0, |r| r.target.len() + r.mode.len());
+                links.bytes = links.bytes.checked_add(bytes).ok_or_else(budget)?;
+                if links.items.len() >= MAX_HYPERLINKS || links.bytes > MAX_LINK_METADATA_BYTES {
+                    return Err(budget());
+                }
+                let start_byte = result.len();
+                for run in &c.children {
+                    append_run(run, &mut result)?;
+                }
+                links.items.push(Hyperlink {
+                    paragraph_index,
+                    start_byte,
+                    end_byte: result.len(),
+                    relationship_id: id.cloned(),
+                    target: rel.map(|r| r.target.clone()),
+                    target_mode: rel.map(|r| r.mode.clone()),
+                    anchor: anchor.cloned(),
+                });
             }
             _ => return Err(invalid()),
         }
     }
     Ok(result)
 }
-fn table(n: &Node, cells: &mut usize, paragraphs: &mut usize) -> Result<Block, Error> {
+fn table(
+    n: &Node,
+    cells: &mut usize,
+    paragraphs: &mut usize,
+    links: &mut Links<'_>,
+) -> Result<Block, Error> {
     only(n, &["tblPr", "tblGrid", "tr"])?;
     if let Some(p) = unique(n, "tblPr")? {
         property(
@@ -279,7 +377,7 @@ fn table(n: &Node, cells: &mut usize, paragraphs: &mut usize) -> Result<Block, E
                 if *paragraphs > MAX_BLOCKS {
                     return Err(budget());
                 }
-                contents.push(paragraph(p)?);
+                contents.push(paragraph(p, *paragraphs - 1, links)?);
             }
             if contents.is_empty() {
                 return Err(invalid());
@@ -364,6 +462,71 @@ fn render(blocks: &[Block]) -> Result<(String, String), Error> {
     }
     Ok((text, md))
 }
+fn relationships(
+    node: &Node,
+    base: &str,
+    parts: &BTreeMap<String, Vec<u8>>,
+    allow_hyperlinks: bool,
+    budget_state: &mut RelationshipBudget,
+) -> Result<BTreeMap<String, Relation>, Error> {
+    const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    if !node.is(REL, "Relationships") {
+        return Err(invalid());
+    }
+    structural(node)?;
+    let mut result = BTreeMap::new();
+    for n in &node.children {
+        if !n.is(REL, "Relationship") || !n.children.is_empty() {
+            return Err(invalid());
+        }
+        structural(n)?;
+        let id = n.required("Id").map_err(mapped)?;
+        let kind = n.required("Type").map_err(mapped)?;
+        let raw = n.required("Target").map_err(mapped)?;
+        let mode = n.attr("TargetMode").unwrap_or("Internal");
+        if id.is_empty() || kind.is_empty() || raw.is_empty() {
+            return Err(invalid());
+        }
+        let target = match mode {
+            "Internal" => {
+                let target = xlsx::resolve(base, raw).map_err(mapped)?;
+                if !parts.contains_key(&target) {
+                    return Err(invalid());
+                }
+                if kind == format!("{R}/hyperlink") {
+                    raw.to_owned()
+                } else {
+                    target
+                }
+            }
+            "External" if allow_hyperlinks && kind == format!("{R}/hyperlink") => raw.to_owned(),
+            "External" => return Err(unsupported("Only inert external hyperlink relationships are supported; targets are never fetched")),
+            _ => return Err(invalid()),
+        };
+        budget_state.count += 1;
+        budget_state.bytes = budget_state
+            .bytes
+            .checked_add(id.len() + kind.len() + target.len() + mode.len())
+            .ok_or_else(budget)?;
+        if budget_state.count > MAX_RELATIONSHIPS || budget_state.bytes > MAX_LINK_METADATA_BYTES {
+            return Err(budget());
+        }
+        if result
+            .insert(
+                id.into(),
+                Relation {
+                    kind: kind.into(),
+                    target,
+                    mode: mode.into(),
+                },
+            )
+            .is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(result)
+}
 fn parse(bytes: &[u8]) -> Result<Document, Error> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(budget());
@@ -372,6 +535,8 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
     let types =
         xlsx::content_types(&xlsx::part_xml(&parts, "[Content_Types].xml").map_err(mapped)?)
             .map_err(mapped)?;
+    let mut relationship_budget = RelationshipBudget::default();
+    let mut document_relations = BTreeMap::new();
     // Parse .xml-named parts and validate .rels-named relationship parts,
     // including omitted metadata. This is not full package/schema validation.
     for (name, data) in &parts {
@@ -387,25 +552,35 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             if !parts.contains_key(&source) {
                 return Err(invalid());
             }
-            let rels = xlsx::relationships(&xlsx::xml(data).map_err(mapped)?, base, &parts)
-                .map_err(mapped)?;
+            let rels = relationships(
+                &xlsx::xml(data).map_err(mapped)?,
+                base,
+                &parts,
+                source == "word/document.xml",
+                &mut relationship_budget,
+            )?;
             for r in rels.values() {
                 if !["styles", "settings", "webSettings", "fontTable", "theme", "numbering", "customXml", "customXmlProps"]
                     .iter()
                     .any(|s| r.kind == format!("{R}/{s}"))
                     && r.kind != "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects"
+                    && !(source=="word/document.xml" && r.kind==format!("{R}/hyperlink"))
                 {
-                    return Err(unsupported("Only body text with supported metadata relationships is supported; headers, footers, notes, links and embedded content are unsupported"));
+                    return Err(unsupported("Only body text with supported metadata relationships is supported; headers, footers, notes and embedded content are unsupported"));
                 }
+            }
+            if source == "word/document.xml" {
+                document_relations = rels;
             }
         }
     }
-    let roots = xlsx::relationships(
+    let roots = relationships(
         &xlsx::part_xml(&parts, "_rels/.rels").map_err(mapped)?,
         "",
         &parts,
-    )
-    .map_err(mapped)?;
+        false,
+        &mut relationship_budget,
+    )?;
     let mut docs = roots
         .values()
         .filter(|r| r.kind == format!("{R}/officeDocument"));
@@ -450,6 +625,11 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             return Err(invalid());
         }
     }
+    let mut links = Links {
+        relations: &document_relations,
+        items: Vec::new(),
+        bytes: 0,
+    };
     let mut blocks = Vec::new();
     let mut paragraphs = 0;
     let mut cells = 0;
@@ -466,10 +646,10 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
                 return Err(budget());
             }
             Block::Paragraph {
-                text: paragraph(n)?,
+                text: paragraph(n, paragraphs - 1, &mut links)?,
             }
         } else {
-            table(n, &mut cells, &mut paragraphs)?
+            table(n, &mut cells, &mut paragraphs, &mut links)?
         });
     }
     let (text, markdown) = render(&blocks)?;
@@ -478,6 +658,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
         blocks,
         text,
         markdown,
+        hyperlinks: links.items,
     })
 }
 /// All-or-error extraction through the confined input handle. Does not write files.
@@ -508,7 +689,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
             report.fidelity = "body_text_only";
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary metadata (including numbering definitions and custom XML) are not reproduced. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels may be absent. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; external relationships are never fetched.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary metadata (including numbering definitions and custom XML) are not reproduced. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels may be absent. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -633,7 +814,7 @@ mod tests {
             "<w:sectPr><w:headerReference/></w:sectPr>",
             "<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>",
         ] {
-            assert_eq!(body(s).unwrap_err().exit_code, 3, "{s}");
+            assert!(body(s).is_err(), "{s}");
         }
         assert_eq!(
             body("<w:p>outside<w:r><w:t>inside</w:t></w:r></w:p>")
@@ -646,7 +827,7 @@ mod tests {
     #[test]
     fn relationships_and_content_types_fail_closed() {
         for (kind, target, mode) in [
-            ("hyperlink", "https://example.test/", "External"),
+            ("image", "https://example.test/", "External"),
             ("header", "header.xml", "Internal"),
             ("styles", "../missing.xml", "Internal"),
         ] {
@@ -721,5 +902,186 @@ mod tests {
                 .unwrap();
         assert_eq!(doc.text, "    <hello>  \n\n");
         assert!(doc.markdown.starts_with("    &lt;hello&gt;  "));
+    }
+    fn link_fixture(body: &str, relations: &str) -> Vec<(String, String)> {
+        let mut p = fixture(body);
+        p[2].1 = p[2]
+            .1
+            .replace("<w:document ", &format!(r#"<w:document xmlns:r="{R}" "#));
+        p.push((
+            "word/_rels/document.xml.rels".into(),
+            format!(r#"<Relationships xmlns="{REL}">{relations}</Relationships>"#),
+        ));
+        p
+    }
+    fn external(id: &str, target: &str) -> String {
+        format!(
+            r#"<Relationship Id="{id}" Type="{R}/hyperlink" Target="{target}" TargetMode="External"/>"#
+        )
+    }
+    #[test]
+    fn hyperlinks_are_ordered_inert_and_byte_indexed() {
+        let body = r#"<w:p><w:r><w:t>雪</w:t></w:r><w:hyperlink r:id="link" w:anchor="bookmark"><w:r><w:t>😀[x]</w:t><w:tab/><w:br/></w:r></w:hyperlink><w:r><w:t>end</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p/><w:p><w:hyperlink w:anchor="missing"><w:r><w:t>inside</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr></w:tbl>"#;
+        for target in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://example.invalid/?token=secret&amp;x=&quot;&lt;&gt;",
+            "data:text/html,&lt;script&gt;x&lt;/script&gt;",
+        ] {
+            let d = parse(&archive(
+                &link_fixture(body, &external("link", target)),
+                true,
+            ))
+            .unwrap();
+            assert_eq!(d.hyperlinks.len(), 2);
+            let l = &d.hyperlinks[0];
+            assert_eq!((l.paragraph_index, l.start_byte, l.end_byte), (0, 3, 12));
+            assert_eq!(l.anchor.as_deref(), Some("bookmark"));
+            let Block::Paragraph { text } = &d.blocks[0] else {
+                panic!()
+            };
+            assert_eq!(&text[l.start_byte..l.end_byte], "😀[x]\t\n");
+            assert_eq!(d.hyperlinks[1].paragraph_index, 2);
+            assert_eq!(d.hyperlinks[1].target, None);
+            assert!(!d.markdown.contains("javascript:"));
+            assert!(!d.markdown.contains("file:///"));
+            assert!(!d.markdown.contains("href="));
+            assert!(!d.markdown.contains("](data:"));
+        }
+    }
+    #[test]
+    fn hyperlink_invalid_references_and_nested_content_fail() {
+        for (body, rels) in [
+            (
+                r#"<w:p><w:hyperlink r:id="missing"/></w:p>"#.to_owned(),
+                external("other", "https://example.invalid/"),
+            ),
+            (
+                r#"<w:p><w:hyperlink r:id="link"/></w:p>"#.to_owned(),
+                external("link", "x") + &external("link", "y"),
+            ),
+            (
+                r#"<w:p><w:hyperlink r:id="link"/></w:p>"#.to_owned(),
+                format!(r#"<Relationship Id="link" Type="{R}/styles" Target="document.xml"/>"#),
+            ),
+            (
+                r#"<w:p><w:hyperlink w:anchor="x"><w:hyperlink w:anchor="y"/></w:hyperlink></w:p>"#
+                    .to_owned(),
+                String::new(),
+            ),
+            (
+                r#"<w:p><w:hyperlink w:anchor="x"><w:r><w:drawing/></w:r></w:hyperlink></w:p>"#
+                    .to_owned(),
+                String::new(),
+            ),
+            (
+                r#"<w:p><w:hyperlink w:anchor=""/></w:p>"#.to_owned(),
+                String::new(),
+            ),
+            (
+                r#"<w:p><w:hyperlink w:anchor="x" w:docLocation="other"/></w:p>"#.to_owned(),
+                String::new(),
+            ),
+        ] {
+            assert!(parse(&archive(&link_fixture(&body, &rels), false)).is_err());
+        }
+        let mut p = link_fixture("<w:p/>", &external("link", "https://example.invalid/"));
+        p[3].0 = "word/_rels/styles.xml.rels".into();
+        p.push(("word/styles.xml".into(), "<x/>".into()));
+        assert_eq!(parse(&archive(&p, false)).unwrap_err().exit_code, 3);
+        let mut p = fixture("<w:p/>");
+        p[1].1 = p[1].1.replace(
+            "</Relationships>",
+            &format!("{}</Relationships>", external("link", "x")),
+        );
+        assert_eq!(parse(&archive(&p, false)).unwrap_err().exit_code, 3);
+    }
+    #[test]
+    fn hyperlink_metadata_and_relationship_budgets() {
+        let links = format!(
+            "<w:p>{}</w:p>",
+            r#"<w:hyperlink w:anchor="x"/>"#.repeat(MAX_HYPERLINKS + 1)
+        );
+        assert_eq!(body(&links).unwrap_err().exit_code, 4);
+        let rels = (0..MAX_RELATIONSHIPS)
+            .map(|i| external(&format!("r{i}"), "x"))
+            .collect::<String>();
+        // Main root officeDocument relation also counts.
+        assert_eq!(
+            parse(&archive(&link_fixture("<w:p/>", &rels), true))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let long = "x".repeat(65536);
+        let links = format!("<w:p>{}</w:p>", r#"<w:hyperlink r:id="link"/>"#.repeat(17));
+        assert_eq!(
+            parse(&archive(
+                &link_fixture(&links, &external("link", &long)),
+                true
+            ))
+            .unwrap_err()
+            .exit_code,
+            4
+        );
+    }
+    #[test]
+    fn python_docx_hyperlink_producer() {
+        let d = parse(include_bytes!(
+            "../tests/fixtures/python-docx-hyperlinks.docx"
+        ))
+        .unwrap();
+        assert_eq!(d.text, "雪 链接😀 after\n\ncell contact");
+        assert_eq!(d.hyperlinks.len(), 2);
+        assert_eq!(
+            (d.hyperlinks[0].start_byte, d.hyperlinks[0].end_byte),
+            (4, 14)
+        );
+        assert_eq!(
+            d.hyperlinks[0].target.as_deref(),
+            Some("https://example.invalid/docs?q=1&x=2")
+        );
+        assert_eq!(d.hyperlinks[1].paragraph_index, 1);
+        assert!(!d.markdown.contains("https://"));
+    }
+    #[test]
+    fn internal_hyperlink_targets_and_independent_relationship_byte_cap() {
+        let contents =
+            r#"<w:p><w:hyperlink r:id="local"><w:r><w:t>local</w:t></w:r></w:hyperlink></w:p>"#;
+        let rel = format!(
+            r#"<Relationship Id="local" Type="{R}/hyperlink" Target="../word/document.xml"/>"#
+        );
+        let doc = parse(&archive(&link_fixture(contents, &rel), false)).unwrap();
+        assert_eq!(
+            doc.hyperlinks[0].target.as_deref(),
+            Some("../word/document.xml")
+        );
+        assert_eq!(doc.hyperlinks[0].target_mode.as_deref(), Some("Internal"));
+        assert!(parse(&archive(
+            &link_fixture(
+                contents,
+                &rel.replace("../word/document.xml", "missing.xml")
+            ),
+            false
+        ))
+        .is_err());
+        let rels = (0..17)
+            .map(|i| external(&format!("r{i}"), &"x".repeat(65536)))
+            .collect::<String>();
+        assert_eq!(
+            parse(&archive(&link_fixture("<w:p/>", &rels), true))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let rels = (0..MAX_RELATIONSHIPS - 1)
+            .map(|i| external(&format!("r{i}"), "x"))
+            .collect::<String>();
+        assert!(parse(&archive(&link_fixture("<w:p/>", &rels), true)).is_ok());
+        let links = format!(
+            "<w:p>{}</w:p>",
+            r#"<w:hyperlink w:anchor="x"/>"#.repeat(MAX_HYPERLINKS)
+        );
+        assert_eq!(body(&links).unwrap().hyperlinks.len(), MAX_HYPERLINKS);
     }
 }

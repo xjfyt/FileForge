@@ -12,9 +12,9 @@
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 接受转换规划请求，明确返回 `unsupported`，不创建输出。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
-- 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
+- 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
-- 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本及有限 Markdown；不解析样式继承、可见性或列表标签，不支持的内容使整个提取失败。
+- 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；不解析样式继承、可见性或列表标签，不支持的内容使整个提取失败。
 
 **尚未实现：** 任何格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
@@ -51,7 +51,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `capabilities` | 报告真实能力和限制 | 转换列表为空 |
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
-| `extract <input> --format xlsx` | 提取受限 XLSX 的已存储工作表数据 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
+| `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |

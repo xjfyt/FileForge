@@ -503,3 +503,157 @@ fn invalid_and_over_budget_styles_emit_no_workbook() {
         assert!(out.stdout.is_empty());
     }
 }
+
+fn two_sheet_fixture() -> Vec<(String, String)> {
+    let mut parts = fixture(r#"<row r="1"><c r="A1"><v>11</v></c><c r="B1"><v>12</v></c></row>"#);
+    parts[0].1 = parts[0].1.replace(
+        "</Types>",
+        &format!(
+            r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="{SHEET_TYPE}"/></Types>"#
+        ),
+    );
+    parts[2].1 = parts[2].1.replace(
+        "</sheets>",
+        r#"<sheet name="Other" sheetId="2" r:id="second"/></sheets>"#,
+    );
+    parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="second" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#));
+    parts.push(("xl/worksheets/sheet2.xml".into(), format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>21</v></c><c r="B1"><v>22</v></c></row></sheetData></worksheet>"#)));
+    parts
+}
+
+#[test]
+fn sheet_and_range_selection_is_explicit_sparse_and_full_parse() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), archive(&two_sheet_fixture())).unwrap();
+    let base = ["--json", "extract", "x", "--format", "xlsx"];
+    let default = json(&run(dir.path(), &base));
+    assert!(default["workbook"].get("selection").is_none());
+    for selector in [["--sheet", "Other"], ["--sheet-index", "2"]] {
+        let args = [base.as_slice(), &selector, &["--range", "B1"]].concat();
+        let out = run(dir.path(), &args);
+        assert!(out.status.success());
+        let book = &json(&out)["workbook"];
+        assert_eq!(book["sheets"].as_array().unwrap().len(), 1);
+        assert_eq!(book["sheets"][0]["name"], "Other");
+        assert_eq!(book["sheets"][0]["cells"].as_array().unwrap().len(), 1);
+        assert_eq!(book["sheets"][0]["cells"][0]["value"]["value"], "22");
+        assert_eq!(book["selection"]["parsing_scope"], "entire_workbook");
+        assert_eq!(book["selection"]["source_cell_count"], 4);
+        assert_eq!(book["selection"]["returned_cell_count"], 1);
+    }
+    let args = [base.as_slice(), &["--range", "B1"]].concat();
+    let book = json(&run(dir.path(), &args))["workbook"].clone();
+    assert_eq!(book["sheets"].as_array().unwrap().len(), 2);
+    assert_eq!(book["selection"]["returned_cell_count"], 2);
+    let args = [
+        base.as_slice(),
+        &["--sheet", "雪", "--range", "D4:XFD1048576"],
+    ]
+    .concat();
+    let book = json(&run(dir.path(), &args))["workbook"].clone();
+    assert!(book["sheets"][0]["cells"].as_array().unwrap().is_empty());
+    // A bad unselected worksheet must still fail, not bypass validation.
+    let mut parts = two_sheet_fixture();
+    parts[5].1 = parts[5].1.replace("<v>21</v>", "<v>NaN</v>");
+    std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(json(&out)["workbook"].is_null());
+}
+
+#[test]
+fn selected_formula_members_include_only_outside_anchor_formula_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = fixture(
+        r#"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:B1">C1+1</f><v>987654321</v></c><c r="B1"><f t="shared" si="0"/><v>3</v></c></row><row r="2"><c r="A2"><f t="array" ref="A2:B2">ROW(A2:B2)</f><v>876543219</v></c><c r="B2"><v>2</v></c></row>"#,
+    );
+    std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "xlsx", "--range", "B1:B2"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(out.status.success());
+        let text = String::from_utf8(out.stdout.clone()).unwrap();
+        assert!(!text.contains("987654321"));
+        assert!(!text.contains("876543219"));
+        let book = if json_mode {
+            json(&out)["workbook"].clone()
+        } else {
+            assert!(text.contains("Selection is not a privacy boundary"));
+            serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap()).unwrap()
+        };
+        let sheet = &book["sheets"][0];
+        assert_eq!(sheet["cells"].as_array().unwrap().len(), 2);
+        let anchors = sheet["formula_anchors"].as_array().unwrap();
+        assert_eq!(anchors.len(), 2);
+        for anchor in anchors {
+            assert_eq!(anchor["outside_selected_range"], true);
+            assert!(anchor.get("value").is_none());
+            assert!(anchor.get("style_index").is_none());
+            assert_eq!(anchor["column"], 1);
+            assert!(anchor["formula"].is_string());
+            assert!(anchor["formula_metadata"].is_object());
+        }
+        assert_eq!(book["selection"]["formula_anchor_count"], 2);
+    }
+}
+
+#[test]
+fn selection_errors_are_exact_and_non_xlsx_options_fail_before_open() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), archive(&two_sheet_fixture())).unwrap();
+    for (option, value, code) in [
+        ("--sheet", "other", "xlsx_sheet_not_found"),
+        ("--sheet-index", "3", "invalid_xlsx_selection"),
+        ("--range", "b1", "invalid_xlsx_selection"),
+        ("--range", "B2:A1", "invalid_xlsx_selection"),
+    ] {
+        let out = run(
+            dir.path(),
+            &["--json", "extract", "x", "--format", "xlsx", option, value],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], code);
+        assert!(json(&out)["workbook"].is_null());
+    }
+    for format in ["csv", "tsv", "docx"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "extract", "missing", "--format", format, "--range", "A1",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+    for options in [
+        vec!["--sheet-index", "0"],
+        vec!["--sheet", ""],
+        vec!["--sheet", "雪", "--sheet-index", "1"],
+    ] {
+        let args = [
+            vec!["--json", "extract", "missing", "--format", "xlsx"],
+            options,
+        ]
+        .concat();
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["xlsx_selection"]["privacy_boundary"], false);
+    assert_eq!(caps["xlsx_selection"]["parsing_scope"], "entire_workbook");
+}

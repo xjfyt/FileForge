@@ -63,13 +63,17 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `extract <input> --format xlsx` 使用同一安全打开策略，在 4 MiB 输入上限内读取完整包。`xlsx` 模块复用 ZIP 元数据检查，然后有界解压并校验各部件长度与 CRC，解析提取所需 UTF-8 XML、包内关系和稀疏单元格。所有部件的实际解压量均计入预算；不获取外部资源，不写文件。
 
+可选工作表/区域选择通过 `extract_selected` 在完整解析后过滤稀疏格，不缩减核心安全预算；CLI 输出限额针对过滤后的报告。保留所选表完整元数据、工作簿数字格式以及所需区域外公式锚点上下文（不含缓存/样式），不能作为隐私边界。
+
 报告增加 `workbook` 而非 CSV/TSV 的 `table`。成功为 `engine=fileforge-xlsx-subset`、`evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`；公式文本与缓存值分开，共享/数组关系由可选 `formula_metadata` 和工作表 `array_formulas` 保留，不展开缺失格或翻译共享引用；可选 `merged_ranges` 仅保留合并边界，不填充/改写格；可选 `number_format_metadata` 保存数字格式声明并校验索引，不解析继承或显示值，`calculation_performed=false`，缓存新鲜度为 unknown。失败不返回部分工作簿。该路径不是完整 OOXML 验证，也没有进程隔离或硬超时，详细字段、预算与拒绝范围见[XLSX 契约](xlsx-extraction.md)。
 
 ## DOCX 提取流程
 
-`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和关系工具，再由 `docx` 模块检查受限正文结构。输出 `document.blocks/text/markdown`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
+`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和包内路径工具，再由 `docx` 模块检查关系和受限正文结构。输出 `document.blocks/text/markdown/hyperlinks`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
 
 语义为 XML 顺序的已存储正文，不是可见文本：不解析样式继承，可能包含继承的隐藏文字，生成的列表标签可能缺失。只支持段落和简单矩形表格，复杂内容整体拒绝；Markdown 空白不保证显示保真。辅助 XML 仅检查有限语法/关系，不提供完整 OPC/OOXML 验证。非 JSON CLI 输出限制说明后附 JSON 报告，不是纯 Markdown 导出。仍在主进程执行，无隔离、硬超时或输出文件。详见[DOCX 契约](docx-extraction.md)。
+
+`hyperlinks` 按全局段落序号（含表格内段落）及段落内 UTF-8 字节区间标记显示文字，并独立保留关系 target/mode 和未解析 anchor。外部超链接仅作不执行的字符串，不获取目标、不验证 URL 安全，也不生成 Markdown 活动链接；其他外部关系仍拒绝。目标可能包含敏感查询参数或凭据，JSON 与非 JSON 报告都不脱敏，分享前应检查。
 
 ## 批量流程
 

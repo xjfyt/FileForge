@@ -36,6 +36,35 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、有效显示样式已解析、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
 
+## 工作表与区域选择
+
+```sh
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book.xlsx --format xlsx --sheet '销售 明细' --range A1:D20
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book.xlsx --format xlsx --sheet-index 2
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book.xlsx --format xlsx --range B2:C10
+```
+
+`--sheet`、`--sheet-index`、`--range` 仅供 `--format xlsx` 使用；用于 CSV/TSV/DOCX 时参数拒绝，不忽略选项。`--sheet` 与 `--sheet-index` 互斥，均可与 `--range` 组合。
+
+选择只过滤返回的稀疏单元格，不改变解析范围。先在原有输入、解压、XML、单元格和文本预算下解析并检查**整个工作簿**，再过滤；未选工作表中的错误、外部关系、无效样式或超预算仍会使提取失败。输出 16 MiB 限额在过滤后对实际返回报告应用，不能借选择绕过核心解析预算。
+
+工作表名称精确匹配解码后的名称，区分大小写；索引为工作簿顺序的一基索引，包括隐藏工作表。名称与索引不能同时指定。区域只支持大写 `A1` 或 `A1:B2`，端点包含在内，保持原始一基坐标；不支持 `$A$1`、`Sheet!A1`、整行/整列、逗号多区域或反向/越界范围。只给区域时对全部工作表应用相同过滤，只选工作表时保留该表全部显式单元格。
+
+合法但没有显式单元格的区域返回成功、零格，不补空白格或按区域面积分配。不存在的名称为 `xlsx_sheet_not_found/2`，无效索引/区域为 `invalid_xlsx_selection/2`；失败不返回部分工作簿。因先解析整个文件，输入本身的失败可能先于选择错误报告。
+
+使用选择时输出 `workbook.selection`：
+
+- `requested_sheet` 为 null、`{"by":"name","value":"表名"}` 或 `{"by":"index","value":2}`；`range` 为 null 或一基、两端包含的 `CellRange`。
+- `source_sheet_count` / `source_cell_count` 为过滤前全工作簿工作表数与显式单元格数。
+- `returned_sheet_count` / `returned_cell_count` 为返回数量；`formula_anchor_count` 单独计算下面的锚点上下文，不计入返回单元格数。
+- `parsing_scope="entire_workbook"`，`metadata_scope="entire_selected_sheets_and_workbook_number_formats"`。未启用任何选择时省略 `selection`，保持原提取行为。
+
+选中共享跟随格或数组成员，而其锚点位于区域外时，在该工作表可选 `formula_anchors` 中返回最小上下文：`row`、`column`、原 `formula`、`formula_metadata`、`outside_selected_range:true`。同一锚点去重，按坐标顺序排列；无外部锚点时省略此字段。**不复制锚点的缓存值或 style_index**，也不把锚点放进 `cells`、翻译公式、计算依赖或追踪任意跨格引用。
+
+**选择不是隐私或脱敏边界。** 所选工作表的 `merged_ranges`、`array_formulas` 与工作簿数字格式声明完整保留，不裁剪到区域；公式锚点文本/范围、工作表信息和数量摘要可能涉及区域外数据。若要分享仅限区域的内容，调用方必须另外审查和处理这些元数据，不能把选择参数当作访问控制。
+
+`capabilities.xlsx_selection` 声明名称精确区分大小写、一基索引、大写 A1 范围、无工作表时应用全部表、`parsing_scope=entire_workbook`、`privacy_boundary=false`，以及区域外锚点 `formula_only_no_values_or_styles`。
+
 ## 共享与数组公式元数据
 
 只保留声明与已有缓存，不展开共享公式引用、不计算数组结果，也不补齐范围内缺失的单元格。**`formula=null` 不再足以判断该格不是公式格：还须检查 `formula_metadata`。** 普通公式和不属于上述范围的字面值格省略此字段。

@@ -40,6 +40,8 @@ pub struct Workbook {
     pub sheets: Vec<Sheet>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number_format_metadata: Option<NumberFormatMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionSummary>,
 }
 #[derive(Debug, Serialize)]
 pub struct Sheet {
@@ -51,6 +53,8 @@ pub struct Sheet {
     pub array_formulas: Vec<ArrayFormula>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub merged_ranges: Vec<CellRange>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formula_anchors: Vec<FormulaAnchorContext>,
 }
 #[derive(Debug, Serialize)]
 pub struct Cell {
@@ -63,6 +67,40 @@ pub struct Cell {
     pub formula_metadata: Option<FormulaMetadata>,
     /// None means no stored value, including a missing formula cache.
     pub value: Option<Value>,
+}
+/// Selection filters the returned sparse cells, never the parsing/security work.
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    pub sheet: Option<SheetSelector>,
+    pub range: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "by", content = "value", rename_all = "snake_case")]
+pub enum SheetSelector {
+    Name(String),
+    Index(usize),
+}
+#[derive(Debug, Serialize)]
+pub struct SelectionSummary {
+    pub requested_sheet: Option<SheetSelector>,
+    pub range: Option<CellRange>,
+    pub source_sheet_count: usize,
+    pub source_cell_count: usize,
+    pub returned_sheet_count: usize,
+    pub returned_cell_count: usize,
+    pub formula_anchor_count: usize,
+    pub parsing_scope: &'static str,
+    pub metadata_scope: &'static str,
+}
+/// Formula-only context for selected members whose anchor is outside the range.
+/// Deliberately excludes the anchor's stored value and style.
+#[derive(Debug, Serialize)]
+pub struct FormulaAnchorContext {
+    pub row: u32,
+    pub column: u32,
+    pub formula: String,
+    pub formula_metadata: FormulaMetadata,
+    pub outside_selected_range: bool,
 }
 /// Declarations only: format inheritance, locale and display rendering are unresolved.
 #[derive(Debug, Serialize)]
@@ -381,7 +419,7 @@ fn scalar(node: &Node) -> Result<&str, Error> {
     }
     Ok(&node.text)
 }
-fn resolve(base: &str, target: &str) -> Result<String, Error> {
+pub(crate) fn resolve(base: &str, target: &str) -> Result<String, Error> {
     if target.is_empty() || target.contains(['\\', ':', '%', '?', '#', '\0']) {
         return Err(invalid());
     }
@@ -1238,6 +1276,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
             cells,
             array_formulas,
             merged_ranges,
+            formula_anchors: Vec::new(),
         });
     }
     Ok(Workbook {
@@ -1247,10 +1286,132 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
         date_system,
         sheets,
         number_format_metadata,
+        selection: None,
     })
+}
+fn selection_error(message: &str) -> Error {
+    Error {
+        code: "invalid_xlsx_selection",
+        message: message.into(),
+        exit_code: 2,
+    }
+}
+fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Workbook, Error> {
+    if selection.sheet.is_none() && selection.range.is_none() {
+        return Ok(workbook);
+    }
+    let range = selection
+        .range
+        .as_ref()
+        .map(|text| {
+            cell_range(text).map_err(|_| {
+                selection_error(
+                    "Range must be an uppercase A1 cell or A1:B2 rectangle within worksheet bounds",
+                )
+            })
+        })
+        .transpose()?;
+    let source_sheet_count = workbook.sheets.len();
+    let source_cell_count = workbook.sheets.iter().map(|s| s.cells.len()).sum();
+    let index = match &selection.sheet {
+        None => None,
+        Some(SheetSelector::Index(index)) => {
+            if *index == 0 || *index > source_sheet_count {
+                return Err(selection_error(
+                    "Sheet index is one-based and must identify an existing worksheet",
+                ));
+            }
+            Some(index - 1)
+        }
+        Some(SheetSelector::Name(name)) => Some(
+            workbook
+                .sheets
+                .iter()
+                .position(|s| s.name == *name)
+                .ok_or_else(|| Error {
+                    code: "xlsx_sheet_not_found",
+                    message: "Requested exact worksheet name was not found".into(),
+                    exit_code: 2,
+                })?,
+        ),
+    };
+    if let Some(index) = index {
+        workbook.sheets = workbook
+            .sheets
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, s)| (i == index).then_some(s))
+            .collect();
+    }
+    if let Some(range) = range {
+        for sheet in &mut workbook.sheets {
+            let mut anchors = HashSet::new();
+            for cell in sheet
+                .cells
+                .iter()
+                .filter(|c| range.contains(c.row, c.column))
+            {
+                let anchor = match cell.formula_metadata {
+                    Some(FormulaMetadata::SharedFollower {
+                        anchor_row,
+                        anchor_column,
+                        ..
+                    })
+                    | Some(FormulaMetadata::ArrayMember {
+                        anchor_row,
+                        anchor_column,
+                    }) => Some((anchor_row, anchor_column)),
+                    _ => None,
+                };
+                if let Some((row, column)) = anchor {
+                    if !range.contains(row, column) {
+                        anchors.insert((row, column));
+                    }
+                }
+            }
+            // Original sheet validation already established every anchor. Include
+            // formula context only: never copy out-of-range cached cell values.
+            for cell in &sheet.cells {
+                if anchors.contains(&(cell.row, cell.column)) {
+                    sheet.formula_anchors.push(FormulaAnchorContext {
+                        row: cell.row,
+                        column: cell.column,
+                        formula: cell.formula.clone().ok_or_else(invalid)?,
+                        formula_metadata: cell.formula_metadata.clone().ok_or_else(invalid)?,
+                        outside_selected_range: true,
+                    });
+                }
+            }
+            if sheet.formula_anchors.len() != anchors.len() {
+                return Err(invalid());
+            }
+            sheet.cells.retain(|c| range.contains(c.row, c.column));
+        }
+    }
+    workbook.selection = Some(SelectionSummary {
+        requested_sheet: selection.sheet.clone(),
+        range,
+        source_sheet_count,
+        source_cell_count,
+        returned_sheet_count: workbook.sheets.len(),
+        returned_cell_count: workbook.sheets.iter().map(|s| s.cells.len()).sum(),
+        formula_anchor_count: workbook
+            .sheets
+            .iter()
+            .map(|s| s.formula_anchors.len())
+            .sum(),
+        parsing_scope: "entire_workbook",
+        metadata_scope: "entire_selected_sheets_and_workbook_number_formats",
+    });
+    Ok(workbook)
 }
 /// Extract an admitted UTF-8 Transitional XLSX subset using the confined handle.
 pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_selected(policy, path, &Selection::default())
+}
+/// Parse the entire workbook under unchanged budgets, then filter returned cells.
+/// Selection is not a privacy boundary: metadata and formula context may refer outside it.
+pub fn extract_selected(policy: &Policy, path: &Path, selection: &Selection) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-xlsx-subset";
@@ -1270,13 +1431,16 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        parse(&bytes)
+        apply_selection(parse(&bytes)?, selection)
     })();
     let workbook = match result {
         Ok(workbook) => {
             report.input.detected_format = Some(Format::OoxmlSpreadsheet);
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
+            if workbook.selection.is_some() {
+                report.warnings.push(Diagnostic { code:"xlsx_selection".into(),message:"Selection filters sparse cell results after the entire workbook is parsed under unchanged budgets. Sheet metadata and formula-only anchor context may refer outside the range; selection is not a privacy boundary. Empty selected areas return zero cells, not filled blanks.".into() });
+            }
             report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Number-format metadata is declared only, not effective: inheritance and locale are unresolved. Other styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
             Some(workbook)
         }
@@ -1879,6 +2043,187 @@ mod tests {
             r#"<cellXfs count="18446744073709551615"><xf/></cellXfs>"#,
         );
         assert!(parse(&archive(&p, false)).is_err());
+    }
+    fn two_sheet_fixture(second_cells: &str) -> Vec<u8> {
+        let mut p = fixture(r#"<row r="1"><c r="A1"><v>1</v></c><c r="C1"><v>3</v></c></row>"#);
+        p[0].1=p[0].1.replace("</Types>",&format!(r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="{SHEET_TYPE}"/></Types>"#));
+        p[2].1 = p[2].1.replace(
+            "</sheets>",
+            r#"<sheet name="Second 雪" sheetId="2" state="veryHidden" r:id="sheet2"/></sheets>"#,
+        );
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="sheet2" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#));
+        p.push((
+            "xl/worksheets/sheet2.xml".into(),
+            format!(
+                r#"<worksheet xmlns="{MAIN}"><sheetData>{second_cells}</sheetData></worksheet>"#
+            ),
+        ));
+        archive(&p, true)
+    }
+    #[test]
+    fn select_exact_sheet_name_or_one_based_index() {
+        let bytes = two_sheet_fixture(r#"<row r="2"><c r="B2"><v>22</v></c></row>"#);
+        for selector in [
+            SheetSelector::Name("Second 雪".into()),
+            SheetSelector::Index(2),
+        ] {
+            let b = apply_selection(
+                parse(&bytes).unwrap(),
+                &Selection {
+                    sheet: Some(selector),
+                    range: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(b.sheets.len(), 1);
+            assert_eq!(b.sheets[0].name, "Second 雪");
+            assert_eq!(b.sheets[0].visibility, "veryHidden");
+            assert_eq!(b.sheets[0].cells[0].row, 2);
+            let selection = b.selection.unwrap();
+            assert_eq!(selection.source_sheet_count, 2);
+            assert_eq!(selection.source_cell_count, 3);
+            assert_eq!(selection.returned_cell_count, 1);
+        }
+        for selector in [
+            SheetSelector::Name("second 雪".into()),
+            SheetSelector::Index(0),
+            SheetSelector::Index(3),
+        ] {
+            assert_eq!(
+                apply_selection(
+                    parse(&bytes).unwrap(),
+                    &Selection {
+                        sheet: Some(selector),
+                        range: None
+                    }
+                )
+                .unwrap_err()
+                .exit_code,
+                2
+            );
+        }
+    }
+    #[test]
+    fn selection_sparse_range_all_sheets_and_empty_area() {
+        let bytes = two_sheet_fixture(r#"<row r="2"><c r="B2"><v>22</v></c></row>"#);
+        let b = apply_selection(
+            parse(&bytes).unwrap(),
+            &Selection {
+                sheet: None,
+                range: Some("B1:C2".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(b.sheets.len(), 2);
+        assert_eq!(b.sheets[0].cells.len(), 1);
+        assert_eq!(b.sheets[0].cells[0].column, 3);
+        assert_eq!(b.sheets[1].cells[0].row, 2);
+        let b = apply_selection(
+            parse(&bytes).unwrap(),
+            &Selection {
+                sheet: None,
+                range: Some("XFD1048576".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(b.sheets.len(), 2);
+        assert!(b.sheets.iter().all(|s| s.cells.is_empty()));
+        assert_eq!(b.selection.unwrap().returned_cell_count, 0);
+        let b = apply_selection(parse(&bytes).unwrap(), &Selection::default()).unwrap();
+        assert!(b.selection.is_none());
+    }
+    #[test]
+    fn invalid_selection_ranges_are_errors_not_truncation() {
+        for range in [
+            "",
+            "a1",
+            "A:A",
+            "1:2",
+            "A0",
+            "A1:XFE2",
+            "B2:A1",
+            "Sheet!A1",
+            "A1:B2:C3",
+            "A1:A1048577",
+            " A1",
+        ] {
+            let b = parse_cells("").unwrap();
+            let e = apply_selection(
+                b,
+                &Selection {
+                    sheet: None,
+                    range: Some(range.into()),
+                },
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "invalid_xlsx_selection");
+            assert_eq!(e.exit_code, 2);
+        }
+    }
+    #[test]
+    fn selected_formula_members_have_minimal_outside_anchor_context() {
+        let b=parse_cells(r#"<row r="1"><c r="A1" t="str"><f t="array" ref="A1:A3">ARRAY()</f><v>secret-cache</v></c><c r="C1"><f t="shared" si="4" ref="C1:C3">B1*2</f><v>999</v></c></row><row r="2"><c r="A2" t="str"><v>selected</v></c><c r="C2"><f t="shared" si="4"/><v>2</v></c></row><row r="3"><c r="C3"><f t="shared" si="4"/></c></row>"#).unwrap();
+        let b = apply_selection(
+            b,
+            &Selection {
+                sheet: None,
+                range: Some("A2:C3".into()),
+            },
+        )
+        .unwrap();
+        let s = &b.sheets[0];
+        assert_eq!(s.cells.len(), 3);
+        assert_eq!(s.formula_anchors.len(), 2);
+        assert_eq!(s.formula_anchors[0].formula, "ARRAY()");
+        assert_eq!(s.formula_anchors[1].formula, "B1*2");
+        assert!(!format!("{:?}", s.formula_anchors).contains("secret-cache"));
+        assert!(!format!("{:?}", s.formula_anchors).contains("999"));
+        assert!(s.formula_anchors.iter().all(|a| a.outside_selected_range));
+        assert_eq!(s.array_formulas.len(), 1);
+        assert_eq!(b.selection.unwrap().formula_anchor_count, 2);
+    }
+    #[test]
+    fn selection_preserves_full_metadata_and_avoids_duplicate_anchor_context() {
+        let bytes = fixture_merges(
+            r#"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:A2">1</f></c></row><row r="2"><c r="A2"><f t="shared" si="0"/></c></row>"#,
+            r#"<mergeCells><mergeCell ref="D4:F8"/></mergeCells>"#,
+        );
+        let b = apply_selection(
+            parse(&bytes).unwrap(),
+            &Selection {
+                sheet: None,
+                range: Some("A1:A2".into()),
+            },
+        )
+        .unwrap();
+        assert!(b.sheets[0].formula_anchors.is_empty());
+        assert_eq!(b.sheets[0].merged_ranges.len(), 1);
+        assert_eq!(b.sheets[0].merged_ranges[0].start_column, 4);
+    }
+    #[test]
+    fn selection_does_not_bypass_other_sheet_validation_or_input_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("bad.xlsx"),
+            two_sheet_fixture(r#"<row r="1"><c r="A1"><f t="shared" si="4"/></c></row>"#),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("large.xlsx"),
+            vec![0; MAX_INPUT_BYTES as usize + 1],
+        )
+        .unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES * 2).unwrap();
+        let selection = Selection {
+            sheet: Some(SheetSelector::Index(1)),
+            range: Some("A1".into()),
+        };
+        let bad = extract_selected(&policy, Path::new("bad.xlsx"), &selection);
+        assert!(bad.workbook.is_none());
+        assert_eq!(bad.report.exit_code, 2);
+        let large = extract_selected(&policy, Path::new("large.xlsx"), &selection);
+        assert!(large.workbook.is_none());
+        assert_eq!(large.report.exit_code, 4);
     }
     #[test]
     fn xstring_escapes() {

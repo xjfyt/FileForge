@@ -47,11 +47,21 @@ enum Command {
         input: PathBuf,
         #[arg(long, value_enum)]
         format: ExtractionFormat,
+        /// XLSX only: select an exact, case-sensitive worksheet name.
+        #[arg(long, conflicts_with = "sheet_index", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        sheet: Option<String>,
+        /// XLSX only: select a one-based worksheet index.
+        #[arg(long, conflicts_with = "sheet", value_parser = clap::value_parser!(u32).range(1..))]
+        sheet_index: Option<u32>,
+        /// XLSX only: return sparse cells in an uppercase A1 cell or A1:B2 rectangle.
+        /// Without a sheet selector, applies to every sheet. The entire workbook is parsed.
+        #[arg(long)]
+        range: Option<String>,
     },
     /// Inspect a regular file without changing it.
     Inspect {
         input: PathBuf,
-        /// Stream SHA-256 for the complete input within the hashing and --max-bytes caps.
+        /// Stream SHA-256 for the complete input within the --max-bytes cap.
         /// Does not certify a stable snapshot if another process changes the file.
         #[arg(long)]
         sha256: bool,
@@ -113,8 +123,8 @@ fn error_value(code: &str, message: &str, exit_code: u8) -> serde_json::Value {
 fn run(cli: Cli) -> io::Result<u8> {
     match &cli.command {
         Command::Capabilities => {
-            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "opt_in_sha256_inspection"], "extraction_formats": ["csv", "tsv", "xlsx", "docx"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, media decoding, general archive extraction, full structural validation or output writes", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles, visibility and list labels are unresolved; inherited hidden text may be included. Unsupported objects, revisions, fields, links, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. No conversion or output writes are implemented.")?;
+            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "opt_in_sha256_inspection"], "extraction_formats": ["csv", "tsv", "xlsx", "docx"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, media decoding, general archive extraction, full structural validation or output writes", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles, visibility and list labels are unresolved; inherited hidden text may be included. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. No conversion or output writes are implemented.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -144,6 +154,29 @@ fn run(cli: Cli) -> io::Result<u8> {
         }
         _ => (),
     }
+    if let Command::Extract {
+        format,
+        sheet,
+        sheet_index,
+        range,
+        ..
+    } = &cli.command
+    {
+        if !matches!(format, ExtractionFormat::Xlsx)
+            && (sheet.is_some() || sheet_index.is_some() || range.is_some())
+        {
+            emit(
+                &error_value(
+                    "invalid_arguments",
+                    "--sheet, --sheet-index and --range require --format xlsx",
+                    2,
+                ),
+                cli.json,
+                "invalid_arguments: --sheet, --sheet-index and --range require --format xlsx",
+            )?;
+            return Ok(2);
+        }
+    }
     let policy = match Policy::new(&cli.root, cli.max_bytes) {
         Ok(policy) => policy,
         Err(error) => {
@@ -159,13 +192,14 @@ fn run(cli: Cli) -> io::Result<u8> {
         Command::Extract {
             input,
             format: ExtractionFormat::Docx,
+            ..
         } => {
             let report = docx::extract(&policy, &input);
             // Serialize the complete report before touching stdout, including disclosures.
             let preamble = if cli.json {
                 ""
             } else {
-                "DOCX stored body text in XML order, not visible/rendered text. Styles, visibility and list labels are unresolved; inherited hidden text may be included. Paragraphs and simple rectangular tables only; unsupported content fails entirely. Markdown escapes source text and uses HTML tables.\n"
+                "DOCX stored body text in XML order, not visible/rendered text. Styles, visibility and list labels are unresolved; inherited hidden text may be included. Paragraphs and simple rectangular tables only; unsupported content fails entirely. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved.\n"
             };
             let Some(encoded) =
                 bounded_json(&report, docx::MAX_JSON_BYTES.saturating_sub(preamble.len()))
@@ -189,8 +223,17 @@ fn run(cli: Cli) -> io::Result<u8> {
         Command::Extract {
             input,
             format: ExtractionFormat::Xlsx,
+            sheet,
+            sheet_index,
+            range,
         } => {
-            let report = xlsx::extract(&policy, &input);
+            let selection = xlsx::Selection {
+                sheet: sheet.map(xlsx::SheetSelector::Name).or_else(|| {
+                    sheet_index.map(|index| xlsx::SheetSelector::Index(index as usize))
+                }),
+                range,
+            };
+            let report = xlsx::extract_selected(&policy, &input, &selection);
             // Prepare and validate the entire representation before touching stdout.
             let Some(encoded) = bounded_json(&report, xlsx::MAX_JSON_BYTES) else {
                 emit(
@@ -209,6 +252,9 @@ fn run(cli: Cli) -> io::Result<u8> {
             } else if let Some(workbook) = &report.workbook {
                 // JSON escaping keeps worksheet names, formulas and text terminal-safe.
                 let mut human = format!("{} sheets; stored cells only; formulas not evaluated; cached values may be stale or absent\nShared followers and array members are formula cells even when formula is null; consult formula_metadata. Shared formulas are not translated; array ranges do not materialize missing cells.\nMerged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion.\n", workbook.sheets.len()).into_bytes();
+                if workbook.selection.is_some() {
+                    human.extend_from_slice(b"Selection filters returned cells only; the entire workbook was parsed. Metadata and formula-only anchors may refer outside the range. Selection is not a privacy boundary; absent cells remain absent.\n");
+                }
                 human.extend_from_slice(
                     &bounded_json(workbook, xlsx::MAX_JSON_BYTES)
                         .expect("workbook is smaller than its report"),
@@ -233,7 +279,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(report.report.exit_code)
         }
-        Command::Extract { input, format } => {
+        Command::Extract { input, format, .. } => {
             let delimiter = match format {
                 ExtractionFormat::Csv => Delimiter::Csv,
                 ExtractionFormat::Tsv => Delimiter::Tsv,

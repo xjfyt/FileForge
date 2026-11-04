@@ -59,11 +59,18 @@ fn archive(parts: &[(String, String)]) -> Vec<u8> {
 }
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 fn fixture(body: &str) -> Vec<u8> {
-    archive(&[
+    fixture_with_relationships(body, "")
+}
+fn fixture_with_relationships(body: &str, relationships: &str) -> Vec<u8> {
+    let mut parts = vec![
         ("[Content_Types].xml".into(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.into()),
         ("_rels/.rels".into(), r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.into()),
-        ("word/document.xml".into(), format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)),
-    ])
+        ("word/document.xml".into(), format!(r#"<w:document xmlns:w="{W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#)),
+    ];
+    if !relationships.is_empty() {
+        parts.push(("word/_rels/document.xml.rels".into(), format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{relationships}</Relationships>"#)));
+    }
+    archive(&parts)
 }
 #[test]
 fn docx_complete_safe_output_and_input_preservation() {
@@ -191,4 +198,72 @@ fn docx_json_expansion_is_bounded_before_any_stdout() {
         }
         assert!(!out.stdout.windows(100).any(|w| w == [b'#'; 100]));
     }
+}
+
+#[test]
+fn docx_hyperlinks_are_inert_metadata_in_both_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"<w:p><w:r><w:t>雪</w:t></w:r><w:hyperlink r:id="link" w:anchor="missing"><w:r><w:t>[click]&lt;img&gt;😀</w:t></w:r></w:hyperlink></w:p><w:tbl><w:tr><w:tc><w:p/><w:p><w:hyperlink w:anchor="bookmark"><w:r><w:t>inside</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr></w:tbl>"#;
+    let relations = r#"<Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="javascript:alert(1)&amp;x=&lt;script&gt;&#xA;next" TargetMode="External"/>"#;
+    std::fs::write(
+        dir.path().join("x"),
+        fixture_with_relationships(body, relations),
+    )
+    .unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "docx"];
+        if json_mode {
+            args.push("--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        let output = String::from_utf8(out.stdout).unwrap();
+        let report: serde_json::Value = if json_mode {
+            serde_json::from_str(&output).unwrap()
+        } else {
+            assert!(output.contains("untrusted inert metadata"));
+            assert!(output.contains("never fetched, safety-checked"));
+            serde_json::from_str(output.split_once('\n').unwrap().1).unwrap()
+        };
+        let doc = &report["document"];
+        assert_eq!(doc["hyperlinks"][0]["start_byte"], 3);
+        assert_eq!(doc["hyperlinks"][0]["end_byte"], 3 + "[click]<img>😀".len());
+        assert_eq!(
+            doc["hyperlinks"][0]["target"],
+            "javascript:alert(1)&x=<script>\nnext"
+        );
+        assert_eq!(doc["hyperlinks"][0]["target_mode"], "External");
+        assert_eq!(doc["hyperlinks"][1]["paragraph_index"], 2);
+        assert!(doc["hyperlinks"][1]["target"].is_null());
+        let md = doc["markdown"].as_str().unwrap();
+        assert!(!md.contains("javascript:"));
+        assert!(!md.contains("<img>"));
+        assert!(md.contains(r"\[click\]"));
+        assert!(!output.contains("<script>\nnext"));
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["docx_support"]["hyperlinks"]["targets_fetched"], false);
+    assert_eq!(
+        caps["docx_support"]["hyperlinks"]["targets_safety_checked"],
+        false
+    );
+    assert_eq!(
+        caps["docx_support"]["hyperlinks"]["anchors_resolved"],
+        false
+    );
+    assert_eq!(caps["docx_extraction_limits"]["max_hyperlinks"], 10_000);
+}
+#[test]
+fn docx_missing_hyperlink_relationship_returns_no_partial_document() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), fixture(r#"<w:p><w:r><w:t>prefix</w:t></w:r><w:hyperlink r:id="missing"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>"#)).unwrap();
+    let out = run(dir.path(), &["--json", "extract", "x", "--format", "docx"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(json(&out)["document"].is_null());
+    assert!(!String::from_utf8(out.stdout).unwrap().contains("prefix"));
 }
