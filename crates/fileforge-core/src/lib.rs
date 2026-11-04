@@ -8,6 +8,7 @@ pub mod docx_image;
 pub mod embedded_image;
 mod hash;
 pub mod jpeg_structure;
+mod markdown;
 mod offline_html;
 pub mod pptx;
 pub mod pptx_html;

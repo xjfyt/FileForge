@@ -1462,3 +1462,250 @@ fn all_sheets_html_escaped_output_budget_is_shared_across_sheets() {
     assert_eq!(raw.status.code(), Some(4));
     assert!(raw.stdout.is_empty());
 }
+
+#[test]
+fn markdown_xlsx_escaped_values_hidden_sheet_verify_and_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = fixture(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>雪😀|&lt;script&gt;&amp;amp;[x](https://evil.invalid)`x`&#13;&#10;&#9;</t></is></c><c r="B1"><v>-12</v></c><c r="C1"><f>1+1</f><v>2</v></c></row>"#,
+    );
+    std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+    let args = [
+        "convert",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--sheet-index",
+        "1",
+    ];
+    let raw = run(dir.path(), &args);
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    let md = String::from_utf8(raw.stdout.clone()).unwrap();
+    assert!(md.contains("Visibility: hidden (included)"));
+    assert!(md.contains("| Column 1 | Column 2 | Column 3 |"));
+    assert!(md.contains("雪😀&#124;&#60;script&#62;&#38;amp&#59;&#91;x&#93;&#40;https&#58;&#47;&#47;evil&#46;invalid&#41;&#96;x&#96;&#13;&#10;&#9; | &#45;12 | 2 |"));
+    assert!(!md.contains("1+1"));
+    assert!(!md.contains("<script>"));
+    assert!(!md.contains("https://"));
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("xlsx_markdown_subset"));
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("hidden/veryHidden"));
+    let mut args_json = vec!["--json"];
+    args_json.extend(args);
+    let v = json(&run(dir.path(), &args_json));
+    assert_eq!(v["conversion"]["format"], "md");
+    assert_eq!(v["conversion"]["sheet_visibility"], "hidden");
+    assert_eq!(v["conversion"]["content"], md);
+    assert_eq!(
+        v["output_sha256"],
+        fileforge_core::sha256_bytes(&raw.stdout)
+    );
+    std::fs::write(dir.path().join("artifact"), &raw.stdout).unwrap();
+    let verify = [
+        "--json",
+        "verify",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--sheet",
+        "雪",
+        "--against",
+        "artifact",
+    ];
+    assert_eq!(run(dir.path(), &verify).status.code(), Some(0));
+    let mut range = verify.to_vec();
+    range.extend(["--range", "A1"]);
+    assert_eq!(run(dir.path(), &range).status.code(), Some(6));
+    args_json.extend([
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "table.md",
+    ]);
+    let out = run(dir.path(), &args_json);
+    let v = json(&out);
+    assert_eq!(v["conversion"]["sheet_visibility"], "hidden");
+    let path = dir.path().join("table.md");
+    if path.exists() {
+        assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+        assert!(!run(dir.path(), &args_json).status.success());
+        assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(v["publication"]["published"], false);
+    }
+}
+#[test]
+fn markdown_xlsx_value_policy_empty_table_and_missing_cache_are_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in ["-12", "=1+1", "_x0009_plain"] {
+        std::fs::write(
+            dir.path().join("book"),
+            archive(&fixture(&format!(
+                r#"<row r="1"><c r="A1" t="inlineStr"><is><t>{text}</t></is></c></row>"#
+            ))),
+        )
+        .unwrap();
+        let args = [
+            "--json",
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--sheet-index",
+            "1",
+        ];
+        let fail = run(dir.path(), &args);
+        assert_eq!(fail.status.code(), Some(3));
+        assert!(json(&fail)["conversion"].is_null());
+        let mut preserve = args.to_vec();
+        preserve.extend(["--value-policy", "preserve"]);
+        let out = run(dir.path(), &preserve);
+        assert!(out.status.success());
+        assert_eq!(json(&out)["conversion"]["value_policy"], "preserve");
+    }
+    for cells in [
+        "",
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t/></is></c></row>"#,
+    ] {
+        std::fs::write(dir.path().join("book"), archive(&fixture(cells))).unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--to",
+                "md",
+                "--sheet-index",
+                "1",
+            ],
+        );
+        assert!(out.status.success());
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert!(md.contains(if cells.is_empty() {
+            "[Empty table]"
+        } else {
+            "| Column 1 |\n| --- |\n|  |"
+        }));
+    }
+    for cells in [
+        r#"<row r="1"><c r="A1"><f>1+1</f></c></row>"#,
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>_x0000_</t></is></c></row>"#,
+    ] {
+        std::fs::write(dir.path().join("book"), archive(&fixture(cells))).unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--to",
+                "md",
+                "--sheet-index",
+                "1",
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                "bad.md",
+            ],
+        );
+        assert!(!out.status.success());
+        assert_eq!(json(&out)["publication"]["published"], false);
+        assert!(!dir.path().join("bad.md").exists());
+    }
+}
+#[test]
+fn markdown_xlsx_conflicts_and_full_parse_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    for command in ["convert", "verify"] {
+        for extra in [
+            vec![],
+            vec!["--all-sheets"],
+            vec!["--sheet-index", "1", "--sheet", "x"],
+            vec!["--sheet-index", "1", "--slides", "1"],
+        ] {
+            let mut args = vec![command, "missing", "--format", "xlsx", "--to", "md"];
+            args.extend(extra);
+            if command == "verify" {
+                args.extend(["--against", "missing2"]);
+            }
+            assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+        }
+    }
+    let mut parts = two_sheet_fixture();
+    parts.last_mut().unwrap().1 = parts
+        .last()
+        .unwrap()
+        .1
+        .replace("<v>21</v>", "<v>invalid</v>");
+    std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--sheet-index",
+            "1",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(json(&out)["conversion"].is_null());
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["xlsx_markdown"]["prompt_injection_sanitized"], false);
+    assert_eq!(
+        caps["xlsx_markdown"]["default_value_policy"],
+        "reject_formula_like"
+    );
+}
+#[test]
+fn markdown_xlsx_output_expansion_budget_fails_without_partial_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("book"),
+        repeated_shared_text_fixture(&"&amp;".repeat(7000), 500),
+    )
+    .unwrap();
+    let args = [
+        "convert",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--sheet-index",
+        "1",
+    ];
+    let out = run(dir.path(), &args);
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+    let mut file = vec!["--json"];
+    file.extend(args);
+    file.extend([
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "large.md",
+    ]);
+    let out = run(dir.path(), &file);
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(!dir.path().join("large.md").exists());
+}

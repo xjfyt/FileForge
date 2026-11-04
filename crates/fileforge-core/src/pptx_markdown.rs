@@ -35,14 +35,7 @@ fn paragraph(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
     append(out, "\n\n", limit)
 }
 fn cell(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
-    for ch in text.chars() {
-        if ch.is_ascii_punctuation() || ch.is_ascii_control() {
-            append(out, &format!("&#{};", ch as u32), limit)?;
-        } else {
-            append(out, ch.encode_utf8(&mut [0; 4]), limit)?;
-        }
-    }
-    Ok(())
+    crate::markdown::cell(text, |value| append(out, value, limit))
 }
 fn table(out: &mut String, rows: &[Vec<Vec<String>>], limit: usize) -> Result<(), Error> {
     let columns = rows.first().map_or(0, Vec::len);
