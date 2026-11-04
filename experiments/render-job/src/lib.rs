@@ -171,3 +171,6 @@ pub fn build_plan(
 pub fn execute_strict(_plan: &ValidatedPlan) -> Result<(), Error> {
     Err(Error::SandboxUnavailable)
 }
+
+/// Platform-independent admission budgets and lifecycle transitions.
+pub mod lifecycle;
