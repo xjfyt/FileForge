@@ -75,6 +75,56 @@ pub fn detect(bytes: &[u8]) -> Format {
     }
 }
 
+/// Preserve ordinary UTF-8 paths as strings and native non-Unicode identities
+/// as explicitly tagged values. Never use display()/to_string_lossy() for JSON.
+fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    if let Some(text) = path.to_str() {
+        return serializer.serialize_str(text);
+    }
+    use serde::ser::SerializeStruct;
+    let mut value = serializer.serialize_struct("NativePath", 2)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        value.serialize_field("encoding", "windows_utf16")?;
+        value.serialize_field("value", &path.as_os_str().encode_wide().collect::<Vec<_>>())?;
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(unix)]
+        let (encoding, bytes) = {
+            use std::os::unix::ffi::OsStrExt;
+            ("unix_bytes_hex", path.as_os_str().as_bytes())
+        };
+        #[cfg(not(unix))]
+        let (encoding, bytes) = (
+            "os_str_encoded_bytes_hex",
+            path.as_os_str().as_encoded_bytes(),
+        );
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        value.serialize_field("encoding", encoding)?;
+        value.serialize_field("value", &hex)?;
+    }
+    value.end()
+}
+struct SerializablePath<'a>(&'a Path);
+impl Serialize for SerializablePath<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_path(self.0, serializer)
+    }
+}
+fn serialize_paths<S: serde::Serializer>(
+    paths: &[PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut values = serializer.serialize_seq(Some(paths.len()))?;
+    for path in paths {
+        values.serialize_element(&SerializablePath(path))?;
+    }
+    values.end()
+}
+
 #[derive(Debug, Serialize)]
 pub struct Diagnostic {
     pub code: String,
@@ -82,6 +132,7 @@ pub struct Diagnostic {
 }
 #[derive(Debug, Serialize)]
 pub struct Input {
+    #[serde(serialize_with = "serialize_path")]
     pub path: PathBuf,
     pub size_bytes: Option<u64>,
     pub bytes_probed: usize,
@@ -94,6 +145,7 @@ pub struct Report {
     pub job_id: String,
     pub status: &'static str,
     pub input: Input,
+    #[serde(serialize_with = "serialize_paths")]
     pub outputs: Vec<PathBuf>,
     pub engine: &'static str,
     pub fidelity: &'static str,
@@ -333,6 +385,14 @@ pub struct BatchReport {
     pub exit_code: u8,
 }
 pub fn batch(policy: &Policy, paths: &[PathBuf], jobs: usize) -> Result<BatchReport, Error> {
+    batch_with_spawn_gate(policy, paths, jobs, |_| Ok(()))
+}
+fn batch_with_spawn_gate(
+    policy: &Policy,
+    paths: &[PathBuf],
+    jobs: usize,
+    before_spawn: impl Fn(usize) -> io::Result<()>,
+) -> Result<BatchReport, Error> {
     if jobs == 0 || jobs > MAX_JOBS || paths.is_empty() || paths.len() > MAX_BATCH_FILES {
         return Err(Error {
             code: "invalid_batch",
@@ -344,29 +404,55 @@ pub fn batch(policy: &Policy, paths: &[PathBuf], jobs: usize) -> Result<BatchRep
     let workers = jobs.min(paths.len());
     let mut indexed = std::thread::scope(|scope| {
         let mut handles = Vec::new();
-        for _ in 0..workers {
+        let mut worker_error = None;
+        for worker in 0..workers {
             let next = &next;
-            handles.push(scope.spawn(move || {
-                let mut results = Vec::new();
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    if index >= paths.len() {
-                        break;
-                    }
-                    results.push((index, inspect(policy, &paths[index])));
+            let spawned = before_spawn(worker).and_then(|()| {
+                std::thread::Builder::new()
+                    .name(format!("fileforge-inspect-{worker}"))
+                    .spawn_scoped(scope, move || {
+                        let mut results = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            if index >= paths.len() {
+                                break;
+                            }
+                            results.push((index, inspect(policy, &paths[index])));
+                        }
+                        results
+                    })
+            });
+            match spawned {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    worker_error = Some(Error {
+                        code: "worker_start_failed",
+                        message: format!("could not start inspection worker: {error}"),
+                        exit_code: 1,
+                    });
+                    break;
                 }
-                results
-            }));
+            }
         }
         let mut results = Vec::new();
+        // Join every started worker even on failures so scope cannot re-panic
+        // because an unjoined worker also failed.
         for handle in handles {
-            results.extend(handle.join().map_err(|_| Error {
-                code: "worker_failed",
-                message: "inspection worker panicked".into(),
-                exit_code: 1,
-            })?);
+            match handle.join() {
+                Ok(worker_results) => results.extend(worker_results),
+                Err(_) => {
+                    worker_error.get_or_insert(Error {
+                        code: "worker_failed",
+                        message: "inspection worker panicked".into(),
+                        exit_code: 1,
+                    });
+                }
+            }
         }
-        Ok::<_, Error>(results)
+        match worker_error {
+            Some(error) => Err(error),
+            None => Ok(results),
+        }
     })?;
     indexed.sort_by_key(|(index, _)| *index);
     let reports: Vec<_> = indexed.into_iter().map(|(_, report)| report).collect();
@@ -505,5 +591,27 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         let policy = Policy::new(dir.path(), 1024).unwrap();
         assert_eq!(inspect(&policy, Path::new("pipe")).exit_code, 4);
+    }
+    #[test]
+    fn thread_start_failures_return_errors_without_panicking() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        let paths = vec![PathBuf::from("missing"); 2];
+        // Covers failure before any worker and after one worker has started.
+        for fail_at in [0, 1] {
+            let outcome = batch_with_spawn_gate(&policy, &paths, 2, |worker| {
+                if worker == fail_at {
+                    Err(io::Error::other("injected thread resource exhaustion"))
+                } else {
+                    Ok(())
+                }
+            });
+            let error = match outcome {
+                Err(error) => error,
+                Ok(_) => panic!("expected injected failure"),
+            };
+            assert_eq!(error.code, "worker_start_failed");
+            assert_eq!(error.exit_code, 1);
+        }
     }
 }

@@ -114,3 +114,7 @@ Independently parse output PDFs, decode PNGs and inspect images, compare extract
 ## Evidence retained
 
 The evaluation workspace retains generator scripts, command logs, raw JSON results, synthetic inputs, outputs, and real-LibreOffice baseline render. These are separate from the FileForge source tree; no downloaded corpus or large compiler cache is included in this repository. Reported fixture facts and failures above are portable and do not rely on access to that workspace.
+
+### Officekit retry terminal result
+
+The single lower-memory retry reached its 180-second limit and exited 124 while compiling dependencies. It did not produce an `officekit` executable. This is an environment/time-bound build result, **not** evidence of an Officekit conversion failure or an intrinsic inability to compile. No CLI route was executed; the scope findings remain source-inspection findings only. No further retry was made.

@@ -57,7 +57,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ex
 | `4` | 安全策略拒绝；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 
-批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。详情见[架构与报告契约](docs/architecture.md)。
+批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或 Unix 原始字节编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
 
 ## 开发检查
 
