@@ -194,7 +194,7 @@ fn malformed_unsupported_and_security_emit_no_workbook() {
     assert!(json(&out)["workbook"].is_null());
 }
 #[test]
-fn discovery_lists_bounded_xlsx_without_xlsx_conversions() {
+fn discovery_lists_bounded_xlsx_and_conversion_routes() {
     let dir = tempfile::tempdir().unwrap();
     for cmd in ["formats", "capabilities"] {
         let out = run(dir.path(), &["--json", cmd]);
@@ -659,4 +659,311 @@ fn selection_errors_are_exact_and_non_xlsx_options_fail_before_open() {
     let caps = json(&run(dir.path(), &["--json", "capabilities"]));
     assert_eq!(caps["xlsx_selection"]["privacy_boundary"], false);
     assert_eq!(caps["xlsx_selection"]["parsing_scope"], "entire_workbook");
+}
+
+#[test]
+fn xlsx_converts_selected_stored_values_to_csv_tsv_and_html() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = fixture(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>&lt;script&gt;,&quot;雪</t></is></c><c r="C1"><v>001.00</v></c></row><row r="2"><c r="A2" t="b"><v>1</v></c><c r="B2"><f>1+1</f><v>2</v></c></row>"#,
+    );
+    let bytes = archive(&parts);
+    std::fs::write(dir.path().join("x"), &bytes).unwrap();
+    for (target, expected) in [
+        (
+            "csv",
+            "\"<script>,\"\"雪\",\"\",\"001.00\"\r\n\"TRUE\",\"2\",\"\"\r\n",
+        ),
+        (
+            "tsv",
+            "\"<script>,\"\"雪\"\t\"\"\t\"001.00\"\r\n\"TRUE\"\t\"2\"\t\"\"\r\n",
+        ),
+    ] {
+        let out = run(
+            dir.path(),
+            &[
+                "convert", "x", "--format", "xlsx", "--sheet", "雪", "--to", target,
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), expected);
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "convert",
+                "x",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--to",
+                target,
+            ],
+        );
+        assert!(out.status.success());
+        assert!(out.stderr.is_empty());
+        let report = json(&out);
+        assert_eq!(report["conversion"]["content"], expected);
+        assert_eq!(report["conversion"]["row_count"], 2);
+        assert_eq!(report["conversion"]["column_count"], 3);
+        assert_eq!(report["outputs"], serde_json::json!([]));
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--range",
+            "A1:C1",
+            "--to",
+            "html",
+        ],
+    );
+    assert!(out.status.success());
+    let html = String::from_utf8(out.stdout).unwrap();
+    assert!(html.starts_with("<!doctype html>"));
+    assert!(html.contains("&lt;script&gt;,&quot;雪"));
+    assert!(!html.contains("<script>"));
+    assert!(!html.contains("TRUE"));
+    assert_eq!(std::fs::read(dir.path().join("x")).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn xlsx_conversion_injection_requires_explicit_preserve_and_missing_caches_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&fixture(
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>=1+1</t></is></c></row>"#,
+        )),
+    )
+    .unwrap();
+    for target in ["csv", "tsv"] {
+        let base = [
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            target,
+        ];
+        let out = run(dir.path(), &base);
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("xlsx_formula_injection_risk"));
+        let args = [base.as_slice(), &["--value-policy", "preserve"]].concat();
+        let out = run(dir.path(), &args);
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"\"=1+1\"\r\n");
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("spreadsheet_import_risk"));
+        let args = [&["--json"][..], args.as_slice()].concat();
+        let out = run(dir.path(), &args);
+        assert!(out.status.success());
+        assert_eq!(json(&out)["conversion"]["value_policy"], "preserve");
+        assert!(json(&out)["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "spreadsheet_import_risk"));
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            "html",
+        ],
+    );
+    assert!(out.status.success());
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("<td>=1+1</td>"));
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&fixture(r#"<row r="1"><c r="A1"><f>1+1</f></c></row>"#)),
+    )
+    .unwrap();
+    for target in ["csv", "tsv", "html"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "convert",
+                "x",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--to",
+                target,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            json(&out)["diagnostics"][0]["code"],
+            "xlsx_missing_formula_cache"
+        );
+        assert!(json(&out)["conversion"].is_null());
+    }
+}
+
+#[test]
+fn xlsx_conversion_options_fail_before_open_and_sheet_errors_are_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    for options in [
+        vec!["--format", "xlsx", "--to", "csv"],
+        vec![
+            "--format",
+            "xlsx",
+            "--to",
+            "csv",
+            "--sheet",
+            "雪",
+            "--sheet-index",
+            "1",
+        ],
+        vec!["--format", "xlsx", "--to", "csv", "--sheet-index", "0"],
+        vec!["--format", "xlsx", "--to", "csv", "--sheet", ""],
+        vec!["--format", "csv", "--to", "html", "--sheet-index", "1"],
+        vec![
+            "--format",
+            "tsv",
+            "--to",
+            "html",
+            "--value-policy",
+            "preserve",
+        ],
+        vec!["--format", "csv", "--to", "csv"],
+    ] {
+        let args = [vec!["convert", "missing"], options].concat();
+        let raw = run(dir.path(), &args);
+        assert_eq!(raw.status.code(), Some(2));
+        assert!(raw.stdout.is_empty());
+        let args = [vec!["--json"], args].concat();
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+    std::fs::write(dir.path().join("x"), archive(&fixture(""))).unwrap();
+    for (option, value, code) in [
+        ("--sheet", "missing", "xlsx_sheet_not_found"),
+        ("--sheet-index", "2", "invalid_xlsx_selection"),
+    ] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "convert", "x", "--format", "xlsx", "--to", "csv", option, value,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], code);
+        assert!(json(&out)["conversion"].is_null());
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--to",
+            "csv",
+            "--sheet-index",
+            "1",
+            "--range",
+            "A1:XFD1048576",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+}
+
+fn repeated_shared_text_fixture(text: &str, rows: usize) -> Vec<u8> {
+    let rows = (1..=rows)
+        .map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#))
+        .collect::<String>();
+    let mut parts = fixture(&rows);
+    parts[0].1 = parts[0].1.replace("</Types>", r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+    parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+    parts.push((
+        "xl/sharedStrings.xml".into(),
+        format!(r#"<sst xmlns="{MAIN}"><si><t>{text}</t></si></sst>"#),
+    ));
+    archive(&parts)
+}
+
+#[test]
+fn xlsx_conversion_raw_and_json_budgets_never_emit_partial_content() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("x"),
+        repeated_shared_text_fixture(&"&amp;".repeat(7000), 500),
+    )
+    .unwrap();
+    for json_mode in [false, true] {
+        let mut args = vec![
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            "html",
+        ];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(4));
+        if json_mode {
+            assert!(json(&out)["conversion"].is_null());
+        } else {
+            assert!(out.stdout.is_empty());
+        }
+    }
+    std::fs::write(
+        dir.path().join("x"),
+        repeated_shared_text_fixture(&"_x001B_".repeat(6000), 1000),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            "csv",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.len() < 2048);
+    assert!(json(&out)["conversion"].is_null());
+    assert_eq!(json(&out)["diagnostics"][0]["code"], "security_rejected");
 }

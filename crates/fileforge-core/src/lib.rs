@@ -8,6 +8,7 @@ pub mod output;
 #[cfg(windows)]
 mod windows;
 pub mod xlsx;
+pub mod xlsx_table;
 
 use serde::Serialize;
 #[cfg(any(not(windows), test))]

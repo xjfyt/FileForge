@@ -2,6 +2,8 @@
 
 `extract <input> --format xlsx` 读取一个受限的 Transitional XLSX 子集，将已存储的工作表单元格返回到 stdout。它不是转换、计算、渲染或完整 OOXML 验证器。必须显式指定格式；扩展名不参与判断。`inspect` 仍只做 ZIP 元数据与家族候选探测，不会调用此提取器。
 
+另有独立的[XLSX → CSV/TSV/HTML 转换命令](xlsx-table-conversion.md)，要求选定一张表并生成有界矩形，使用缓存而非公式。本文 `extract` 的稀疏输出与预算保持不变。
+
 ## 使用与报告
 
 ```sh

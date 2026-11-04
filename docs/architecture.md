@@ -77,6 +77,10 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `numbering` 仅保留主 numbering/styles 部件的 abstract、实例/覆盖、主样式和文档默认声明，以及直接段落 numPr/pStyle。null 不合成默认值，numId=0 保留抑制声明；段落索引包含表格内段落。引用和 basedOn 链检查不是继承解析，不生成标签或改变 text/markdown，也不解析条件/表格样式或 stylesWithEffects。编号定义、实例、主样式各限 1024，保留字符串总量限 1 MiB。
 
+## XLSX 表格转换流程
+
+`xlsx_table::convert` 先通过 `xlsx::extract_selected` 完整验证工作簿、选择明确的一张工作表，再生成受行/列/矩形格数/编码输出预算约束的 CSV/TSV/HTML。源格保持稀疏映射，编码时遍历已准入矩形；两遍渲染先精确计量再分配完整内容，不在成功前写 stdout。公式仅取缓存，缺失缓存（含所选数组范围未存储成员）拒绝；CSV/TSV 文本默认拒绝公式式内容，显式 preserve 不净化。报告增加 conversion 而非 workbook，具体行为与信息损失见[转换契约](xlsx-table-conversion.md)。
+
 ## 批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。

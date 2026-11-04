@@ -1,85 +1,148 @@
-# 测试与验收指南
+# 架构与报告契约
 
-## 标准检查
+## 当前结构
 
-在仓库根目录执行：
-
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+```text
+crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
+        |
+crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DOCX 子集提取、单文件报告、只读规划、批量调度
 ```
 
-不要用 `cargo fmt` 自动改写来代替格式检查结果。依赖首次获取可能需要网络；`--locked` 保证不隐式改写锁文件，不能保证依赖已缓存。
+当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
 
-## 当前自动化覆盖
+## 单文件探测流程
 
-核心测试包括：主要前缀签名、空/未知输入、路径遍历拒绝、扩展名与内容不一致、输入大小预算、无转换规划、符号链接/目录拒绝、批量边界与顺序及部分失败、根目录描述符在路径替换后保持原对象、8192 字节读取预算、根外绝对路径拒绝、FIFO 不阻塞拒绝。
+1. `Policy::new` 建立根目录策略。Unix 规范化根目录并持有目录描述符；Windows 将相对根目录与当前目录组合，从盘符锚点逐组件打开并持有目录句柄，不先跟随 junction 做 canonicalize。
+2. 将输入转换为根目录内的相对路径。拒绝 `..`、不支持的路径前缀和空路径；绝对输入必须与策略中解析后的根目录词法前缀匹配。
+3. Unix 使用 `openat` 逐组件打开，并设置 `O_NOFOLLOW`；中间组件要求为目录，最终对象要求为普通文件。Windows 使用单组件、句柄相对的 `NtCreateFile` 打开并检查 reparse 属性及对象类型。非 Unix/非 Windows 平台关闭探测能力并返回安全拒绝。
+4. 读取文件元数据，以 `max_bytes` 检查大小。默认 64 MiB。该上限是输入大小准入条件，不是实际读取量。
+5. 先读取最多 `min(8192, max_bytes)` 字节，进行前缀判断。非 ZIP 到此为止；ZIP 在同一已打开文件上 seek，受限读取尾部、中央目录、本地头和标准非 ZIP64 12/16 字节 data descriptor，不解压载荷；CRC 字段一致性检查不是实际载荷 CRC 验证。
+6. 返回报告。非 ZIP 成功附带 `not_validated`；ZIP 成功附带 `payloads_not_validated`，表示仅完成有限元数据检查。ZIP 检查拒绝时为 `failed/security_rejected/4`，不会回退成成功的普通 ZIP。详见[容器检查](container-inspection.md)。
 
-ZIP/OOXML 核心测试包括：普通/空 ZIP、三个家族标记、扩展名误导、缺标记、重复/歧义条目、目录与本地头名称/大小不一致、标准 12/16 字节 descriptor（含 CRC 恰等于签名）、乱序目录和流式 ZIP 写入器、descriptor 字段/长度/间隙/重叠拒绝、加密/ZIP64/分卷拒绝、声明量与目录/条目预算、危险路径、截断和最大注释长度。这些测试不证明载荷内容有效。
+Unix 根目录本身在 `canonicalize` 阶段可以解析符号链接；输入路径组件不允许符号链接。根目录必须由可信调用方选定并保护，不能把这个策略视作通用文件系统沙箱。文件内容的并发改写不受阻止。
 
-CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 已增加专用安全路径测试，但原生执行和最终 CI 结果仍待确认；不能以 Linux 通过或交叉编译成功替代 Windows 验收。
+### Windows 路径约束与验证状态
 
-Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
+- 只支持盘符根目录语法，例如 `C:\data`，也接受盘符的 verbatim 形式；拒绝 UNC、设备命名空间、drive-relative 路径和根目录中的 `..`。
+- 驱动器锚点后的根目录与输入组件逐一打开；拒绝所有已检查对象的 reparse point，包括符号链接、junction 及带 reparse 属性的云占位对象，不只拒绝指向根外的链接；根目录自身及盘符锚点下各祖先也受检查。拒绝 ADS（冒号）、设备保留名和尾部空格/点等模糊组件。
+- `FILE_TYPE_DISK` 与盘符语法不证明存储位于本机。映射网络驱动器没有被排除，网络后端的语义与可靠性尚未验证；不能宣称“仅本地磁盘”。
+- **优先使用相对输入路径。** 绝对输入按路径组件做词法前缀匹配，而非根据最终文件身份或 Windows 常见大小写别名匹配。解析后根目录为 `C:\data` 时，不能假定 `\\?\C:\data\file` 或大小写不同的根前缀可被接受；使用绝对路径时保持根前缀的拼写和前缀形式一致。
+- 句柄固定已打开对象，不能阻止内容改写、硬链接或目录重命名，也不能替代 OS 沙箱。
 
-测试源文件：
+Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_no_follow` 设为 true；`descriptor_relative_no_follow` 仍为 Unix 专用字段。这些字段描述已编译实现，不代表原生测试已经通过。
 
-- `crates/fileforge-core/src/lib.rs` 中的 `tests` 模块
-- `crates/fileforge-cli/tests/cli.rs`
-- `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
-- `crates/fileforge-core/src/container.rs` 中的容器测试
+此实现已存在于源码，但 Windows 原生执行与最终 CI 验收仍待确认。交叉编译或静态审查不等于 Windows 实机测试通过。
 
-## 可选 SHA-256 检查
+`plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
+
+## 可选完整输入 SHA-256
+
+`inspect <input> --sha256` 对安全打开的同一普通文件句柄执行额外哈希遍历，默认关闭。核心接口为 `inspect_with_options(..., InspectOptions { sha256: true })`；原 `inspect`、`plan` 和 `batch` 路径不启用哈希，CLI 的 `--sha256` 也不接受在 `batch`、`plan` 或 `extract` 上使用。
+
+先完成原有探测；成功后 seek 到偏移 0，用固定 64 KiB 缓冲区读取至 EOF。SHA-256 覆盖这次遍历实际观察到的全部原始文件字节，包括 ZIP 容器本身，不是解压内容、工作表数据、文件名或文件系统属性的哈希。ZIP 元数据检查失败会直接拒绝，不继续提供“只算哈希”的替代路径。
+
+- `Policy::max_bytes` / `--max-bytes` 同时用于初始文件大小准入与哈希实际内容预算，默认 67108864 字节，可由用户调整；没有独立固定哈希上限。
+- 即使文件在元数据检查后增长，哈希遍历最多消费预算加 1 字节：额外字节只用于发现超限，不发布部分摘要。恰好达到预算后仍检查 EOF；空文件可成功产生标准空输入摘要。
+- 这是**额外读取**：`input.bytes_probed` 保留原探测计数，成功哈希的 `input.bytes_hashed` 单独计数。成功时两者之和表示两阶段读取量；拒绝时不会公布部分哈希计数。非 ZIP 探测额外至多 `min(8192, max_bytes)` 字节，ZIP 探测额外至多 4 MiB（包括重复区间与 descriptor）。因此 `--max-bytes` 不是整个 inspect 操作的总 I/O 上限。
+- 成功时 `input.sha256` 为 64 个字符的小写十六进制字符串，`input.bytes_hashed` 为实际计入摘要的字节数，并附加 `hash_source_not_snapshot` 警告。未启用或哈希失败时这两个字段省略，而非 null；不会返回部分摘要。
+- 超预算为 `security_rejected/4`；哈希读失败为 `hash_read_failed/1`，不直接暴露底层读错误文案；打开或 seek 等 I/O 失败为 I/O 错误。先前探测证据可能仍保留在失败报告中，须以整体 status/exit_code 判断结果。
+
+**哈希不是原子快照、文件格式验证、恶意内容扫描或来源真实性证明。** 同一句柄能固定已打开对象，不能阻止内容并发改写；`size_bytes`、探测证据、摘要可能来自不同内容版本，`bytes_hashed` 也可能不同于最初大小。该实现不检测/消除这种变化，也不保证文件存在某一瞬间的完整版本正好等于遍历所得字节序列。没有硬超时或取消，慢文件系统仍可能阻塞。要比较可信基线，调用方还须确保输入稳定并验证基线来源。
+
+`capabilities.hashing` 报告 `algorithms=["sha256"]`、`opt_in=true`、`command="inspect --sha256"`、`max_input_bytes="policy_max_bytes"`、`default_max_input_bytes=67108864`、`stable_snapshot=false`。人类可读输出附加摘要、字节数和非快照提示。输出文件仍为空，不改写输入。
+
+## CSV/TSV 提取流程
+
+`extract <input> --format csv|tsv` 经同一 `Policy::open` 打开普通文件，但不复用前缀探测或 ZIP 检查。`delimited` 模块检查元数据后读取至 EOF，最多读取 `min(max_bytes, 4 MiB) + 1` 字节以发现超限；只接受严格 UTF-8，消耗开头 UTF-8 BOM，并按指定方言解析引号和记录。格式不从扩展名或内容猜测。
+
+解析上限为 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节。首行与其他单元格一样保留为字符串，不执行公式或推断类型；不等长行保留。语法、编码、路径或预算失败时 `table` 为 null，舍弃全部已解析行。CLI 在输出前序列化整个报告，含最终换行超过 16 MiB 时返回安全错误信封；该检查同样先于文本输出。核心 API 调用方负责自己的序列化预算。
+
+提取仍在主进程内运行，没有 worker 隔离、超时、取消或输出文件事务。成功只证明输入满足所述 UTF-8 与方言语法，不能证明用户选对方言或满足业务 schema。详见[提取契约](delimited-extraction.md)。
+
+## XLSX 提取流程
+
+`extract <input> --format xlsx` 使用同一安全打开策略，在 4 MiB 输入上限内读取完整包。`xlsx` 模块复用 ZIP 元数据检查，然后有界解压并校验各部件长度与 CRC，解析提取所需 UTF-8 XML、包内关系和稀疏单元格。所有部件的实际解压量均计入预算；不获取外部资源，不写文件。
+
+可选工作表/区域选择通过 `extract_selected` 在完整解析后过滤稀疏格，不缩减核心安全预算；CLI 输出限额针对过滤后的报告。保留所选表完整元数据、工作簿数字格式以及所需区域外公式锚点上下文（不含缓存/样式），不能作为隐私边界。
+
+报告增加 `workbook` 而非 CSV/TSV 的 `table`。成功为 `engine=fileforge-xlsx-subset`、`evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`；公式文本与缓存值分开，共享/数组关系由可选 `formula_metadata` 和工作表 `array_formulas` 保留，不展开缺失格或翻译共享引用；可选 `merged_ranges` 仅保留合并边界，不填充/改写格；可选 `number_format_metadata` 保存数字格式声明并校验索引，不解析继承或显示值，`calculation_performed=false`，缓存新鲜度为 unknown。失败不返回部分工作簿。该路径不是完整 OOXML 验证，也没有进程隔离或硬超时，详细字段、预算与拒绝范围见[XLSX 契约](xlsx-extraction.md)。
+
+## DOCX 提取流程
+
+`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和包内路径工具，再由 `docx` 模块检查关系和受限正文结构。输出 `document.blocks/text/markdown/hyperlinks/numbering`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
+
+语义为 XML 顺序的已存储正文，不是可见文本：不解析样式继承，可能包含继承的隐藏文字，生成的列表标签可能缺失。只支持段落和简单矩形表格，复杂内容整体拒绝；Markdown 空白不保证显示保真。辅助 XML 仅检查有限语法/关系，不提供完整 OPC/OOXML 验证。非 JSON CLI 输出限制说明后附 JSON 报告，不是纯 Markdown 导出。仍在主进程执行，无隔离、硬超时或输出文件。详见[DOCX 契约](docx-extraction.md)。
+
+`hyperlinks` 按全局段落序号（含表格内段落）及段落内 UTF-8 字节区间标记显示文字，并独立保留关系 target/mode 和未解析 anchor。外部超链接仅作不执行的字符串，不获取目标、不验证 URL 安全，也不生成 Markdown 活动链接；其他外部关系仍拒绝。目标可能包含敏感查询参数或凭据，JSON 与非 JSON 报告都不脱敏，分享前应检查。
+
+`numbering` 仅保留主 numbering/styles 部件的 abstract、实例/覆盖、主样式和文档默认声明，以及直接段落 numPr/pStyle。null 不合成默认值，numId=0 保留抑制声明；段落索引包含表格内段落。引用和 basedOn 链检查不是继承解析，不生成标签或改变 text/markdown，也不解析条件/表格样式或 stylesWithEffects。编号定义、实例、主样式各限 1024，保留字符串总量限 1 MiB。
+
+## XLSX 表格转换流程
+
+`xlsx_table::convert` 先通过 `xlsx::extract_selected` 完整验证工作簿、选择明确的一张工作表，再生成受行/列/矩形格数/编码输出预算约束的 CSV/TSV/HTML。源格保持稀疏映射，编码时遍历已准入矩形；两遍渲染先精确计量再分配完整内容，不在成功前写 stdout。公式仅取缓存，缺失缓存（含所选数组范围未存储成员）拒绝；CSV/TSV 文本默认拒绝公式式内容，显式 preserve 不净化。报告增加 conversion 而非 workbook，具体行为与信息损失见[转换契约](xlsx-table-conversion.md)。
+
+## 批量流程
+
+`batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
+
+单项失败不停止其他项。全部成功返回 `success/0`；混合成功失败返回 `partial/5`；全部失败且均为安全拒绝返回 `failed/4`；其他全失败情况返回 `failed/1`。工作线程 panic 返回 `worker_failed/1`；线程创建失败返回 `worker_start_failed/1`，已启动线程会被 join。这些错误不能提供完整批量结果。
+
+## 报告形状
+
+`schema_version` 当前为字符串 `"1.0"`，属于发布前协议，尚不承诺稳定兼容。消费者应容忍新增字段，不应把 `duration_ms`、任务 ID 或平台相关错误文案写死在快照中。
+
+下表中的提取字段默认指 CSV/TSV；XLSX/DOCX 采用上节专用值。
+
+| 单文件字段 | 当前语义 |
+| --- | --- |
+| `job_id` | 每次生成的 UUID v4 |
+| `status` | `success`、`failed` 或 `unsupported` |
+| `input.path` | 调用方提供的输入路径；有效 UTF-8 为字符串，Unix 非 UTF-8 使用无损编码对象，见下文 |
+| `input.size_bytes` | 读取到的文件大小，未获得时为 null |
+| `input.bytes_probed` | 探测累计读取量含 ZIP 重复区间：非 ZIP 最多 8192，ZIP 最多 4 MiB；提取为实际已读字节数（包括 I/O 失败前的数据），最多输入预算加 1 |
+| `input.sha256` / `input.bytes_hashed` | 仅可选 SHA-256 成功时出现；完整输入遍历的摘要与字节数，不包含探测读取量 |
+| `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
+| `input.evidence` | 探测非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers`；提取成功为 `explicit_dialect_full_utf8_parse` |
+| `outputs` | 空数组，当前不写输出 |
+| `engine` | 探测非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe`；提取为 `fileforge-delimited` |
+| `fidelity` | `not_applicable`，不声称保真度 |
+| `warnings` / `diagnostics` | `{code, message}` 数组 |
+| `losses` | 空数组，不代表执行过无损转换 |
+| `duration_ms` | 探测或提取耗时，毫秒；短任务可为 0 |
+| `exit_code` | 本项退出码 |
+| `requested_target` | 仅 plan 包含，原样记录目标字符串 |
+
+提取报告在上述字段外包含 `table`：成功时为 `{format, encoding, row_count, column_count, rows}`，其中 `encoding` 为 `utf-8`、`rows` 为字符串二维数组、`column_count` 为最大行宽。成功的 `input.detected_format` 为 `utf8_text`；CSV/TSV 方言由 `table.format` 表示，不是自动检测结果。提取失败时 `status` 为 `failed`，语法错误退出 2，编码错误退出 3，预算/路径安全拒绝退出 4，I/O 错误退出 1。
+
+CLI 参数错误、策略初始化失败、batch 参数/线程失败和提取序列化预算失败使用顶层错误信封，`input` 为 null、`engine` 为 `fileforge`，而非普通单文件 input 对象。批量成功生成报告时，顶层只有 `schema_version/status/jobs/reports/exit_code`，没有顶层 `job_id`；任务 ID 位于各子报告。`capabilities` 和 `formats` 另有查询响应结构。消费者应先根据命令与信封形状解析，不能假定所有命令共用同一结构。
+
+## 路径编码（发布前契约）
+
+JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outputs` 中每个路径元素使用同一字符串或对象联合类型：
+
+- 路径可表示为有效 UTF-8 时，保留普通 JSON 字符串，例如 `"reports/example.txt"`。
+- Unix 路径含非 UTF-8 字节时，使用 `{"encoding":"unix_bytes_hex","value":"..."}`。`value` 是原始路径字节的小写十六进制编码，不进行有损字符替换。
+
+例如 Unix 文件名的字节为 `62 61 64 ff`，编码为 `{"encoding":"unix_bytes_hex","value":"626164ff"}`。消费者必须检查类型和 `encoding`，不能对对象调用字符串路径函数，也不能把十六进制文本直接当文件名。
+
+这是一种**操作系统相关的路径表示**，不是通用跨平台路径或 URL。解码后的 Unix 字节只在相应文件系统、根目录和路径语境中有意义；不要默认可在 Windows 使用，不要因为收到报告就绕过路径安全策略。成功与失败报告、批量子报告都可能包含该联合类型。当前运行时 `outputs` 始终为空，虽已采用相同序列化器，但这不表示实现了输出写入。
+
+代码还为 Windows 非 Unicode 路径定义了 `windows_utf16` 编码对象（`value` 为原始 u16 单元数组），其他非 Unix/非 Windows 平台使用 `os_str_encoded_bytes_hex`。这些平台分支尚未在本地实机验证；Windows 探测实现的原生测试和 CI 验收仍待确认。未知 encoding 应明确拒绝解释，不做猜测。
+
+## 后续扩展原则（尚未实现）
+
+引擎适配、真实格式验证、转换计划、资源限制及输出事务应各有明确边界。先建立失败与损失报告契约，再接转换引擎；不能通过增加格式名称宣称转换完成。具体阶段见[路线图](roadmap.md)。
+
+### 提取进程隔离提案
+
+[ADR-0002：通过受监督独立进程隔离内容提取](decisions/ADR-0002-extraction-containment.md) 记录拟议的 worker/监督器边界、有界 IPC、输出事务和 Linux、Windows、macOS 各自的限制及验收门槛。**这是尚未实现、尚未进行跨平台验收的提案，不改变当前没有隔离提取 worker 或生产沙箱的事实。**
+
+## XLSX 表格转换检查
 
 ```sh
-cargo test --locked -p fileforge-core hash
-cargo test --locked -p fileforge-cli --test hash
-```
-
-`crates/fileforge-core/src/hash.rs` 覆盖空输入/abc/跨缓冲区已知向量、实际读取预算加 1 字节停止、读取失败不返回部分摘要或底层敏感错误、默认关闭和安全路径拒绝。CLI 测试在 `crates/fileforge-cli/tests/hash.rs`，检查 JSON/文本字段、缺省省略、失败退出码、inspect 专用参数和能力声明。这些测试不证明并发修改时获得稳定快照；详见[哈希契约](architecture.md#可选完整输入-sha-256)。
-
-## 表格提取检查
-
-CSV/TSV 核心与 CLI 测试位于 `crates/fileforge-core/src/delimited.rs` 和 `crates/fileforge-cli/tests/extract.rs`。XLSX 核心与 CLI 测试位于 `crates/fileforge-core/src/xlsx.rs` 和 `crates/fileforge-cli/tests/xlsx.rs`。
-
-```sh
-cargo test --locked -p fileforge-core xlsx
+cargo test --locked -p fileforge-core xlsx_table
 cargo test --locked -p fileforge-cli --test xlsx
+cargo test --locked -p fileforge-cli --test convert
 ```
 
-XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命名空间前缀、稀疏坐标、公式缓存缺失/空字符串、共享跟随格先于锚点、跨表独立共享组、稀疏数组成员、缺失/重复共享锚点与范围冲突、公式组预算、合并范围 1024/1025 边界与重叠/反向/越界拒绝、合并区域不物化且保留从属值、数字格式声明/继承标志保留与样式索引/自定义 ID/计数预算检查、精确工作表/区域选择与空区域、区域外公式锚点不带缓存/样式、先全量验证再过滤、非法关系和坐标、CRC/长度、压缩流结束与尾随字节、XML/输入/解压与文本扩张预算。CLI 检查能力列表、JSON/文本输出、失败退出码、无部分工作簿、路径拒绝和输入不变。具体语义与预算见[XLSX 契约](xlsx-extraction.md)。这些测试不是完整 OOXML 验证、真实 Excel 文件兼容性认证或所有预算边界的穷举；Windows 仍需原生执行。
-
-## DOCX 正文子集检查
-
-核心测试位于 `crates/fileforge-core/src/docx.rs`，CLI 测试位于 `crates/fileforge-cli/tests/docx.rs`。
-
-```sh
-cargo test --locked -p fileforge-core docx
-cargo test --locked -p fileforge-cli --test docx
-```
-
-合成包覆盖 stored/deflated、Unicode/XML 转义、段落/表格顺序、格内多段落、空白、Markdown/HTML 文字转义、不支持内容和关系、CRC、DTD、深度/文本/块数预算及无部分文档。仓库另含 python-docx 生成的简单标题、Unicode 段落和 2×2 表格样本，保留其默认样式/编号/辅助部件作为生产器烟测，生成配方见 fixture 目录 README。另含 python-docx 超链接样本；链接测试检查 Unicode 字节偏移、表格段落全局索引、内部/外部惰性目标、未解析 anchor、重复/缺失/类型错误关系、嵌套内容及关系/元数据预算。另有 python-docx 列表样本，以及编号模块的直接声明、null/0 区分、默认值/覆盖保留、缺失/重复引用、basedOn 循环/深度和条数/字符串预算测试；不构成有效标签渲染测试。样本不是复杂 Word 文件兼容性认证。CLI 测试覆盖显式格式、能力查询、JSON/非 JSON 报告、错误退出码和路径策略。
-
-成功仅保证[存储正文子集契约](docx-extraction.md)，不证明可见文字完整、隐藏文字已剔除、列表标签已生成、Markdown 空白显示保真或完整 OOXML 有效。尚未穷举所有预算边界，平台验证仍以最终 CI 为准。
-
-## 最小人工验收
-
-1. 使用 README 的文本样本，确认 `inspect` 为 `success`，格式为 `utf8_text`，有 `not_validated`，`outputs` 为空。
-2. 在 `.txt` 文件里写入 `%PDF-1.7` 前缀，确认识别为 `pdf`，但仍声明未验证。
-3. 执行 `plan --to png`，确认退出 `3`、`unsupported`、`no_conversion_engine`，输入目录无新增文件。
-4. 执行 `batch` 同时包含存在与不存在的文件，确认退出 `5`，报告顺序对应参数顺序。
-5. 对输入 `../outside`、输入符号链接和目录进行探测，确认拒绝，且没有访问/写入输出。
-6. 检查 `--json` 输出可被 JSON 解析器完整解析，应用诊断不混入 stdout 文本。
-
-签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。[容器 smoke 示例](container-inspection.md#可复现-smoke-测试)使用真实 ZIP 结构检查分类和拒绝，但同样不构成 Office 兼容性测试。
-
-## 尚缺的验证
-
-- 正式 JSON Schema 与消费者兼容性测试。
-- 真实复杂文件语料、模糊测试、系统性竞态/挂载点/硬链接威胁测试。
-- stdout 中断、不可读文件、文件并发增长/缩小和大规模资源使用测试。
-- 探测路径全文 UTF-8 校验、多字节探测边界、所有 ZIP/GIF 签名变体的独立测试。
-- Windows 最终原生 CI 验收、绝对路径普通/verbatim/大小写前缀变体、映射网络驱动器行为、重复拒绝后的句柄数量检查及各 Unix 变体实机验证。
-- 超时/取消、媒体解码、转换、输出质量测试，因为这些功能尚未实现。
-
-CI 为配置而非结果：应在最终提交上核验实际任务日志，不把本地 Linux 通过表述为所有平台通过。
+核心检查矩形膨胀预算、类型/引号与空格、公式缓存及数组缺失成员、公式注入默认拒绝/显式保留、HTML 转义/NUL 拒绝及精确输出边界。CLI 检查显式选择、CSV/TSV/HTML、raw 与 JSON 输出上限、无部分内容和输入不变。参见[转换契约](xlsx-table-conversion.md)；不声称公式计算、排版保真或所有表格导入器安全。

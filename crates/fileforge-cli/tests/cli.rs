@@ -34,7 +34,10 @@ fn truthful_capabilities() {
         cfg!(windows)
     );
     let formats = json(&run(&["formats", "--json"]));
-    assert_eq!(formats["conversion_output"], serde_json::json!(["html"]));
+    assert_eq!(
+        formats["conversion_output"],
+        serde_json::json!(["csv", "tsv", "html"])
+    );
     assert_eq!(formats["validation"], serde_json::json!([]));
     assert_eq!(
         formats["detection_method"],

@@ -21,7 +21,7 @@ UTF-8 判断只检查探测片段，且没有跨读取边界补全多字节字�
 
 OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和相应主部件条目，但不会解析这些条目的 XML 或关系。多个家族主部件同时存在会被拒绝。EPUB 等其他 ZIP 派生格式没有专用分类，符合受支持元数据子集时返回 `zip`。不支持或超预算的 ZIP 不降级为成功，而是拒绝。详情见[ZIP/OOXML 检查](container-inspection.md)。旧版 Office、视频、音频、SVG、其他压缩格式等没有专用识别器；其中某些文本内容可能落入 `utf8_text`。
 
-所有 `plan --to ...` 的成功探测输入目前都返回缺少引擎，目标名称不构成能力声明。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
+未显式支持的 `plan --to ...` 路线仍返回缺少引擎，目标名称本身不构成能力声明；已实现的显式规划路线见下文。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
 
 ## 显式 CSV/TSV 表格提取
 
@@ -61,3 +61,7 @@ DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式�
 ## 显式 CSV/TSV → HTML
 
 `convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，stdout only，无输出文件；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
+
+## 显式 XLSX 工作表 → CSV/TSV/HTML
+
+`convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。stdout only；详见[XLSX 表格转换](xlsx-table-conversion.md)。

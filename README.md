@@ -1,6 +1,6 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；另提供显式 CSV/TSV → HTML 转换切片，并非通用文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；另提供显式 CSV/TSV → HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
 
 ## 当前能做什么
 
@@ -10,6 +10,7 @@
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
+- 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
@@ -53,6 +54,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
+| `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | stdout only；`--json` 返回报告和 html 字段；[完整边界](docs/html-conversion.md) |
@@ -72,6 +74,14 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿/文档；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)、[XLSX 子集提取](docs/xlsx-extraction.md)和[DOCX 正文子集提取](docs/docx-extraction.md)。
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
+
+## XLSX 表格转换
+
+```sh
+cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
+```
+
+必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。stdout only，格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
 
 ## 可选 SHA-256
 
@@ -97,6 +107,7 @@ cargo test --workspace --locked
 - [格式能力矩阵](docs/format-matrix.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
 - [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
+- [XLSX → CSV/TSV/HTML 表格转换](docs/xlsx-table-conversion.md)
 - [DOCX 存储正文、Markdown 与限制](docs/docx-extraction.md)
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [风险与安全边界](docs/risks.md)
