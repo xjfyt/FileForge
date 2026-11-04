@@ -629,3 +629,264 @@ fn selected_text_emits_complete_large_content_not_a_preview() {
         fileforge_core::sha256_bytes(expected.as_bytes())
     );
 }
+
+#[test]
+fn slides_filter_default_json_and_exact_text_in_source_order_without_renumbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let deck = archive(&parts(&[
+        (&shape("first"), false),
+        ("", true),
+        (&shape("third"), false),
+    ]));
+    std::fs::write(dir.path().join("deck"), deck).unwrap();
+    let base = ["extract", "deck", "--format", "pptx"];
+    let default = json(&run(dir.path(), &[&["--json"][..], &base].concat()));
+    assert!(default["presentation"].get("selection").is_none());
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["pptx_slide_selection"]["max_expression_bytes"], 2048);
+    assert_eq!(caps["pptx_slide_selection"]["max_terms"], 256);
+    assert_eq!(
+        caps["pptx_slide_selection"]["full_source_core_budgets_before_filtering"],
+        true
+    );
+    assert_eq!(
+        caps["pptx_slide_selection"]["emitted_json_budget"],
+        "after_selection"
+    );
+    let out = run(
+        dir.path(),
+        &[&["--json"][..], &base, &["--slides", "3,2"]].concat(),
+    );
+    assert!(out.status.success());
+    let r = json(&out);
+    assert_eq!(r["presentation"]["slides"][0]["index"], 2);
+    assert_eq!(r["presentation"]["slides"][1]["index"], 3);
+    assert_eq!(
+        r["presentation"]["selection"]["selected_indices"],
+        serde_json::json!([2, 3])
+    );
+    assert_eq!(
+        r["presentation"]["selection"]["parsing_scope"],
+        "full_presentation"
+    );
+    assert!(r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "pptx_slide_selection"));
+    let expected = r["presentation"]["text"].as_str().unwrap();
+    assert!(expected.starts_with("[Slide 2 (hidden)]"));
+    assert!(!expected.contains("first"));
+    let raw = run(
+        dir.path(),
+        &[base.as_slice(), &["--to", "text", "--slides", "2-3"]].concat(),
+    );
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, expected.as_bytes());
+    assert!(String::from_utf8(raw.stderr)
+        .unwrap()
+        .contains("pptx_slide_selection"));
+    let out = run(
+        dir.path(),
+        &[&["--json"][..], &base, &["--to", "text", "--slides", "3,2"]].concat(),
+    );
+    assert!(out.status.success());
+    assert_eq!(json(&out)["text"], expected);
+    assert_eq!(
+        json(&out)["selection"]["selected_indices"],
+        serde_json::json!([2, 3])
+    );
+    assert_eq!(
+        json(&out)["output_sha256"],
+        fileforge_core::sha256_bytes(expected.as_bytes())
+    );
+    let unselected_text = json(&run(
+        dir.path(),
+        &[&["--json"][..], &base, &["--to", "text"]].concat(),
+    ));
+    assert!(unselected_text.get("selection").is_none());
+    assert_eq!(unselected_text["text"], default["presentation"]["text"]);
+}
+
+#[test]
+fn slides_filter_keeps_global_picture_indices() {
+    let dir = tempfile::tempdir().unwrap();
+    let sample = picture_parts("alt");
+    let slide = sample
+        .iter()
+        .find(|(name, _)| name == "ppt/slides/slide1.xml")
+        .unwrap();
+    let start = slide.1.find("<p:pic>").unwrap();
+    let end = slide.1.find("</p:pic>").unwrap() + 8;
+    let body = &slide.1[start..end];
+    let mut p = parts(&[(body, false), (body, false), (body, false)]);
+    let types = p
+        .iter_mut()
+        .find(|(n, _)| n == "[Content_Types].xml")
+        .unwrap();
+    types.1 = types.1.replace(
+        "</Types>",
+        r#"<Default Extension="png" ContentType="image/png"/></Types>"#,
+    );
+    p.push(("ppt/media/image.png".into(), "unverified".into()));
+    for i in 1..=3 {
+        p.push((format!("ppt/slides/_rels/slide{i}.xml.rels"), format!(r#"<Relationships xmlns="{REL}"><Relationship Id="image1" Type="{R}/image" Target="../media/image.png"/></Relationships>"#)));
+    }
+    std::fs::write(dir.path().join("deck"), archive(&p)).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "extract", "deck", "--format", "pptx", "--slides", "3",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(json(&out)["presentation"]["slides"][0]["index"], 3);
+    assert_eq!(
+        json(&out)["presentation"]["slides"][0]["blocks"][0]["index"],
+        3
+    );
+    assert_eq!(
+        json(&out)["presentation"]["text"],
+        "[Slide 3]\n[Picture 3: image content not extracted]\n"
+    );
+}
+
+#[test]
+fn slides_errors_and_unselected_bad_content_emit_no_partial_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&parts(&[(&shape("first"), false), ("", true)])),
+    )
+    .unwrap();
+    for spec in ["", "0", "01", "2-1", "1,1", "1-2,2", "3", "1, 2"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "extract", "deck", "--format", "pptx", "--slides", spec, "--to", "text",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2), "{spec}");
+        assert_eq!(
+            json(&out)["diagnostics"][0]["code"],
+            "invalid_slide_selection"
+        );
+        assert!(json(&out)["text"].is_null());
+        assert!(json(&out).get("output_sha256").is_none());
+    }
+    for spec in ["1".repeat(2049), vec!["1"; 257].join(",")] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "extract", "deck", "--format", "pptx", "--slides", &spec,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(4));
+        assert!(json(&out)["presentation"].is_null());
+    }
+    for format in ["csv", "tsv", "xlsx", "docx"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "extract", "missing", "--format", format, "--slides", "1",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&parts(&[(&shape("first"), false), ("<p:oleObj/>", false)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "extract", "deck", "--format", "pptx", "--slides", "1", "--to", "text",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn selected_slide_file_contains_exact_filtered_text_and_selection_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&parts(&[(&shape("one"), false), (&shape("two"), false)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "deck",
+            "--format",
+            "pptx",
+            "--slides",
+            "2",
+            "--to",
+            "text",
+            "--output-root",
+            dest.path().to_str().unwrap(),
+            "--output",
+            "result.txt",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("result.txt")).unwrap(),
+        b"[Slide 2]\ntwo\n"
+    );
+    let r = json(&out);
+    assert!(r.get("text").is_none());
+    assert_eq!(
+        r["conversion"]["selection"]["selected_indices"],
+        serde_json::json!([2])
+    );
+    assert_eq!(
+        r["publication"]["sha256"],
+        fileforge_core::sha256_bytes(b"[Slide 2]\ntwo\n")
+    );
+}
+
+#[test]
+fn selected_report_json_cap_is_applied_after_filtering() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        include_bytes!("fixtures/pptx-selection-json-limit.pptx"),
+    )
+    .unwrap();
+    let base = ["--json", "extract", "deck", "--format", "pptx"];
+    let full = run(dir.path(), &base);
+    assert_eq!(full.status.code(), Some(4));
+    assert!(json(&full)["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("output budget"));
+    let selected = run(dir.path(), &[base.as_slice(), &["--slides", "2"]].concat());
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stdout)
+    );
+    assert_eq!(json(&selected)["presentation"]["text"], "[Slide 2]\n");
+    assert_eq!(
+        json(&selected)["presentation"]["selection"]["source_slide_count"],
+        2
+    );
+    assert!(selected.stdout.len() < 4096);
+}

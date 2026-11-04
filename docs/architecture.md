@@ -127,6 +127,8 @@ DOCX `--to text|md` 在完整解析后选定原有字符串，raw stdout 不附�
 
 PPTX 可选 `--to text` 在完整解析后选择原 presentation.text，raw 精确写出且警告/摘要到 stderr；JSON 返回顶层 text/output_format/output_sha256，不包含完整 presentation。可选文件输出复用不覆盖发布回执，确认发布摘要在 publication.sha256。文本包含生成页/图片标记，8 MiB 内容/16 MiB 报告上限；结构化页/表格/图片元数据省略，不改变非渲染、非完整内容范围。详见[PPTX 输出合同](pptx-extraction.md)。
 
+PPTX `--slides` 是完整解析之后的输出筛选：保留原 slide/picture 序号和源顺序，未选页的错误或完整源预算超限仍整体失败。最终 JSON 上限应用于筛选后报告；不是隐私或解析预算边界，详见[PPTX 契约](pptx-extraction.md)。
+
 ## 十、批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。

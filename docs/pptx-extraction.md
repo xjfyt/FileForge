@@ -86,7 +86,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx --to text --output-root /path/to/output --output slides.txt
 ```
 
-PPTX 仅支持 `--to text`，`--to md` 在打开根目录/输入前拒绝；不新增图片、PDF 或 Markdown 导出。文件保存必须同时给出 output-root、output 和 to；output 为单一叶名称，不提供 `--out`。不按文件扩展名选择格式。未指定 `--to` 的完整提取报告不变。
+PPTX 仅支持 `--to text`，可配合 `--slides` 选择输出页；`--to md` 在打开根目录/输入前拒绝；不新增图片、PDF 或 Markdown 导出。文件保存必须同时给出 output-root、output 和 to；output 为单一叶名称，不提供 `--out`。不按文件扩展名选择格式。未指定 `--to` 的完整提取报告不变。
 
 - **raw stdout：** 写出原 `presentation.text` 的精确 UTF-8 字节，不再附加换行、BOM、警告或 JSON。该字符串本身含生成的 `[Slide N]`、`[Slide N (hidden)]`、`[Picture N: image content not extracted]` 及分隔换行。警告到 stderr；内容写出并 flush 后，stderr 输出 `Output SHA-256: ...`。普通提取失败只有 stderr 诊断，无正文。
 - **JSON stdout：** 普通报告加 `output_format="text"`、顶层 `text`，成功带 `output_sha256`；没有完整 presentation/slides/blocks。普通提取失败 text=null、无摘要；序列化超限返回顶层错误信封。
@@ -100,13 +100,31 @@ PPTX 仅支持 `--to text`，`--to md` 在打开根目录/输入前拒绝；不�
 
 文本最多 8 MiB，含页/图片标记和分隔符；JSON/完成报告最多 16 MiB，含最终换行。JSON 转义可使小于 8 MiB 的文本先触发报告上限；文件报告不嵌入正文，仍在发布前检查报告预算。完整解析/关系/图片元数据/解压/XML 预算照常执行，选择 text 不跳过这些检查。`capabilities.pptx_selected_output` 公布该输出合同，`formats.pptx_output_targets` 为 `["text"]`，不扩展通用 convert/verify 路线。
 
+### 2、按幻灯片序号筛选输出
+
+```sh
+cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx --slides '1,3-5'
+cargo run --locked -p fileforge-cli -- --root /path/to/files extract slides.pptx --format pptx --slides '3,1' --to text
+```
+
+`--slides` 仅用于 PPTX，选择的是从 1 开始的源演示顺序，不是 slide ID、文件名或“可见页”序号。接受逗号分隔的规范十进制正整数或闭区间，例如 `1,3-5`；端点须同时在 1–256 和实际源页数范围内。拒绝空项、空白、前导零、0、逆序区间、重复页和重叠区间，不静默去重。选择字符串最多 2048 UTF-8 字节、最多 256 个逗号项；超出预算为安全拒绝/4，格式或页数范围非法为 `invalid_slide_selection`/2。
+
+**输出保持源顺序而非参数顺序。** `3,1` 返回源第 1、3 页。保留原 slide.index、slide.id、part 和全局 picture.index，不重新编号，缺口不补空白占位页。选中的原空白/隐藏页照常保留，未选页不返回；text 页/图片标记沿用原序号。
+
+选择存在时完整报告增加 `presentation.selection`：`requested` 为原始选择串，`source_slide_count` 为源页数，`returned_slide_count` 为返回页数，`selected_indices` 为按源顺序排列的选中页号，`parsing_scope="full_presentation"`。配合 `--to text --json` 时摘要位于顶层 `selection`，文件 JSON 回执位于 `conversion.selection`；raw 文件/文本内容只保留选中页标记，不嵌入选择摘要。未选择时上述 selection 字段省略，默认报告形状不变。附加 `pptx_slide_selection` 警告提醒输出非全演示文稿。
+
+**筛选不是隐私、访问或解析预算边界。** 全部源包/幻灯片先解析，全部输入、ZIP 解压、XML/关系、形状、段落、图片元数据、保留文字及原完整 text 预算先执行，再过滤 slides 并重建 text。未选页的损坏、不支持对象/外部关系或超预算仍使整个操作失败，不返回选中页的部分成功结果；不能用选择绕过文件兼容性或资源限制。
+
+最终 16 MiB JSON 序列化预算只计实际输出的筛选后报告。较小输出可避免最终 JSON 膨胀超限，但不能使原完整解析/text 超限的文件成功。`capabilities.pptx_slide_selection` 公布 max_expression_bytes=2048、max_terms=256、parsing_scope=full_presentation、full_source_core_budgets_before_filtering=true 和 emitted_json_budget=after_selection。其他格式使用 --slides 会在输入访问前以 invalid_arguments/2 拒绝；PPTX 的选择语法和实际页数验证发生在完整源解析之后。选择也不修复样式/可见性、模板继承、图片文字缺失等原有限制；源内容已经完整读取，不应将只返回部分页当作隔离或脱敏方案。
+
 ## 六、固定预算与安全边界
 
 | 项目 | 上限 |
 | --- | --- |
 | 输入 | `min(--max-bytes, 4 MiB)`，最多额外读 1 字节检测增长 |
 | 单部件 / 全包实际解压 | 8 MiB / 32 MiB，含省略的部件 |
-| 幻灯片 | 256 |
+| 幻灯片 | 256，筛选前源总数 |
+| 选择字符串 / 选择项 | 2048 UTF-8 字节 / 256 个逗号项 |
 | 形状（包含组、连接线和表格框） | 全部局部幻灯片合计 10000 |
 | 段落 / 表格单元格 | 各合计 10000 |
 | 保留局部文字 / 合成 text | 各 8 MiB，合成 text 包含页标记/分隔符 |

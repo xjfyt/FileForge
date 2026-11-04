@@ -87,6 +87,10 @@ enum Command {
         input: PathBuf,
         #[arg(long, value_enum)]
         format: ExtractionFormat,
+        /// PPTX only: 1-based slides, e.g. 1,3-5. Original source order and indices are retained.
+        /// The entire presentation is parsed before filtering; hidden/blank selected slides remain included.
+        #[arg(long)]
+        slides: Option<String>,
         /// DOCX: stored-body text or escaped Markdown. PPTX: slide-local text (--to text only).
         /// DOCX: Omits blocks, hyperlink targets and numbering/style metadata; no Word rendering or list labels.
         /// PPTX omits structured metadata; keeps generated slide/picture markers, not picture alt text.
@@ -268,6 +272,15 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "max_json_bytes":docx::MAX_JSON_BYTES,
                 "optional_file_output":{"paired_flags":["--output-root","--output"],"requires_to":true,"content_in_report":false,"metadata_field":"conversion","digest_field":"publication.sha256","policy":"same_as_file_publication"}
             });
+            value["pptx_slide_selection"] = json!({
+                "flag":"--slides", "syntax":"1,3-5", "indices":"one_based_original",
+                "output_order":"source_order", "duplicates_and_overlaps":"rejected",
+                "parsing_scope":"full_presentation", "full_source_core_budgets_before_filtering":true,
+                "emitted_json_budget":"after_selection", "includes_selected_hidden_and_blank_slides":true,
+                "picture_indices":"original_global_occurrence", "max_expression_bytes":pptx::MAX_SELECTION_BYTES,
+                "max_terms":pptx::MAX_SELECTION_TERMS,
+                "summary_fields":{"default":"presentation.selection","text_json":"selection","file_receipt":"conversion.selection"}
+            });
             value["pptx_selected_output"] = json!({
                 "command":"extract --format pptx --to text",
                 "targets":["text"],"default_without_to":"full_extraction_report",
@@ -319,7 +332,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "published_not_durable_retains_digest":true,
                 "authenticity_or_durability_guarantee":false
             });
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. CSV/TSV to standalone HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. Verify checks exact regenerated bytes for explicit CSV/TSV to HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is unsupported. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. CSV/TSV to standalone HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. Verify checks exact regenerated bytes for explicit CSV/TSV to HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is unsupported. Optional --slides 1,3-5 filters after full presentation validation and core budgets; source order and original slide/picture indices are retained. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -336,12 +349,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "conversion_input": ["csv", "tsv", "xlsx"], "conversion_output": ["csv", "tsv", "html"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
+            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "conversion_input": ["csv", "tsv", "xlsx"], "conversion_output": ["csv", "tsv", "html"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
                 &format!(
-                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nCSV/TSV extraction: explicit dialect and strict UTF-8, bounded.\nXLSX extraction: bounded stored-cell subset, no calculation or rendering.\nDOCX extraction: bounded stored-body-text subset, unresolved styles/visibility/list labels, no rendering; unsupported content fails entirely. Optional --to text|md selects only text/escaped Markdown, omits structured metadata, and supports paired experimental --output-root/--output publication.\nPPTX extraction: slide-local stored paragraphs/tables and untrusted PNG/JPEG picture references, no payload verification, decoding, OCR, image export, template text inheritance or rendering. Optional --to text selects exact UTF-8 text with generated slide/picture markers, omitting structured slide/paragraph/table and picture-reference metadata; no PPTX Markdown. Paired experimental output flags use the same publication restrictions and metadata-only receipts.\nConversion: explicit CSV/TSV to HTML or selected XLSX sheet to CSV/TSV/HTML; stdout by default, optional experimental no-replace output files on allowlisted Linux filesystems, Windows local NTFS or owner-controlled macOS local APFS (no group/other writes, extended ACL entries or ownership-ignoring mounts). Windows/macOS publication reports unconfirmed directory durability with exit 1. Full binary structural/payload validation: none",
+                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nCSV/TSV extraction: explicit dialect and strict UTF-8, bounded.\nXLSX extraction: bounded stored-cell subset, no calculation or rendering.\nDOCX extraction: bounded stored-body-text subset, unresolved styles/visibility/list labels, no rendering; unsupported content fails entirely. Optional --to text|md selects only text/escaped Markdown, omits structured metadata, and supports paired experimental --output-root/--output publication.\nPPTX extraction: slide-local stored paragraphs/tables and untrusted PNG/JPEG picture references, no payload verification, decoding, OCR, image export, template text inheritance or rendering. Optional --to text selects exact UTF-8 text with generated slide/picture markers, omitting structured slide/paragraph/table and picture-reference metadata; no PPTX Markdown. Optional --slides 1,3-5 retains source order and original indices after full presentation parsing. Paired experimental output flags use the same publication restrictions and metadata-only receipts.\nConversion: explicit CSV/TSV to HTML or selected XLSX sheet to CSV/TSV/HTML; stdout by default, optional experimental no-replace output files on allowlisted Linux filesystems, Windows local NTFS or owner-controlled macOS local APFS (no group/other writes, extended ACL entries or ownership-ignoring mounts). Windows/macOS publication reports unconfirmed directory durability with exit 1. Full binary structural/payload validation: none",
                     formats.join(", ")
                 ),
             )?;
@@ -355,9 +368,19 @@ fn run(cli: Cli) -> io::Result<u8> {
         sheet_index,
         range,
         to,
+        slides,
         ..
     } = &cli.command
     {
+        if slides.is_some() && !matches!(format, ExtractionFormat::Pptx) {
+            let message = "--slides requires --format pptx";
+            if cli.json {
+                emit(&error_value("invalid_arguments", message, 2), true, "")?;
+            } else {
+                eprintln!("invalid_arguments: {message}");
+            }
+            return Ok(2);
+        }
         let target_problem = match (format, to) {
             (ExtractionFormat::Docx, _)
             | (_, None)
@@ -691,9 +714,11 @@ fn run(cli: Cli) -> io::Result<u8> {
             to: Some(DocumentTarget::Text),
             output_root,
             output,
+            slides,
             ..
         } => {
-            let mut result = pptx::extract(&policy, &input);
+            let mut result =
+                pptx::extract_with_selection(&policy, &input, &pptx::Selection { slides });
             if result.presentation.is_some() {
                 result.report.warnings.push(fileforge_core::Diagnostic {
                     code: "pptx_selected_representation".into(),
@@ -726,7 +751,13 @@ fn run(cli: Cli) -> io::Result<u8> {
                 return file_output::convert_to_file(
                     result.report,
                     content,
-                    json!({"format": "text", "representation": "slide_local_stored_text_and_generated_markers", "rendering_performed": false}),
+                    {
+                        let mut metadata = json!({"format": "text", "representation": "slide_local_stored_text_and_generated_markers", "rendering_performed": false});
+                        if let Some(selection) = result.presentation.as_ref().and_then(|p| p.selection.as_ref()) {
+                            metadata["selection"] = serde_json::to_value(selection).map_err(io::Error::other)?;
+                        }
+                        metadata
+                    },
                     root,
                     name,
                     pptx::MAX_OUTPUT_BYTES,
@@ -738,6 +769,14 @@ fn run(cli: Cli) -> io::Result<u8> {
                 let mut value = serde_json::to_value(&result.report).map_err(io::Error::other)?;
                 value["output_format"] = json!("text");
                 value["text"] = json!(content);
+                if let Some(selection) = result
+                    .presentation
+                    .as_ref()
+                    .and_then(|p| p.selection.as_ref())
+                {
+                    value["selection"] =
+                        serde_json::to_value(selection).map_err(io::Error::other)?;
+                }
                 if let Some(content) = content.filter(|_| result.report.exit_code == 0) {
                     value["output_sha256"] =
                         json!(fileforge_core::sha256_bytes(content.as_bytes()));
@@ -770,9 +809,10 @@ fn run(cli: Cli) -> io::Result<u8> {
         Command::Extract {
             input,
             format: ExtractionFormat::Pptx,
+            slides,
             ..
         } => {
-            let report = pptx::extract(&policy, &input);
+            let report = pptx::extract_with_selection(&policy, &input, &pptx::Selection { slides });
             let preamble = if cli.json {
                 ""
             } else {

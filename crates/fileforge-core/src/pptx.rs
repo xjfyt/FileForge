@@ -11,6 +11,8 @@ use xlsx::Node;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_SLIDES: usize = 256;
+pub const MAX_SELECTION_BYTES: usize = 2048;
+pub const MAX_SELECTION_TERMS: usize = 256;
 pub const MAX_SHAPES: usize = 10_000;
 pub const MAX_PARAGRAPHS: usize = 10_000;
 pub const MAX_TABLE_CELLS: usize = 10_000;
@@ -37,6 +39,22 @@ pub struct Presentation {
     pub format: &'static str,
     pub slides: Vec<Slide>,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionSummary>,
+}
+/// Explicit one-based slide indices or inclusive ranges, e.g. "1,3-5".
+/// Selection filters output only, after complete presentation admission.
+#[derive(Clone, Debug, Default)]
+pub struct Selection {
+    pub slides: Option<String>,
+}
+#[derive(Debug, Serialize)]
+pub struct SelectionSummary {
+    pub requested: String,
+    pub source_slide_count: usize,
+    pub returned_slide_count: usize,
+    pub selected_indices: Vec<usize>,
+    pub parsing_scope: &'static str,
 }
 #[derive(Debug, Serialize)]
 pub struct Slide {
@@ -1121,8 +1139,17 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             return Err(unsupported("Unreferenced slide parts are unsupported"));
         }
     }
+    let text = render_slides(&slides)?;
+    Ok(Presentation {
+        format: "pptx",
+        slides,
+        text,
+        selection: None,
+    })
+}
+fn render_slides(slides: &[Slide]) -> Result<String, Error> {
     let mut text = String::new();
-    for s in &slides {
+    for s in slides {
         if !text.is_empty() {
             append(&mut text, "\n")?;
         }
@@ -1168,14 +1195,83 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             }
         }
     }
-    Ok(Presentation {
-        format: "pptx",
-        slides,
-        text,
-    })
+    Ok(text)
+}
+fn selection_error() -> Error {
+    Error { code: "invalid_slide_selection", message: "Use distinct one-based slide indices or inclusive ranges such as 1,3-5; no whitespace, leading zeros, overlaps, reversed ranges or indices outside the presentation".into(), exit_code: 2 }
+}
+fn selected_indices(spec: &str, source_count: usize) -> Result<BTreeSet<usize>, Error> {
+    if spec.len() > MAX_SELECTION_BYTES {
+        return Err(budget());
+    }
+    if spec.is_empty() {
+        return Err(selection_error());
+    }
+    // A bounded pre-scan makes the term budget independent of duplicate/value
+    // error precedence. The byte cap above bounds this scan before allocation.
+    if spec.split(',').count() > MAX_SELECTION_TERMS {
+        return Err(budget());
+    }
+    let mut selected = BTreeSet::new();
+    let index = |value: &str| -> Result<usize, Error> {
+        if value.is_empty() || value.starts_with('0') || !value.bytes().all(|c| c.is_ascii_digit())
+        {
+            return Err(selection_error());
+        }
+        let value: usize = value.parse().map_err(|_| selection_error())?;
+        if value == 0 || value > source_count || value > MAX_SLIDES {
+            return Err(selection_error());
+        }
+        Ok(value)
+    };
+    for term in spec.split(',') {
+        let (first, last) = match term.split_once('-') {
+            Some((first, last)) => (index(first)?, index(last)?),
+            None => {
+                let one = index(term)?;
+                (one, one)
+            }
+        };
+        if first > last {
+            return Err(selection_error());
+        }
+        // Both endpoints were bounded before any range expansion.
+        for value in first..=last {
+            if !selected.insert(value) {
+                return Err(selection_error());
+            }
+        }
+    }
+    Ok(selected)
+}
+fn select(mut presentation: Presentation, selection: &Selection) -> Result<Presentation, Error> {
+    let Some(spec) = &selection.slides else {
+        return Ok(presentation);
+    };
+    let source_slide_count = presentation.slides.len();
+    let selected = selected_indices(spec, source_slide_count)?;
+    // Retain original source order and indices, including global picture indices.
+    presentation.slides.retain(|s| selected.contains(&s.index));
+    presentation.text = render_slides(&presentation.slides)?;
+    presentation.selection = Some(SelectionSummary {
+        requested: spec.clone(),
+        source_slide_count,
+        returned_slide_count: presentation.slides.len(),
+        selected_indices: selected.into_iter().collect(),
+        parsing_scope: "full_presentation",
+    });
+    Ok(presentation)
 }
 /// All-or-error stored-slide extraction. Never writes or fetches external data.
 pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_with_selection(policy, path, &Selection::default())
+}
+/// Full package admission and source-wide budgets precede output selection.
+pub fn extract_with_selection(
+    policy: &Policy,
+    path: &Path,
+    selection: &Selection,
+) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-pptx-subset";
@@ -1195,7 +1291,9 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        parse(&bytes)
+        // Build the complete presentation, including bounded complete text, before
+        // applying any selector. Unsupported unselected content still fails.
+        select(parse(&bytes)?, selection)
     })();
     let presentation = match result {
         Ok(p) => {
@@ -1203,6 +1301,9 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
             report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Notes, comments, fields, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            if p.selection.is_some() {
+                report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
+            }
             Some(p)
         }
         Err(e) => {
@@ -1680,5 +1781,195 @@ mod tests {
         assert!(
             matches!(&p.slides[0].blocks[0],Block::Picture{reference} if reference.description.as_deref()==Some("line1\n[Slide 999]\tline2"))
         );
+    }
+    fn selection(spec: &str) -> Selection {
+        Selection {
+            slides: Some(spec.into()),
+        }
+    }
+    #[test]
+    fn selection_preserves_source_order_blank_hidden_and_indices() {
+        let p = parse(&archive(&parts(&[
+            (&shape("one"), false),
+            ("", true),
+            (&shape("three"), false),
+            (&shape("four"), false),
+        ])))
+        .unwrap();
+        let p = select(p, &selection("4,2-3")).unwrap();
+        assert_eq!(
+            p.slides.iter().map(|s| s.index).collect::<Vec<_>>(),
+            vec![2, 3, 4]
+        );
+        assert_eq!(p.slides[0].id, 257);
+        assert!(p.slides[0].hidden);
+        assert!(p.slides[0].blocks.is_empty());
+        assert_eq!(
+            p.text,
+            "[Slide 2 (hidden)]\n\n[Slide 3]\nthree\n\n[Slide 4]\nfour\n"
+        );
+        let summary = p.selection.unwrap();
+        assert_eq!(summary.source_slide_count, 4);
+        assert_eq!(summary.returned_slide_count, 3);
+        assert_eq!(summary.selected_indices, vec![2, 3, 4]);
+        assert_eq!(summary.requested, "4,2-3");
+        assert_eq!(summary.parsing_scope, "full_presentation");
+    }
+    #[test]
+    fn selector_syntax_bounds_and_no_giant_range_expansion() {
+        for spec in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1-0",
+            "3-1",
+            "1,1",
+            "1-3,3-4",
+            "1,,2",
+            ",1",
+            "1,",
+            "1--2",
+            "1-2-3",
+            " 1",
+            "1 ",
+            "1, 2",
+            "1\n",
+            "１",
+            "257",
+            "1-257",
+            "9999999999999999999999999999999999",
+        ] {
+            assert_eq!(
+                selected_indices(spec, 256).unwrap_err().code,
+                "invalid_slide_selection",
+                "{spec:?}"
+            );
+        }
+        assert!(selected_indices("3", 2).is_err());
+        assert!(selected_indices("1", 0).is_err());
+        assert_eq!(selected_indices("256,1-255", 256).unwrap().len(), 256);
+        assert_eq!(
+            selected_indices("1-1", 1)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert_eq!(
+            selected_indices(&"1".repeat(MAX_SELECTION_BYTES + 1), 256)
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let spec = format!(
+            "{},1",
+            (1..=256)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(selected_indices(&spec, 256).unwrap_err().exit_code, 4);
+        let repeated = vec!["1"; MAX_SELECTION_TERMS + 1].join(",");
+        assert_eq!(selected_indices(&repeated, 256).unwrap_err().exit_code, 4);
+        assert_eq!(
+            selected_indices(&vec!["1"; MAX_SELECTION_TERMS].join(","), 256)
+                .unwrap_err()
+                .exit_code,
+            2
+        );
+    }
+    #[test]
+    fn default_selection_keeps_output_unchanged_and_all_selection_keeps_text() {
+        let bytes = archive(&parts(&[(&shape("one"), false), ("", true)]));
+        let original = parse(&bytes).unwrap();
+        let default = select(parse(&bytes).unwrap(), &Selection::default()).unwrap();
+        assert_eq!(default.text, original.text);
+        assert!(default.selection.is_none());
+        let all = select(parse(&bytes).unwrap(), &selection("2,1")).unwrap();
+        assert_eq!(all.text, original.text);
+        assert_eq!(all.slides.len(), original.slides.len());
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("x"), bytes).unwrap();
+        let policy = Policy::new(d.path(), MAX_INPUT_BYTES).unwrap();
+        assert!(extract(&policy, Path::new("x"))
+            .presentation
+            .unwrap()
+            .selection
+            .is_none());
+    }
+    #[test]
+    fn selection_cannot_bypass_unsupported_unselected_content_or_shape_budget() {
+        let d = tempfile::tempdir().unwrap();
+        let policy = Policy::new(d.path(), MAX_INPUT_BYTES).unwrap();
+        std::fs::write(
+            d.path().join("x"),
+            archive(&parts(&[
+                (&shape("selected safe"), false),
+                ("<p:audio/>", false),
+            ])),
+        )
+        .unwrap();
+        let report = extract_with_selection(&policy, Path::new("x"), &selection("1"));
+        assert_eq!(report.report.exit_code, 3);
+        assert!(report.presentation.is_none());
+        let template_shape = shape("");
+        let empty_shape = format!(
+            "{}</p:sp>",
+            template_shape.split_once("<p:txBody>").unwrap().0
+        );
+        let many = empty_shape.repeat(MAX_SHAPES);
+        std::fs::write(
+            d.path().join("x"),
+            archive(&parts(&[(&shape("selected safe"), false), (&many, false)])),
+        )
+        .unwrap();
+        let report = extract_with_selection(&policy, Path::new("x"), &selection("1"));
+        assert_eq!(report.report.exit_code, 4);
+        assert!(report.presentation.is_none());
+    }
+    #[test]
+    fn selection_does_not_renumber_global_picture_references() {
+        let mut p = parts(&[(&pic(), false), (&pic(), false), (&pic(), false)]);
+        replace(
+            &mut p,
+            "[Content_Types].xml",
+            "</Types>",
+            r#"<Default Extension="png" ContentType="image/png"/></Types>"#,
+        );
+        p.push(("ppt/media/image.png".into(), "unverified bytes".into()));
+        for i in 1..=3 {
+            p.push((format!("ppt/slides/_rels/slide{i}.xml.rels"),format!(r#"<Relationships xmlns="{REL}"><Relationship Id="image1" Type="{R}/image" Target="../media/image.png"/></Relationships>"#)));
+        }
+        let p = select(parse(&archive(&p)).unwrap(), &selection("3")).unwrap();
+        assert_eq!(p.slides.len(), 1);
+        assert_eq!(p.slides[0].index, 3);
+        assert!(matches!(&p.slides[0].blocks[0],Block::Picture{reference} if reference.index==3));
+        assert_eq!(
+            p.text,
+            "[Slide 3]\n[Picture 3: image content not extracted]\n"
+        );
+    }
+    #[test]
+    fn invalid_selection_returns_no_presentation_and_valid_selection_warns() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("x"),
+            archive(&parts(&[(&shape("one"), false), (&shape("two"), false)])),
+        )
+        .unwrap();
+        let policy = Policy::new(d.path(), MAX_INPUT_BYTES).unwrap();
+        let r = extract_with_selection(&policy, Path::new("x"), &selection("3"));
+        assert_eq!(r.report.exit_code, 2);
+        assert!(r.presentation.is_none());
+        let r = extract_with_selection(&policy, Path::new("x"), &selection("2"));
+        assert_eq!(r.report.exit_code, 0);
+        assert!(r
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.code == "pptx_slide_selection"));
+        assert_eq!(r.presentation.unwrap().slides[0].index, 2);
     }
 }
