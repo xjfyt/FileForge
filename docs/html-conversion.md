@@ -8,7 +8,7 @@ fileforge --root ./inputs --json convert table.tsv --format tsv --to html
 fileforge --root ./inputs --json plan table.csv --format csv --to html
 ```
 
-- Both `--format csv|tsv` and `--to html` are required for `convert`. Extension and prefix detection do not choose a dialect. Paired `--output-root DIR --output LEAF` opt into [experimental Linux / Windows local-NTFS no-replace file publication](atomic-output.md). There is no overwrite option.
+- Both `--format csv|tsv` and `--to html` are required for `convert`. Extension and prefix detection do not choose a dialect. Paired `--output-root DIR --output LEAF` opt into [experimental Linux / Windows local-NTFS / macOS owner-controlled local-APFS no-replace file publication](atomic-output.md). There is no overwrite option.
 - Without output-file flags, normal mode writes one complete standalone UTF-8 HTML document to stdout; processing failures write diagnostics to stderr and leave stdout empty. `--json` writes one bounded JSON report with an `html` string on success or null on conversion failure, never mixed HTML/JSON. CLI/Policy setup errors may use the generic error envelope without `html`.
 - All parsing and rendering finish before stdout is touched. A broken pipe or other stdout I/O failure can still leave partial bytes in the receiving process; output streams cannot be rolled back. Without explicit output-file flags, FileForge does not open output files. Shell redirection is the caller's responsibility and can overwrite/truncate files before FileForge runs, including accidentally destroying the input.
 - `plan --format csv|tsv --to html` runs the same complete parser and HTML budget checks, discards the artifact, and returns a report with empty `outputs`. It is a validation result for that read, not a reservation or stable file snapshot. Without an explicit dialect, planning remains unsupported. Other targets remain unsupported.
@@ -45,4 +45,4 @@ The HTML contains only a static document, static CSP, a static whitespace-preser
 - Complete HTML: 16 MiB including all markup, escaping and final newline.
 - Complete CLI JSON: 32 MiB including JSON escaping, report and final newline.
 
-Budget failures are exit 4 and return no HTML artifact. Invalid delimited syntax is exit 2; invalid UTF-8 is exit 3. Unknown CLI formats/targets are argument errors. This route adds no dependency. Optional experimental Linux / Windows local-NTFS file mode writes the bounded HTML and returns metadata instead of an `html` copy; see [atomic output](atomic-output.md).
+Budget failures are exit 4 and return no HTML artifact. Invalid delimited syntax is exit 2; invalid UTF-8 is exit 3. Unknown CLI formats/targets are argument errors. This route adds no dependency. Optional experimental Linux / Windows local-NTFS / macOS owner-controlled local-APFS file mode writes the bounded HTML and returns metadata instead of an `html` copy; see [atomic output](atomic-output.md).

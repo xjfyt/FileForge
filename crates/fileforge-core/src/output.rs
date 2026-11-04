@@ -10,7 +10,7 @@ use std::path::Path;
 /// directory, even if its original pathname is subsequently replaced.
 #[derive(Debug)]
 pub struct OutputRoot {
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     directory: std::fs::File,
 }
 
@@ -58,25 +58,30 @@ impl OutputRoot {
         {
             linux::open_root(path).map(|directory| Self { directory })
         }
+        #[cfg(target_os = "macos")]
+        {
+            macos::open_root(path).map(|directory| Self { directory })
+        }
         #[cfg(windows)]
         {
             windows::open_root(path).map(|directory| Self { directory })
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = path;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "atomic output publication is implemented only for Linux and Windows",
+                "atomic output publication is implemented only for Linux, macOS and Windows",
             ))
         }
     }
 
     /// Write privately, flush and fsync the data, then atomically create `name`
     /// without replacing any existing entry (including a dangling symlink).
-    /// Linux finally fsyncs the directory. Windows reports PublishedNotDurable
+    /// Linux finally fsyncs the directory. macOS/Windows report PublishedNotDurable
     /// after linking because directory durability is not confirmed. The callback
     /// cannot access the staging handle. Callback errors/panics close staging.
+    /// macOS uses a private named subdirectory in an owner-controlled APFS root.
     /// Linux staging is unnamed; Windows staging is exclusively held and deleted
     /// on close. An unknown publication outcome must be reconciled, not retried.
     ///
@@ -91,16 +96,20 @@ impl OutputRoot {
         {
             linux::publish(&self.directory, name, write)
         }
+        #[cfg(target_os = "macos")]
+        {
+            macos::publish(&self.directory, name, write)
+        }
         #[cfg(windows)]
         {
             windows::publish(&self.directory, name, write)
         }
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             let _ = (name, write);
             Err(PublishError::NotPublished(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "atomic output publication is implemented only for Linux and Windows",
+                "atomic output publication is implemented only for Linux, macOS and Windows",
             )))
         }
     }
@@ -108,6 +117,9 @@ impl OutputRoot {
 
 #[cfg(windows)]
 mod windows;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -464,7 +476,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(any(target_os = "linux", windows))))]
+#[cfg(all(test, not(any(target_os = "linux", target_os = "macos", windows))))]
 mod unsupported_tests {
     use super::*;
     #[test]

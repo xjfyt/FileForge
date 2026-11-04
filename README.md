@@ -12,14 +12,14 @@
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
-- 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
+- 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；macOS 要求启用所有权检查、当前有效用户拥有且不可组/全局写入、无扩展 ACL 的输出根，原生 CI 待验收；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；Windows/macOS 确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
 - 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
 - 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；另保留有限编号/主样式声明，不解析样式继承或可见性，不生成列表标签；不支持的内容使整个提取失败。
 
-**尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、跨平台输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+**尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 ## 快速开始
 
@@ -83,7 +83,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
 ```
 
-必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux / Windows 本地 NTFS 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
+必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
 
 ## 可选 SHA-256
 

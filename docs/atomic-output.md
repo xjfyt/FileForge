@@ -1,9 +1,9 @@
 # Experimental atomic output publication
 
-`fileforge_core::output::OutputRoot` is a reusable **experimental Linux / Windows local-NTFS library primitive**,
+`fileforge_core::output::OutputRoot` is a reusable **experimental Linux / Windows local-NTFS / macOS local-APFS library primitive**,
 used by opt-in `convert --output-root DIR --output LEAF`. It is not a conversion
 engine. Existing stdout conversion remains the default; `plan` still creates no output.
-macOS and other operating systems return `Unsupported`; there is no unsafe fallback.
+Other operating systems return `Unsupported`; there is no unsafe fallback. The macOS implementation is pending native CI acceptance; compilation is not runtime validation.
 Native local-NTFS core and CLI publication tests passed for commit `c31e4d1` in
 [CI run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928). This validates that tested runner, not every
 Windows version or NTFS configuration. The backend remains experimental;
@@ -84,11 +84,47 @@ delete-on-close cleanup, collisions, exclusive sharing, reparse refusal and
 failure-state behavior. This does not establish power-loss durability, network
 filesystem support, arbitrary NTFS configurations or future-commit results.
 
+## macOS local-APFS mechanism (native CI pending)
+
+The root must be an existing, effective-user-owned directory on **local APFS with
+ownership enforcement enabled**. Remote filesystems, other filesystem types and
+mounts ignoring ownership are refused. Directory components are opened with
+`O_NOFOLLOW` and held descriptors; symlink roots and ancestors are rejected.
+Common macOS `/tmp` and `/var` spellings may traverse symlinks and be refused;
+select a trusted physical path, without weakening the no-follow checks.
+The final root must have no group/world write bits and no extended ACL entries.
+Absent or valid empty ACLs are accepted; unknown ACL retrieval failures are not.
+The backend does not change ownership, permissions or ACLs to make a root qualify.
+
+Staging is **named**, not Linux-style unnamed staging: an exclusive random
+`.fileforge-<uuid>` directory is created with mode 0700, containing an exclusive
+`payload` file with mode 0600 (subject to umask). Its directory is checked for
+owner control and privacy. Root owner/mode/ACL checks are repeated before staging
+and before linking. Trusted code must maintain those constraints throughout the
+operation; checks do not protect against same-UID or privileged adversaries,
+hostile in-process code, or concurrent permission changes by trusted code.
+
+After writing, flushing and synchronizing the payload, descriptor-relative
+`linkat` creates the final name without replacement from the private staging
+directory. This still names the source payload within that directory; the owner
+control requirement is part of the security contract. A known explicit rejection
+returns NotPublished; an ambiguous result returns PublicationUnknown. **Every
+confirmed link returns PublishedNotDurable**, because directory/crash durability
+is not verified. CLI exit 1 does not mean the complete file was not published.
+
+Cleanup on normal return, callback error or unwinding is best effort: remove the
+payload, then the empty staging directory after checking its identity. It is not
+recursive cleanup, an unlink-by-handle guarantee, or protection from same-UID
+rename races. Abrupt termination, an opening failure or cleanup I/O errors can
+leave private named residue, even after final publication. Do not blindly delete
+staging or retry an unknown publication. There is no overwrite/copy fallback,
+permission repair, elevation or crash-recovery service.
+
 ## Error and durability semantics
 
 `PublishError::NotPublished` means this operation did not create the final name;
 another writer may still own that name. `PublishedNotDurable` means linking succeeded
-but directory sync failed or was not verified (the Windows backend): the complete output was published, and must **not** be
+but directory sync failed or was not verified (the Windows and macOS backends): the complete output was published, and must **not** be
 blindly retried or removed. Removal would race with other writers. `PublicationUnknown` means a final link may exist but its outcome could not be
 established. Reconcile the requested destination; do not retry or delete based on
 that result. The API never claims rollback after publication. There is no multi-file transaction.
@@ -115,8 +151,7 @@ this API cannot protect data from a principal with those filesystem permissions.
 No nested output paths, permission preservation, executable output, overwrite,
 backup, cancellation, byte quota, timeout or decoder sandbox is provided. Callers
 must bound their output production and must not treat this primitive as extraction
-containment. The Windows local-NTFS implementation still requires native tests before runtime
-support can be claimed; macOS and other platforms remain unsupported.
+containment. Windows local-NTFS has the scoped native evidence cited above; macOS local-APFS native CI acceptance remains pending. Other platforms remain unsupported.
 
 ## Artifact SHA-256 receipts
 
@@ -146,7 +181,7 @@ Native Linux tests cover complete publication and absence of staging names, 0600
 permissions, existing-file/directory/symlink collisions, invalid target names,
 symlink root rejection, callback failure and panic cleanup, root pathname replacement
 during writing, concurrent publishers (exactly one winner), and injected file-sync,
-link and post-publication directory-sync failures. Windows native core/CLI tests passed for the cited c31e4d1 run; other platforms test refusal.
+link and post-publication directory-sync failures. Windows native core/CLI tests passed for the cited c31e4d1 run. macOS APFS source tests cover private staging, cleanup, collisions, held-root replacement, concurrent publishers, ACL/mode and mount restrictions, non-UTF-8 names and injected outcomes; native execution is still pending. Other unsupported platforms test refusal.
 These tests do not simulate power loss or validate every allowlisted filesystem.
 
 Reference: [open(2), O_TMPFILE](https://man7.org/linux/man-pages/man2/open.2.html),
@@ -174,7 +209,7 @@ commits still require their own CI evidence.
 ## Opt-in CLI file output
 
 ```sh
-# The trusted output directory must exist on a supported backend; Windows is local NTFS only.
+# Existing trusted root required; Windows: local NTFS; macOS: owner-controlled local APFS (CI pending).
 fileforge --root ./inputs --json convert table.csv --format csv --to html --output-root ./outputs --output table.html
 fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 1 --to csv --output-root ./outputs --output table.csv
 ```
@@ -186,12 +221,12 @@ capabilities. Choose a trusted existing output directory; do not grant access to
 untrusted tree. Neither missing directories nor nested leaf paths are created.
 Existing destinations, including the input itself, hardlinks, directories and
 symlinks, are never replaced. Windows local-NTFS publication has passed the cited native CI run;
-macOS remains refused. Stdout conversion remains
+macOS local-APFS publication is implemented but native CI acceptance is pending. Stdout conversion remains
 available. Runtime availability is not implied by compilation or capabilities
-discovery: the actual root/kernel/backend must work. CLI capability advertising lists Linux and Windows implementations with
-platform-specific filesystem and durability constraints; runtime support is not
-probed by discovery. Windows remains local NTFS only and returns
-published_not_durable on confirmed publication.
+discovery: the actual root/kernel/backend must work. CLI capability advertising currently lists Linux and Windows implementations with
+platform-specific filesystem and durability constraints. macOS advertisement is
+withheld pending native CI acceptance, although the experimental runtime path is
+implemented. Runtime support is not probed by discovery. Windows remains local NTFS only; macOS requires ownership-enforcing local APFS and an owner-controlled root. Both return published_not_durable on confirmed publication.
 
 The complete content must pass conversion and its original raw-output budget before
 publication. The adapter then serializes and bounds **all possible metadata-only
@@ -216,7 +251,7 @@ path encoding. `duration_ms` remains the conversion duration, not fsync elapsed 
   Tmpfs remains volatile; sync success is not a blanket persistence guarantee.
 - `published_not_durable`: exit 1 and top-level `status=failed`, **but the output was
   published**. The output path remains in `outputs`; directory durability is
-  unconfirmed. This is the normal confirmed Windows publication result. Inspect
+  unconfirmed. This is the normal confirmed Windows and macOS publication result. Inspect
   the destination, do not blindly retry or remove it.
 - `publication_unknown`: exit 1/status failed; `published`, `bytes_published` and
   sync-completion fields are null, `durability=unknown`, `outputs=[]` and no sha256.
@@ -224,7 +259,7 @@ path encoding. `duration_ms` remains the conversion duration, not fsync elapsed 
   Empty outputs here does not mean no file exists. Do not retry or delete it.
 
 Receipts identify `backend=linux_atomic_no_replace` or
-`windows_ntfs_atomic_no_replace`. For `not_published`, sync-completion flags are null because the adapter does not know
+`windows_ntfs_atomic_no_replace` or `macos_apfs_atomic_no_replace`. For `not_published`, sync-completion flags are null because the adapter does not know
 which pre-publication step failed. Parser/argument/input-policy initialization errors
 may use the generic error envelope without `publication`; publication was not
 attempted in those cases. Human-readable file mode emits a metadata summary and

@@ -52,20 +52,33 @@ fn supported(dir: &Path) -> bool {
         Err(e) => panic!("unexpected output probe error: {e}"),
     }
 }
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[test]
 fn output_file_contains_artifact_and_report_contains_only_metadata() {
     let input = tempfile::tempdir().unwrap();
     let output = tempfile::tempdir().unwrap();
+    // Resolve trusted fixture aliases such as macOS /var -> /private/var.
+    // Do not turn Windows fixture roots into unsupported verbatim paths.
+    #[cfg(target_os = "macos")]
+    let (input_root, output_root) = (
+        std::fs::canonicalize(input.path()).unwrap(),
+        std::fs::canonicalize(output.path()).unwrap(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (input_root, output_root) = (input.path().to_path_buf(), output.path().to_path_buf());
     #[cfg(target_os = "linux")]
-    if !supported(output.path()) {
+    if !supported(&output_root) {
         return;
     }
-    std::fs::write(input.path().join("input"), "PRIVATE_CELL,<script>\n001,雪").unwrap();
-    let result = run(input.path(), output.path(), "table.html".as_ref(), &[]);
+    std::fs::write(input_root.join("input"), "PRIVATE_CELL,<script>\n001,雪").unwrap();
+    let result = run(&input_root, &output_root, "table.html".as_ref(), &[]);
     assert_eq!(
         result.status.code(),
-        Some(if cfg!(windows) { 1 } else { 0 }),
+        Some(if cfg!(any(windows, target_os = "macos")) {
+            1
+        } else {
+            0
+        }),
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
@@ -73,7 +86,7 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
     let report = value(&result);
     assert_eq!(
         report["publication"]["state"],
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "macos")) {
             "published_not_durable"
         } else {
             "published"
@@ -83,12 +96,14 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
         report["publication"]["backend"],
         if cfg!(windows) {
             "windows_ntfs_atomic_no_replace"
+        } else if cfg!(target_os = "macos") {
+            "macos_apfs_atomic_no_replace"
         } else {
             "linux_atomic_no_replace"
         }
     );
     assert_eq!(report["publication"]["file_sync_completed"], true);
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         assert_eq!(report["publication"]["durability"], "unconfirmed");
         assert!(report["diagnostics"]
             .as_array()
@@ -99,16 +114,16 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
     assert_eq!(report["publication"]["published"], true);
     assert_eq!(
         report["publication"]["directory_sync_completed"],
-        !cfg!(windows)
+        !cfg!(any(windows, target_os = "macos"))
     );
     assert_eq!(
         report["outputs"][0],
-        output.path().join("table.html").to_str().unwrap()
+        output_root.join("table.html").to_str().unwrap()
     );
     assert!(report.get("html").is_none());
     assert!(report["conversion"].get("content").is_none());
     assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE_CELL"));
-    let bytes = std::fs::read(output.path().join("table.html")).unwrap();
+    let bytes = std::fs::read(output_root.join("table.html")).unwrap();
     assert_eq!(report["publication"]["bytes_published"], bytes.len());
     assert_eq!(
         report["publication"]["sha256"],
@@ -117,29 +132,33 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
     assert!(String::from_utf8(bytes)
         .unwrap()
         .contains("PRIVATE_CELL</td><td>&lt;script&gt;"));
-    assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&output_root).unwrap().count(), 1);
     let result = Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .arg("--root")
-        .arg(input.path())
+        .arg(&input_root)
         .args(["convert", "input", "--format", "csv", "--to", "html"])
         .arg("--output-root")
-        .arg(output.path())
+        .arg(&output_root)
         .args(["--output", "text.html"])
         .output()
         .unwrap();
     assert_eq!(
         result.status.code(),
-        Some(if cfg!(windows) { 1 } else { 0 })
+        Some(if cfg!(any(windows, target_os = "macos")) {
+            1
+        } else {
+            0
+        })
     );
     assert!(String::from_utf8_lossy(&result.stdout).contains("published"));
-    let text_artifact = std::fs::read(output.path().join("text.html")).unwrap();
+    let text_artifact = std::fs::read(output_root.join("text.html")).unwrap();
     assert_eq!(
-        std::fs::read(output.path().join("table.html")).unwrap(),
+        std::fs::read(output_root.join("table.html")).unwrap(),
         text_artifact
     );
     assert!(String::from_utf8_lossy(&result.stdout)
         .contains(&fileforge_core::sha256_bytes(&text_artifact)));
-    assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&output_root).unwrap().count(), 2);
     assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE_CELL"));
 }
 #[cfg(target_os = "linux")]
@@ -212,7 +231,7 @@ fn invalid_leaves_fail_and_native_non_unicode_leaf_is_lossless() {
     assert!(dir.path().join(name).is_file());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 #[test]
 fn unsupported_platform_never_creates_output() {
     let dir = tempfile::tempdir().unwrap();
@@ -445,4 +464,47 @@ fn publication_help_discloses_experimental_windows_scope() {
     assert!(String::from_utf8(help.stdout)
         .unwrap()
         .contains("Windows local NTFS"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_cli_rejects_untrusted_roots_and_collisions_without_publication() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let temp = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap();
+    std::fs::write(root.join("input"), "a,b").unwrap();
+    std::fs::write(root.join("existing"), "old").unwrap();
+    std::fs::create_dir(root.join("directory")).unwrap();
+    symlink("missing", root.join("link")).unwrap();
+    for name in ["input", "existing", "directory", "link"] {
+        let out = run(&root, &root, name.as_ref(), &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let report = value(&out);
+        assert_eq!(report["publication"]["published"], false);
+        assert_eq!(report["publication"]["state"], "not_published");
+        assert!(report["publication"].get("sha256").is_none());
+        assert_eq!(report["outputs"], serde_json::json!([]));
+    }
+    symlink(&root, root.join("root-link")).unwrap();
+    let out = run(&root, &root.join("root-link"), "new".as_ref(), &[]);
+    assert!(!out.status.success());
+    assert_eq!(value(&out)["publication"]["published"], false);
+    assert!(!root.join("new").exists());
+    // Granting group write makes the named-staging trust precondition fail.
+    // This is a fixture-only permission change, not a product workaround.
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let out = run(&root, &root, "new".as_ref(), &[]);
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!out.status.success());
+    assert_eq!(value(&out)["publication"]["published"], false);
+    assert!(!root.join("new").exists());
+    assert_eq!(std::fs::read(root.join("input")).unwrap(), b"a,b");
+    assert_eq!(std::fs::read(root.join("existing")).unwrap(), b"old");
+    assert!(!root.join("missing").exists());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 5);
 }

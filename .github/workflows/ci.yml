@@ -64,6 +64,19 @@ jobs:
         run: |
           cargo test -p fileforge-core --locked output::windows:: -- --nocapture
 
+  atomic-output-macos:
+    name: Experimental atomic output (native macOS APFS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Require APFS no-replace publication and private staging cleanup
+        run: |
+          cargo test -p fileforge-core --locked output::macos:: -- --nocapture
+
   extraction-supervisor-linux:
     name: Experimental extraction supervisor (trusted fixtures only)
     runs-on: ubuntu-latest

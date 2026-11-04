@@ -154,7 +154,7 @@ where
         };
         value["publication"] = json!({
             "experimental": true,
-            "backend": if cfg!(windows) { "windows_ntfs_atomic_no_replace" } else { "linux_atomic_no_replace" },
+            "backend": if cfg!(windows) { "windows_ntfs_atomic_no_replace" } else if cfg!(target_os = "macos") { "macos_apfs_atomic_no_replace" } else { "linux_atomic_no_replace" },
             "state": state,
             "published": if unknown { None } else { Some(published) },
             "requested_destination": destinations[0],
