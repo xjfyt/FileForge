@@ -1,99 +1,8 @@
-# FileForge
+# 测试与验收指南
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；另提供显式 CSV/TSV → HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
+## 标准检查
 
-## 当前能做什么
-
-- 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
-- 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
-- 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
-- 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
-- 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
-- 对显式文件列表做有界并发探测，并保持结果顺序。
-- 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
-- 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
-- 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统，详见[输出边界](atomic-output.md)。
-- 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
-- 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
-- 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
-
-- 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；另保留有限编号/主样式声明，不解析样式继承或可见性，不生成列表标签；不支持的内容使整个提取失败。
-
-**尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、跨平台输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](format-matrix.md)和[风险清单](risks.md)。
-
-## 快速开始
-
-需要 Rust stable 工具链与 Cargo。尚未声明并验证最低 Rust 版本；锁文件纳入版本管理。
-
-```sh
-cargo build --workspace --locked
-cargo run --locked -p fileforge-cli -- --json capabilities
-cargo run --locked -p fileforge-cli -- --json formats
-```
-
-以下示例适用于 Linux/macOS shell：
-
-```sh
-mkdir -p /tmp/fileforge-demo
-printf 'hello FileForge\n' > /tmp/fileforge-demo/example.txt
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json batch example.txt missing.txt --jobs 2
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan example.txt --to pdf
-printf 'name,value\nexample,001\n' > /tmp/fileforge-demo/table.csv
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract table.csv --format csv
-```
-
-第二个文件命令故意包含不存在的文件，预期退出码为 `5`；`plan` 预期为 `3`。这不是转换成功的示例。需要直接调用时，二进制为 `target/debug/fileforge`。
-
-## CLI 契约
-
-全局选项：`--json`、`--root <目录>`（默认 `.`）、`--max-bytes <字节>`（默认 67108864，即 64 MiB，必须大于 0）。
-
-| 命令 | 用途 | 关键限制 |
-| --- | --- | --- |
-| `capabilities` | 报告真实能力和限制 | 目前只提供 CSV/TSV → HTML |
-| `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
-| `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
-| `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](xlsx-extraction.md) |
-| `extract <input> --format docx` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docx-extraction.md) |
-| `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](xlsx-table-conversion.md)；必须明确选表 |
-| `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
-| `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
-| `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选实验性 Linux 文件保存；[完整边界](html-conversion.md) |
-| `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
-
-未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
-
-| 退出码 | 含义 |
-| --- | --- |
-| `0` | 探测、子集提取、支持的转换/规划或能力/格式查询成功；探测成功不表示文件有效 |
-| `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
-| `2` | 参数、批量边界或提取语法错误 |
-| `3` | 输入探测成功，但没有显式支持的转换路线；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
-| `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
-| `5` | batch 部分成功、部分失败 |
-
-提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿/文档；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](delimited-extraction.md)、[XLSX 子集提取](xlsx-extraction.md)和[DOCX 正文子集提取](docx-extraction.md)。
-
-批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](architecture.md)。
-
-## XLSX 表格转换
-
-```sh
-cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
-```
-
-必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](xlsx-table-conversion.md)。
-
-## 可选 SHA-256
-
-```sh
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt --sha256
-```
-
-仅 `inspect` 支持此开关；默认探测仍不读取全文。哈希成功时增加 `input.sha256`（小写十六进制）和 `input.bytes_hashed`；失败或未启用时省略。哈希遍历从头到 EOF，实际内容上限为 `--max-bytes`（默认 64 MiB），另最多读取 1 字节发现超限；原有探测读取量额外计入 I/O，不在此预算内。输入并发改写可能使大小、探测和哈希不同步。完整契约见[架构文档](architecture.md#可选完整输入-sha-256)。
-
-## 开发检查
+在仓库根目录执行：
 
 ```sh
 cargo fmt --all --check
@@ -101,23 +10,109 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-[测试指南](testing.md)列出覆盖范围和待补充项。[CI 配置](../.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。配置存在不等于远端 CI 已通过；Windows 安全打开实现仍须在最终提交上通过原生 CI 才能宣称已验证。
+不要用 `cargo fmt` 自动改写来代替格式检查结果。依赖首次获取可能需要网络；`--locked` 保证不隐式改写锁文件，不能保证依赖已缓存。
 
-## 文档导航
+## 当前自动化覆盖
 
-- [架构、模块边界与 JSON 报告](architecture.md)
-- [格式能力矩阵](format-matrix.md)
-- [CSV/TSV 提取、预算与报告](delimited-extraction.md)
-- [XLSX 子集、公式缓存、预算与报告](xlsx-extraction.md)
-- [XLSX → CSV/TSV/HTML 表格转换](xlsx-table-conversion.md)
-- [DOCX 存储正文、Markdown 与限制](docx-extraction.md)
-- [ZIP/OOXML 预算、限制与 smoke 示例](container-inspection.md)
-- [风险与安全边界](risks.md)
-- [测试与验收](testing.md)
-- [分阶段路线图](roadmap.md)
+核心测试包括：主要前缀签名、空/未知输入、路径遍历拒绝、扩展名与内容不一致、输入大小预算、无转换规划、符号链接/目录拒绝、批量边界与顺序及部分失败、根目录描述符在路径替换后保持原对象、8192 字节读取预算、根外绝对路径拒绝、FIFO 不阻塞拒绝。
 
-工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
+ZIP/OOXML 核心测试包括：普通/空 ZIP、三个家族标记、扩展名误导、缺标记、重复/歧义条目、目录与本地头名称/大小不一致、标准 12/16 字节 descriptor（含 CRC 恰等于签名）、乱序目录和流式 ZIP 写入器、descriptor 字段/长度/间隙/重叠拒绝、加密/ZIP64/分卷拒绝、声明量与目录/条目预算、危险路径、截断和最大注释长度。这些测试不证明载荷内容有效。
 
-## 转换产物摘要
+CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 已增加专用安全路径测试，但原生执行和最终 CI 结果仍待确认；不能以 Linux 通过或交叉编译成功替代 Windows 验收。
 
-转换摘要测试覆盖 exact UTF-8 artifact bytes、JSON 内容解码后比较、raw stdout 不变及 stderr 摘要确认、失败无摘要、已发布/已发布但目录同步失败回执，以及 stdout 写失败不发送成功摘要。摘要不代替文件格式、公式缓存、来源或持久性验证；契约见[架构文档](architecture.md#转换产物-sha-256)。
+Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
+
+测试源文件：
+
+- `crates/fileforge-core/src/lib.rs` 中的 `tests` 模块
+- `crates/fileforge-cli/tests/cli.rs`
+- `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
+- `crates/fileforge-core/src/container.rs` 中的容器测试
+
+## 可选 SHA-256 检查
+
+```sh
+cargo test --locked -p fileforge-core hash
+cargo test --locked -p fileforge-cli --test hash
+```
+
+`crates/fileforge-core/src/hash.rs` 覆盖空输入/abc/跨缓冲区已知向量、实际读取预算加 1 字节停止、读取失败不返回部分摘要或底层敏感错误、默认关闭和安全路径拒绝。CLI 测试在 `crates/fileforge-cli/tests/hash.rs`，检查 JSON/文本字段、缺省省略、失败退出码、inspect 专用参数和能力声明。这些测试不证明并发修改时获得稳定快照；详见[哈希契约](architecture.md#可选完整输入-sha-256)。
+
+## 表格提取检查
+
+CSV/TSV 核心与 CLI 测试位于 `crates/fileforge-core/src/delimited.rs` 和 `crates/fileforge-cli/tests/extract.rs`。XLSX 核心与 CLI 测试位于 `crates/fileforge-core/src/xlsx.rs` 和 `crates/fileforge-cli/tests/xlsx.rs`。
+
+```sh
+cargo test --locked -p fileforge-core xlsx
+cargo test --locked -p fileforge-cli --test xlsx
+```
+
+XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命名空间前缀、稀疏坐标、公式缓存缺失/空字符串、共享跟随格先于锚点、跨表独立共享组、稀疏数组成员、缺失/重复共享锚点与范围冲突、公式组预算、合并范围 1024/1025 边界与重叠/反向/越界拒绝、合并区域不物化且保留从属值、数字格式声明/继承标志保留与样式索引/自定义 ID/计数预算检查、精确工作表/区域选择与空区域、区域外公式锚点不带缓存/样式、先全量验证再过滤、非法关系和坐标、CRC/长度、压缩流结束与尾随字节、XML/输入/解压与文本扩张预算。CLI 检查能力列表、JSON/文本输出、失败退出码、无部分工作簿、路径拒绝和输入不变。具体语义与预算见[XLSX 契约](xlsx-extraction.md)。这些测试不是完整 OOXML 验证、真实 Excel 文件兼容性认证或所有预算边界的穷举；Windows 仍需原生执行。
+
+## DOCX 正文子集检查
+
+核心测试位于 `crates/fileforge-core/src/docx.rs`，CLI 测试位于 `crates/fileforge-cli/tests/docx.rs`。
+
+```sh
+cargo test --locked -p fileforge-core docx
+cargo test --locked -p fileforge-cli --test docx
+```
+
+合成包覆盖 stored/deflated、Unicode/XML 转义、段落/表格顺序、格内多段落、空白、Markdown/HTML 文字转义、不支持内容和关系、CRC、DTD、深度/文本/块数预算及无部分文档。仓库另含 python-docx 生成的简单标题、Unicode 段落和 2×2 表格样本，保留其默认样式/编号/辅助部件作为生产器烟测，生成配方见 fixture 目录 README。另含 python-docx 超链接样本；链接测试检查 Unicode 字节偏移、表格段落全局索引、内部/外部惰性目标、未解析 anchor、重复/缺失/类型错误关系、嵌套内容及关系/元数据预算。另有 python-docx 列表样本，以及编号模块的直接声明、null/0 区分、默认值/覆盖保留、缺失/重复引用、basedOn 循环/深度和条数/字符串预算测试；不构成有效标签渲染测试。样本不是复杂 Word 文件兼容性认证。CLI 测试覆盖显式格式、能力查询、JSON/非 JSON 报告、错误退出码和路径策略。
+
+成功仅保证[存储正文子集契约](docx-extraction.md)，不证明可见文字完整、隐藏文字已剔除、列表标签已生成、Markdown 空白显示保真或完整 OOXML 有效。尚未穷举所有预算边界，平台验证仍以最终 CI 为准。
+
+## 最小人工验收
+
+1. 使用 README 的文本样本，确认 `inspect` 为 `success`，格式为 `utf8_text`，有 `not_validated`，`outputs` 为空。
+2. 在 `.txt` 文件里写入 `%PDF-1.7` 前缀，确认识别为 `pdf`，但仍声明未验证。
+3. 执行 `plan --to png`，确认退出 `3`、`unsupported`、`no_conversion_engine`，输入目录无新增文件。
+4. 执行 `batch` 同时包含存在与不存在的文件，确认退出 `5`，报告顺序对应参数顺序。
+5. 对输入 `../outside`、输入符号链接和目录进行探测，确认拒绝，且没有访问/写入输出。
+6. 检查 `--json` 输出可被 JSON 解析器完整解析，应用诊断不混入 stdout 文本。
+
+签名前缀样本只用于测试识别，不应作为真实格式转换测试素材。[容器 smoke 示例](container-inspection.md#可复现-smoke-测试)使用真实 ZIP 结构检查分类和拒绝，但同样不构成 Office 兼容性测试。
+
+## 尚缺的验证
+
+- 正式 JSON Schema 与消费者兼容性测试。
+- 真实复杂文件语料、模糊测试、系统性竞态/挂载点/硬链接威胁测试。
+- stdout 中断、不可读文件、文件并发增长/缩小和大规模资源使用测试。
+- 探测路径全文 UTF-8 校验、多字节探测边界、所有 ZIP/GIF 签名变体的独立测试。
+- Windows 最终原生 CI 验收、绝对路径普通/verbatim/大小写前缀变体、映射网络驱动器行为、重复拒绝后的句柄数量检查及各 Unix 变体实机验证。
+- 主 CLI 超时/取消、媒体解码、其他未实现转换路线及更广输出质量测试；实验性监督器不等于主 CLI 生产隔离。
+
+CI 为配置而非结果：应在最终提交上核验实际任务日志，不把本地 Linux 通过表述为所有平台通过。
+
+## 转换与产物摘要检查
+
+```sh
+cargo test --locked -p fileforge-core html
+cargo test --locked -p fileforge-core xlsx_table
+cargo test --locked -p fileforge-cli --test convert
+cargo test --locked -p fileforge-cli --test xlsx
+```
+
+CSV/TSV → HTML 测试覆盖严格方言、转义、控制字符、输出预算及规划验证。XLSX 转换测试覆盖矩形膨胀预算、引号/类型、空区域、公式缓存及数组缺失成员、公式注入默认拒绝/显式保留、HTML 转义/NUL 拒绝、raw/JSON 输出预算与失败无部分内容。摘要测试比较精确 UTF-8 内容字节，检查 JSON 解码后摘要、raw stdout 不变、stderr 确认、空产物及内容写失败无摘要；不是来源认证或持久性证明。详见[HTML 转换](html-conversion.md)、[XLSX 转换](xlsx-table-conversion.md)和[摘要契约](architecture.md#转换产物-sha-256)。
+
+## 实验性 Linux 文件输出检查
+
+```sh
+FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 cargo test -p fileforge-core --locked output:: -- --nocapture
+FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 cargo test -p fileforge-cli --locked --test file_output -- --nocapture
+FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 cargo test -p fileforge-cli --locked --test xlsx xlsx_file_outputs -- --nocapture
+```
+
+声明支持的 Linux 环境必须通过这些强制命令且无跳过；普通模式中已知平台不支持的跳过不算验收。核心检查原子不覆盖、冲突/符号链接、回调错误与 panic 清理、目录路径替换、并发发布和注入同步/链接失败。CLI 检查成对参数、内容与元数据分离、输入/硬链接冲突、非 Unicode 名称、预算/转换失败、回执输出失败不隐藏已发布结果。状态测试核对 published 与 published_not_durable 均有 publication.sha256，而未发布失败无摘要。目录同步失败不回滚或盲目重试；见[输出契约](atomic-output.md)。这些测试不模拟断电，也不证明所有 Linux 内核/文件系统支持。
+
+## 原创回归语料与实验性监督器
+
+```sh
+cargo build --workspace --locked
+python -O -m unittest discover -s tests/corpus -p 'test_*.py'
+python -O tests/corpus/corpus.py --binary target/debug/fileforge --timeout 15 --report corpus-report.json
+```
+
+语料说明与生成来源见[corpus README](../tests/corpus/README.md)；[CI](../.github/workflows/ci.yml)对 Linux/macOS/Windows 运行该 harness，Windows 使用 fileforge.exe。负对照检查 harness 本身，不以 Python assert 代替验收。单机通过不等于其他平台通过。
+
+实验性监督器另在 `experiments/extraction-supervisor` 中执行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`；可信 fixture 生命周期测试与沙箱前置条件探测不代表已将不可信输入隔离接入主 CLI，具体限制见[实验说明](../experiments/extraction-supervisor/README.md)。
