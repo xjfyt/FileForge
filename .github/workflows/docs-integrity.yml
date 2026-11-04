@@ -1,0 +1,30 @@
+name: Documentation integrity
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs-integrity:
+    name: Documentation integrity (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify documentation guard negative controls
+        run: python -O -m unittest discover -s tests/doc_integrity -p 'test_*.py'
+      - name: Check document identities, duplicates and local links
+        run: python -O scripts/check_docs.py
