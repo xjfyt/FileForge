@@ -1,41 +1,9 @@
 //! Bounded inert HTML from the existing DOCX body subset; never Office rendering.
+use crate::offline_html::{append, paragraph, table, PREFIX, SUFFIX};
 use crate::{docx, Diagnostic, Error, Policy, Report};
 use std::{fs::File, path::Path, time::Instant};
 pub const MAX_HTML_BYTES: usize = crate::html::MAX_HTML_BYTES;
 pub const MAX_JSON_BYTES: usize = crate::html::MAX_JSON_BYTES;
-const PREFIX: &str = "<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><title>FileForge document</title><style>p{white-space:pre-wrap}td{vertical-align:top}</style></head><body>\n";
-const SUFFIX: &str = "</body></html>\n";
-fn append(out: &mut String, value: &str, limit: usize) -> Result<(), Error> {
-    if value.len() > limit.saturating_sub(out.len()) {
-        return Err(Error::security(
-            "DOCX HTML exceeds output byte budget; no HTML emitted",
-        ));
-    }
-    out.push_str(value);
-    Ok(())
-}
-fn paragraph(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
-    append(out, "<p>", limit)?;
-    for ch in text.chars() {
-        let mut bytes = [0; 4];
-        let escaped = match ch {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            '"' => "&quot;",
-            '\'' => "&#39;",
-            '\r' => "&#13;",
-            c if (c as u32) < 0x20 && c != '\n' && c != '\t' => {
-                return Err(Error::security(
-                    "Unsupported HTML control character; no HTML emitted",
-                ));
-            }
-            c => c.encode_utf8(&mut bytes),
-        };
-        append(out, escaped, limit)?;
-    }
-    append(out, "</p>\n", limit)
-}
 fn render(blocks: &[docx::Block], limit: usize) -> Result<String, Error> {
     let mut out = String::new();
     append(&mut out, PREFIX, limit)?;
@@ -43,19 +11,7 @@ fn render(blocks: &[docx::Block], limit: usize) -> Result<String, Error> {
         match block {
             docx::Block::Paragraph { text } => paragraph(&mut out, text, limit)?,
             docx::Block::Table { rows } => {
-                append(&mut out, "<table><tbody>\n", limit)?;
-                for row in rows {
-                    append(&mut out, "<tr>", limit)?;
-                    for cell in row {
-                        append(&mut out, "<td>", limit)?;
-                        for text in cell {
-                            paragraph(&mut out, text, limit)?;
-                        }
-                        append(&mut out, "</td>", limit)?;
-                    }
-                    append(&mut out, "</tr>\n", limit)?;
-                }
-                append(&mut out, "</tbody></table>\n", limit)?;
+                table(&mut out, rows, limit)?;
             }
         }
     }

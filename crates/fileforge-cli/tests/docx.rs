@@ -1088,5 +1088,5 @@ fn docx_html_escape_expansion_is_bounded_before_publication() {
     assert_eq!(json(&out)["publication"]["published"], false);
     assert!(String::from_utf8(out.stdout)
         .unwrap()
-        .contains("DOCX HTML exceeds"));
+        .contains("Office HTML exceeds"));
 }

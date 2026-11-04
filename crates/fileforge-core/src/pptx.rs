@@ -1368,11 +1368,19 @@ pub fn extract_with_selection(
     path: &Path,
     selection: &Selection,
 ) -> ExtractionReport {
+    extract_opened(policy, path, selection, policy.open(path))
+}
+pub(crate) fn extract_opened(
+    policy: &Policy,
+    path: &Path,
+    selection: &Selection,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-pptx-subset";
     let result = (|| {
-        let file = policy.open(path)?;
+        let file = file?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
         let limit = policy.max_bytes.min(MAX_INPUT_BYTES);

@@ -168,3 +168,17 @@ python scripts/check_docs.py
 `--to text` 包含缓存文字，但省略字段来源目录，stderr/JSON 警告说明此限制。需要辨认哪段文字来自缓存时，使用不带 `--to` 的结构报告。原有成功输入的文本表示不变；Slide 新增公开字段，Rust 结构字面量调用方需要更新。此功能不是视觉还原、字段刷新或完整 PowerPoint 内容提取。
 
 字段类型依据 [Microsoft 的 DrawingML fld 说明](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/209a8afb-4ce6-4ad9-ad6b-f18da263502e)，不运行该 SDK 或其他外部解析器。
+
+## PPTX → 独立离线 HTML
+
+`fileforge --root ./inputs convert deck.pptx --format pptx --to html [--slides 1,3-5]` 将同一受限提取子集转换成 UTF-8 独立 HTML。它是**存储文本和简单表格的内容转换**，不是 PowerPoint 渲染、完整演示内容或视觉保真转换。
+
+- 每张返回幻灯片独立 `<section>`，固定生成标题 `Slide N`，明确隐藏页标记为 `Slide N (hidden)`。N 为原始一基页序；源页顺序不变，空白页也保留 section，未选页不插入占位。生成标题不是源文本。
+- 页内按形状 XML 存储顺序输出段落与简单矩形表格，不推断视觉阅读顺序、位置、覆盖关系或实际可见性。表格不发明表头，保留单元格内的多个段落。母版、主题、布局继承、格式、效果、项目符号、编号及真实页面尺寸都不还原；已存储字段缓存可能陈旧且不刷新。
+- 图片只输出固定生成文字 `[Picture N: image content not extracted]`，保留原图片序号，但不输出源 URL、包路径、名称、title 或 alt 描述。不解码、嵌入、导出图片，也不 OCR；图片中的文字因此缺失。HTML 不包含字段来源、关系或其他结构元数据。
+- 源文字只写入转义文本节点，共用 DOCX HTML 的固定离线 CSP 与样式，全部 `& < > " '` 转义，CR 为字符引用，LF/TAB 保留。没有活动外链、脚本、嵌入资源或远程访问。浏览器呈现可能与源文本空白不同，亦不进行 Unicode/终端净化。
+- `--slides` 完全复用提取语法与限制，先完整解析整份演示并执行来源总预算，再筛选输出；不接受重复/重叠索引、逆向范围或越界。它不是隐私边界或解析预算绕过途径。未选页含不支持内容仍整体失败；等价选页写法产生相同字节。
+- 原 4 MiB 输入、ZIP/XML、文本、页数、形状、表格、关系等总预算不变。所有选中页、标题、转义文本和图片占位共同计入 **16 MiB HTML** 上限；JSON **32 MiB**。完整预生成成功才输出/发布；失败不返回部分 HTML。stdout 写入故障仍无法回滚已输出字节。
+- `--json` 返回 `html`、`output_sha256` 与报告；裸 stdout 只有 HTML，警告与 SHA-256 在 stderr。可以配对 `--output-root` / `--output` 使用[现有受限不覆盖发布](atomic-output.md)，文件模式只返回收据而非 HTML。只支持 `--to html`；XLSX 的选表/区域以及 `--value-policy` 参数明确拒绝，非 PPTX 路线也拒绝 `--slides`。
+
+`fileforge --root ./inputs verify deck.pptx --format pptx --to html --slides 1,3-5 --against deck.html --json` 使用与转换相同选页参数重新生成产物，并通过同一个受限已打开源句柄逐字节核对另一文件。匹配退出 0，不同退出 6；同文件身份、读取/解析/预算错误不返回证据。对照产物限 `min(--max-bytes,16 MiB)`。这是可重复字节证据，不是视觉或语义等价保证，不会执行渲染或修改文件，也不是锁定快照。不同选择若恰巧生成相同字节，检查仍只证明字节一致，不证明请求身份。

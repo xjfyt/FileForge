@@ -1005,3 +1005,231 @@ fn cached_field_budget_cannot_be_bypassed_by_slide_selection() {
     assert_eq!(out.status.code(), Some(4));
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn offline_html_sections_selection_and_verify_are_deterministic() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = shape("雪😀&lt;script&gt;&amp;&quot;&#13;&#10;&#9;");
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&parts(&[
+            (&first, false),
+            ("", true),
+            (&shape("third"), false),
+        ])),
+    )
+    .unwrap();
+    let selected = run(
+        dir.path(),
+        &[
+            "convert", "x", "--format", "pptx", "--to", "html", "--slides", "2,1",
+        ],
+    );
+    assert_eq!(selected.status.code(), Some(0), "{:?}", selected);
+    let html = String::from_utf8(selected.stdout.clone()).unwrap();
+    assert!(html.find("Slide 1").unwrap() < html.find("Slide 2 (hidden)").unwrap());
+    assert!(html.contains("雪😀&lt;script&gt;&amp;&quot;&#13;\n\t"));
+    assert!(html.contains("<section>\n<h1>Slide 2 (hidden)</h1>\n</section>"));
+    assert!(!html.contains("third"));
+    assert!(String::from_utf8_lossy(&selected.stderr).contains("pptx_html_subset"));
+    assert!(String::from_utf8_lossy(&selected.stderr).contains("not a privacy boundary"));
+    let structured = json(&run(
+        dir.path(),
+        &[
+            "--json", "convert", "x", "--format", "pptx", "--to", "html", "--slides", "1-2",
+        ],
+    ));
+    assert_eq!(structured["html"], html);
+    assert_eq!(
+        structured["output_sha256"],
+        fileforge_core::sha256_bytes(&selected.stdout)
+    );
+    std::fs::write(dir.path().join("out.html"), &selected.stdout).unwrap();
+    for (slides, expected) in [("1-2", 0), ("2,1", 0), ("1", 6), ("3", 6)] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "verify",
+                "x",
+                "--format",
+                "pptx",
+                "--to",
+                "html",
+                "--slides",
+                slides,
+                "--against",
+                "out.html",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(expected));
+        assert_eq!(json(&out)["verification"]["matches"], expected == 0);
+    }
+    let no_selector = run(
+        dir.path(),
+        &["convert", "x", "--format", "pptx", "--to", "html"],
+    );
+    assert!(String::from_utf8(no_selector.stdout)
+        .unwrap()
+        .contains("Slide 3"));
+    for spec in ["0", "4", "1,1", "", "3-1"] {
+        let out = run(
+            dir.path(),
+            &[
+                "convert", "x", "--format", "pptx", "--to", "html", "--slides", spec,
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn offline_html_picture_placeholder_and_table_do_not_leak_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&picture_parts(
+            "SECRET&lt;script&gt;https://evil.invalid/image",
+        )),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &["convert", "x", "--format", "pptx", "--to", "html"],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let html = String::from_utf8(out.stdout).unwrap();
+    assert!(html.contains("[Picture 1: image content not extracted]"));
+    for forbidden in ["SECRET", "evil.invalid", "<img", "src=", "<script", "href="] {
+        assert!(!html.contains(forbidden));
+    }
+    let table = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1"/><a:gridCol w="1"/></a:tblGrid><a:tr h="1"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>A</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>B</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"#;
+    std::fs::write(dir.path().join("x"), archive(&parts(&[(table, false)]))).unwrap();
+    let out = run(
+        dir.path(),
+        &["convert", "x", "--format", "pptx", "--to", "html"],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let html = String::from_utf8(out.stdout).unwrap();
+    assert!(html.contains("<table><tbody>"));
+    assert!(html.contains("<td><p>"));
+}
+
+#[test]
+fn offline_html_selection_does_not_bypass_errors_and_invalid_routes_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&parts(&[(&shape("good"), false), ("<p:unknown/>", false)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "convert", "x", "--format", "pptx", "--to", "html", "--slides", "1",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(json(&out)["html"].is_null());
+    for extra in [
+        vec!["--to", "csv"],
+        vec!["--to", "tsv"],
+        vec!["--to", "html", "--sheet", "s"],
+        vec!["--to", "html", "--range", "A1"],
+        vec!["--to", "html", "--value-policy", "preserve"],
+    ] {
+        let mut args = vec!["convert", "missing", "--format", "pptx"];
+        args.extend(extra);
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+    }
+    for format in ["docx", "csv", "tsv", "xlsx"] {
+        for command in ["convert", "verify"] {
+            let mut args = vec![
+                command, "missing", "--format", format, "--to", "html", "--slides", "1",
+            ];
+            if command == "verify" {
+                args.extend(["--against", "missing2"]);
+            }
+            assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+        }
+    }
+}
+
+#[test]
+fn offline_html_escaped_bytes_share_one_output_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "'".repeat(60_000);
+    let paragraphs = format!("<a:p><a:r><a:t>{text}</a:t></a:r></a:p>").repeat(57);
+    let body = shape("replace").replace("<a:p><a:r><a:t>replace</a:t></a:r></a:p>", &paragraphs);
+    let data = archive(&parts(&[(&body, false)]));
+    assert!(data.len() < 4 * 1024 * 1024);
+    std::fs::write(dir.path().join("x"), data).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "convert", "x", "--format", "pptx", "--to", "html"],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(json(&out)["html"].is_null());
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("Office HTML exceeds"));
+}
+
+#[test]
+fn offline_html_file_output_is_exact_and_never_overwrites() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        archive(&parts(&[(&shape("雪 &amp; safe"), false)])),
+    )
+    .unwrap();
+    let raw = run(
+        dir.path(),
+        &["convert", "deck", "--format", "pptx", "--to", "html"],
+    );
+    assert!(raw.status.success());
+    let args = [
+        "--json",
+        "convert",
+        "deck",
+        "--format",
+        "pptx",
+        "--to",
+        "html",
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "out.html",
+    ];
+    let out = run(dir.path(), &args);
+    let value = json(&out);
+    let destination = dir.path().join("out.html");
+    assert!(value.get("html").is_none());
+    assert!(!value["warnings"].as_array().unwrap().is_empty());
+    if destination.exists() {
+        assert_eq!(value["publication"]["published"], true);
+        let state = value["publication"]["state"].as_str().unwrap();
+        assert!(matches!(state, "published" | "published_not_durable"));
+        assert_eq!(
+            out.status.code(),
+            Some(if state == "published" { 0 } else { 1 })
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), raw.stdout);
+        assert_eq!(
+            value["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&raw.stdout)
+        );
+        let collision = run(dir.path(), &args);
+        assert!(!collision.status.success());
+        assert_eq!(json(&collision)["publication"]["published"], false);
+        assert_eq!(std::fs::read(destination).unwrap(), raw.stdout);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(value["publication"]["published"], false);
+        assert_eq!(value["publication"]["state"], "not_published");
+        assert!(value["publication"]["sha256"].is_null());
+    }
+}
