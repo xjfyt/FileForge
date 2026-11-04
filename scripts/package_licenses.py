@@ -117,16 +117,28 @@ def collect(target: str, flavor: str, output: Path) -> list[str]:
             data = path.read_bytes()
             dest.write_bytes(data)
             rust_inventory[relative.as_posix()] = sha(data)
-    for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
-        path = ROOT / name
-        expected = policy['project_license_sha256'].get(name)
-        if not expected or not path.is_file() or sha(path.read_bytes()) != expected:
-            errors.append(f'Project license text has not been approved and pinned: {name}')
-        else:
-            (output / name).write_bytes(path.read_bytes())
+    # The owner chose a private project without an open-source license. Do not
+    # fabricate a project grant or require MIT/Apache files to clear this gate.
+    if policy.get('schema') != 2:
+        errors.append('Unsupported project distribution policy schema')
+    project = policy.get('project', {})
+    if project.get('mode') != 'private-no-project-license':
+        errors.append('Project policy must reflect the private, no-project-license decision')
+    for package in metadata['packages']:
+        if package['id'] not in metadata['workspace_members']:
+            continue
+        if package.get('license') or package.get('license_file'):
+            errors.append(f'Unexpected project license declaration: {package["name"]}')
+        if package.get('publish') != []:
+            errors.append(f'Project crate publication must remain disabled: {package["name"]}')
+    approval = project.get('distribution_approval', {})
+    record = approval.get('approval_record')
+    if (approval.get('approved') is not True
+            or not isinstance(record, str) or not record.strip()):
+        errors.append('Binary distribution has no recorded owner approval; a private repository is not distribution authorization')
     errors.extend(policy['unresolved_common'])
     errors.extend(policy['unresolved_targets'].get(target, ['Target distribution review missing']))
-    report = dict(schema=1, target=target, flavor=flavor,
+    report = dict(schema=2, target=target, flavor=flavor, project_policy=project,
                   cargo_lock_sha256=sha((ROOT / 'Cargo.lock').read_bytes()),
                   rustc=run('rustc', '-vV').strip(), rust_files=rust_inventory,
                   packages=report_packages, distribution_allowed=not errors, blockers=errors)

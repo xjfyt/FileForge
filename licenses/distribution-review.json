@@ -1,6 +1,12 @@
 {
-  "schema": 1,
-  "project_license_sha256": {},
+  "schema": 2,
+  "project": {
+    "mode": "private-no-project-license",
+    "distribution_approval": {
+      "approved": false,
+      "approval_record": null
+    }
+  },
   "unresolved_common": [
     "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review."
   ],

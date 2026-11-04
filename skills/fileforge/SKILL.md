@@ -1,6 +1,6 @@
 ---
 name: fileforge
-description: Use the FileForge CLI for bounded file inspection, stored Office text or cell extraction, explicit CSV/TSV-to-HTML and XLSX table conversion, and exact artifact verification. Not for PDF conversion, rendering, OCR, or general Office editing.
+description: Use the FileForge CLI for bounded file inspection, stored Office text or cell extraction, explicit CSV/TSV re-encoding or HTML conversion and XLSX table conversion, and exact artifact verification. Not for PDF conversion, rendering, OCR, or general Office editing.
 ---
 
 # FileForge
@@ -14,7 +14,7 @@ Run `fileforge --json capabilities` and the relevant subcommand's `--help` again
 - `inspect` probes a regular file; `--sha256` optionally hashes its full bytes.
 - `batch` inspects explicit paths only, preserving their order.
 - `extract --format csv|tsv|xlsx|docx|pptx` returns the supported stored-data subset.
-- `convert` supports CSV/TSV → HTML and one explicitly selected XLSX sheet → CSV/TSV/HTML only.
+- `convert` supports CSV/TSV → CSV/TSV/HTML and one explicitly selected XLSX sheet → CSV/TSV/HTML only.
 - `plan` validates explicit CSV/TSV → HTML without publishing; it does not validate XLSX conversion and is not a converter.
 - `verify` regenerates a supported table conversion and compares an existing artifact byte-for-byte. It does not compare arbitrary equivalent documents.
 

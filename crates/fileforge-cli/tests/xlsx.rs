@@ -858,7 +858,7 @@ fn xlsx_conversion_options_fail_before_open_and_sheet_errors_are_reported() {
             "--value-policy",
             "preserve",
         ],
-        vec!["--format", "csv", "--to", "csv"],
+        vec!["--format", "csv", "--to", "csv", "--range", "A1"],
     ] {
         let args = [vec!["convert", "missing"], options].concat();
         let raw = run(dir.path(), &args);

@@ -130,7 +130,16 @@ fn route_options_are_explicit_and_rejected_before_reading() {
     for options in [
         vec!["--to", "html", "--against", "missing"],
         vec!["--format", "csv", "--to", "html"],
-        vec!["--format", "csv", "--to", "tsv", "--against", "missing"],
+        vec![
+            "--format",
+            "csv",
+            "--to",
+            "tsv",
+            "--against",
+            "missing",
+            "--sheet",
+            "X",
+        ],
         vec![
             "--format",
             "tsv",

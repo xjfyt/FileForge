@@ -29,7 +29,7 @@
 
 ### 1、页数与单流限制不等于总资源预算
 
-[pdf-inspector `src/lib.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/lib.rs) 第 4370–4389 行设置每流 8 MiB 解压预算，其注释明确指出 lopdf 会在加载阶段提前展开所有 object streams。第 4338–4367 行检查可读页数，但部分对象缺失仅产生启发式警告，文档仍可返回成功。
+[pdf-inspector `src/lib.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/lib.rs) 第 4370–4389 行将加载阶段 object/xref streams 的单流解压预算设为 8 MiB，另有部分 CMap/字体检查路径显式复用该上限；它不是所有 PDF 流解码的统一上限，也不是文档累计预算。其注释明确指出 lopdf 会在加载阶段提前展开所有 object streams。第 4338–4367 行检查可读页数，但部分对象缺失仅产生启发式警告，文档仍可返回成功。
 
 [pdf-inspector `src/extractor/mod.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/extractor/mod.rs) 第 337–350 行先完整加载文档、构造字体映射，再把 `page_filter` 交给文本提取。页选择不是解析前的总对象、总解压或总分配限制。
 
@@ -53,7 +53,7 @@
 
 ### 4、超限可能表现为成功的空页
 
-[pdf-inspector `src/extractor/content_decode.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/extractor/content_decode.rs) 第 13–20 行定义 1,000,000 个操作与 64 MiB 页内容上限。
+[pdf-inspector `src/extractor/content_decode.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/extractor/content_decode.rs) 第 13–20 行定义 1,000,000 个操作上限与传给 lopdf 的 64 MiB 页内容预算。后者不是返回缓冲区的精确字节上限：[lopdf `src/document.rs`](https://docs.rs/crate/lopdf/0.45.0/source/src/document.rs) 第 631–662 行按剩余预算解码各流，但第 659 行在检查之外为每个接受的流追加换行，因此返回内容可能超过预算值；predictor 中间分配也不直接受该值约束。
 
 [pdf-inspector `src/extractor/content_stream.rs`](https://docs.rs/crate/pdf-inspector/1.25.2/source/src/extractor/content_stream.rs) 第 581–625 行在页内容读取失败或操作数超限时记录警告，然后返回 `Ok` 的空集合。调用者若只检查整体退出状态或最终字符串非空，可能把混合文档中缺失页面的结果当作完整提取。日志不是结构化的逐页完整性证据。
 

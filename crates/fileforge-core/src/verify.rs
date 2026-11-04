@@ -1,6 +1,8 @@
 //! Read-only exact-byte checks against deterministic table conversion output.
 //! This is reproducibility evidence, not semantic equivalence or Office validation.
-use crate::{delimited, html, xlsx, xlsx_table, Diagnostic, Error, Policy, Report};
+use crate::{
+    delimited, delimited_table, html, xlsx, xlsx_table, Diagnostic, Error, Policy, Report,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -16,6 +18,11 @@ pub const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 pub enum Route {
     DelimitedHtml {
         format: delimited::Delimiter,
+    },
+    Delimited {
+        format: delimited::Delimiter,
+        target: delimited::Delimiter,
+        value_policy: delimited_table::ValuePolicy,
     },
     Xlsx {
         selection: xlsx::Selection,
@@ -159,6 +166,21 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
         let (converted_report, expected) = match route {
             Route::DelimitedHtml { format } => {
                 html::convert_opened(policy, source, *format, Ok(source_file))
+            }
+            Route::Delimited {
+                format,
+                target,
+                value_policy,
+            } => {
+                let r = delimited_table::convert_opened(
+                    policy,
+                    source,
+                    *format,
+                    *target,
+                    *value_policy,
+                    Ok(source_file),
+                );
+                (r.report, r.conversion.map(|c| c.content))
             }
             Route::Xlsx {
                 selection,

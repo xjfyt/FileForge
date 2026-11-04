@@ -1,6 +1,46 @@
 {
-  "source_context": "9005f26 plus current workspace documentation; actual code and contracts are authoritative",
+  "source_context": "Current panorama/architecture reviewed against c867a52 and CSV/TSV conversion workspace; flow retained after visual review. Historical assets preserve prior baseline and prompts. Actual code and contracts are authoritative.",
   "assets": [
+    {
+      "file": "images/01-fileforge-panorama-v2.png",
+      "sha256": "20d1fb83f6d2adaae4e96deaf79767173bf52b346fda4b263e8583ecc97055b4",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "c867a52426232df82ae0f04a24856e71ef39e34e plus reviewed CSV/TSV conversion workspace changes",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed text and arrows; not test evidence",
+      "prompt": "Use case: infographic-diagram. 为 FileForge 私有 Rust 文件工具项目的 GitHub README 生成一张专业产品能力全景图。白底，深蓝标题，蓝青绿色分区，少量橙色虚线规划区域，横向16:9，中文字清晰、留白充足，无开源或许可证标识。标题“FileForge 产品能力全景图”。左边“本地文件”箭头指向中央FileForge；中央并列四块“格式探测”“文档文本子集”“表格转换”“精确字节核对”；右边产物集合写“JSON · 文本 · Markdown”“HTML · CSV · TSV”，集合表示不同命令的输出，不画任意互转。下方分开三条明确区域：绿色“已提供：Agent Skill”；蓝色“实验性：只读 MCP · 受限文件输出”；橙色虚线“尚未实现：PDF 正文提取 · Office 渲染 · OCR”。底注“子集提取不等于完整还原”。只读 MCP 不是通用提取或转换服务，不把MCP/Skill画为规划中。不添加其他能力，不画GUI或云服务。"
+    },
+    {
+      "file": "images/02-fileforge-architecture-v2.png",
+      "sha256": "ecc6a6bdb00566dade9756587d8aa1c2156fc1a529de38c8c6dd6a268f589533",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "c867a52426232df82ae0f04a24856e71ef39e34e plus reviewed CSV/TSV conversion workspace changes",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed text and arrows; not test evidence",
+      "prompt": "Use case: infographic-diagram. 为 FileForge 私有 Rust 项目 GitHub README 生成专业软件架构图。白底、深蓝青绿色、横向16:9、清楚准确的中文。标题“FileForge 软件架构”。顶部两个独立入口并排：“CLI 命令行”“可选只读 MCP”，各有向下箭头进入中央大框“Rust 核心”；在MCP入口框内小字“仅能力查询 / 探测 / 规划”。中央核心并列四格“路径与预算”“探测与子集解析”“表格转换与字节核对”“报告”，并列职责不要画串行流水线。左侧“本地输入文件”箭头向右进入核心。右侧从核心出来箭头到“CLI 标准输出 / 受限文件输出”，不要从 MCP 直接连接文件输出。MCP框旁注明“默认关闭 · 显式输入根”。在 CLI 上方或旁边独立小标签“Agent Skill：用法指导”，用虚线指向CLI，不能作为运行时核心。底部独立虚线框“隔离提取监督器：实验，未接入主链路”，绝不连到核心主流程。底注“MCP 不开放提取、转换或文件发布”。无GUI、云服务、开源或许可证图标。箭头方向准确，不新增未实现能力。"
+    },
+    {
+      "file": "images/03-convert-verify-flow.png",
+      "sha256": "afef14e39e73c8f9dee1ca5163c5bc10b035702d2331cf40b2178e831afa85e3",
+      "width": 1672,
+      "height": 941,
+      "generated_date": "2026-11-04",
+      "source_baseline": "9005f26",
+      "generator_tool": "image_gen.imagegen",
+      "model_id": null,
+      "status": "illustrative; visually reviewed; not test evidence",
+      "prompt": "绘制 FileForge 表格转换与校验流程图，白底深蓝青色，横向16:9，中文准确。上方主线从左到右：输入与明确选项 → 安全打开 → 有界解析 → 生成完整内容 → 输出到 stdout 或 实验性文件发布。下方独立泳道：相同选项重新生成 → 与候选文件逐字节比较 → 一致 / 不一致。底部小字“校验字节一致，不代表视觉或语义等价”。虚线标注“Office 渲染：规划中”。不展示不存在的功能。",
+      "reviewed_date": "2026-11-04",
+      "reviewed_against": "c867a52 plus CSV/TSV conversion workspace; retained unchanged"
+    }
+  ],
+  "historical_assets": [
     {
       "file": "images/01-fileforge-panorama.png",
       "sha256": "c5f299d1a1f923eaaebf1586d994a4e9e4f564eaf94ce903a974c4e3b2a4a0a3",
@@ -24,18 +64,6 @@
       "model_id": null,
       "status": "illustrative; visually reviewed; not test evidence",
       "prompt": "制作 FileForge 当前软件架构图，白底、深蓝青色、横向16:9，中文清晰。布局为左右流向：最左框写“本地输入文件”，其右箭头明确指向中央大框“Rust 核心”；顶部框“CLI 命令行”箭头向下指向同一中央核心；核心分为并列四格“安全路径与预算”“探测与解析”“表格转换与校验”“报告”；核心右侧箭头指向“标准输出 / 实验性文件输出”。下方独立虚线框“提取进程监督实验：未接入主链路”，不要连接到主流程。严格保证箭头从本地输入文件指向核心，而非反方向；不画额外箭头、GUI或云服务。"
-    },
-    {
-      "file": "images/03-convert-verify-flow.png",
-      "sha256": "afef14e39e73c8f9dee1ca5163c5bc10b035702d2331cf40b2178e831afa85e3",
-      "width": 1672,
-      "height": 941,
-      "generated_date": "2026-11-04",
-      "source_baseline": "9005f26",
-      "generator_tool": "image_gen.imagegen",
-      "model_id": null,
-      "status": "illustrative; visually reviewed; not test evidence",
-      "prompt": "绘制 FileForge 表格转换与校验流程图，白底深蓝青色，横向16:9，中文准确。上方主线从左到右：输入与明确选项 → 安全打开 → 有界解析 → 生成完整内容 → 输出到 stdout 或 实验性文件发布。下方独立泳道：相同选项重新生成 → 与候选文件逐字节比较 → 一致 / 不一致。底部小字“校验字节一致，不代表视觉或语义等价”。虚线标注“Office 渲染：规划中”。不展示不存在的功能。"
     }
   ]
 }

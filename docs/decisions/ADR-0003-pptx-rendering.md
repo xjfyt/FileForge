@@ -16,7 +16,7 @@
 
 ## 二、DeckCraft 的已知边界
 
-只读源码检查显示独立的 PPTX/model/fonts/text/render/pdf crate，CPU 渲染与 OpenType shaping；工作区声明 MIT OR Apache-2.0、Rust 1.95，并有固定 git craft-libs、Krilla patch 与 egui fork。应先固定提交，执行独立 headless POC，再决定最小库集成范围，不整体引入 GUI/更新/MCP 功能。上游平台声明不能代替本项目平台实测。[清单](https://raw.githubusercontent.com/storytold/deckcraft/main/Cargo.toml)、[CLI](https://raw.githubusercontent.com/storytold/deckcraft/main/apps/deckcraft-cli/src/help.rs)
+只读源码检查显示独立的 PPTX/model/fonts/text/render/pdf crate，CPU 渲染与 OpenType shaping；DeckCraft 上游工作区声明 MIT OR Apache-2.0、Rust 1.95，并有固定 git craft-libs、Krilla patch 与 egui fork。应先固定提交，执行独立 headless POC，再决定最小库集成范围，不整体引入 GUI/更新/MCP 功能。上游平台声明不能代替本项目平台实测。[清单](https://raw.githubusercontent.com/storytold/deckcraft/main/Cargo.toml)、[CLI](https://raw.githubusercontent.com/storytold/deckcraft/main/apps/deckcraft-cli/src/help.rs)
 
 - 当前 PDF 导出是每页栅格图叠加不可见可搜索文本层，默认 200 DPI；不能宣传全矢量 PDF。需验证放大、打印、体积及文本层位置。[实现](https://raw.githubusercontent.com/storytold/deckcraft/main/crates/pdf/src/lib.rs)
 - 未设置 `CRAFT_FONTS_DIR` 时 craft-fonts 构建输入为空；内嵌构建排除 Source Han Sans/Serif、Noto Sans CJK SC 等指定家族。另有系统/用户字体与 cluster fallback，因此不能据此断言不支持中文；必须固定并验证实际中文字库、替代与嵌入策略。[字体模块](https://raw.githubusercontent.com/storytold/deckcraft/main/crates/fonts/src/lib.rs)、[构建逻辑](https://raw.githubusercontent.com/storytold/deckcraft/main/crates/fonts/build.rs)

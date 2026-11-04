@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "strict_status": "sandbox_unavailable",
+  "untrusted_documents_allowed": false,
+  "parser_executed": false,
+  "namespace_setup_attempted": false,
+  "network_probe_attempted": false,
+  "cgroup_setup_attempted": false,
+  "scope": "Fixed original synthetic Python snippets only; NOT a production launcher",
+  "observations": {
+    "address_space": {
+      "limit_bytes": 67108864,
+      "allocation_bytes": 134217728,
+      "result": "MemoryError"
+    },
+    "single_file": {
+      "limit_bytes": 4096,
+      "observed_size_bytes": 4096,
+      "error": "EFBIG"
+    },
+    "filesystem_negative_control": {
+      "host_sentinel_readable": true,
+      "filesystem_isolation": false,
+      "meaning": "Limits and environment cleanup do not restrict host paths"
+    },
+    "descriptor_cleanup": {
+      "synthetic_inheritable_pipe_leaked": false
+    },
+    "environment_keys": [
+      "LANG",
+      "PATH"
+    ],
+    "wall_deadline": {
+      "deadline_seconds": 0.2,
+      "observed_seconds": 0.201,
+      "leader_reaped": true,
+      "scope": "Owned synthetic leader/process group only; no escaped-descendant or parent-death proof"
+    },
+    "log_budget": {
+      "retained_limit_bytes": 8192,
+      "retained_bytes": 8192,
+      "observed_bytes_before_kill": 12288,
+      "read_chunk_bytes": 4096,
+      "leader_reaped": true,
+      "scope": "Supervisor byte storage only; kernel pipe buffering and descendant resources are not bounded here"
+    }
+  },
+  "limitations": [
+    "RLIMIT_AS is per-process virtual address space, not aggregate memory/RSS/swap control",
+    "RLIMIT_FSIZE is per regular file, not total disk/tmpfs/inode control",
+    "Process-group termination cannot contain setsid/double-fork escapes or prove parent-death cleanup",
+    "No filesystem or network isolation, seccomp profile, cgroup delegation, or malicious-process testing",
+    "Synthetic host sentinel remains readable; untrusted documents MUST NOT be processed"
+  ],
+  "observed_date": "2026-11-04",
+  "observed_architecture": "x86_64"
+}

@@ -67,7 +67,7 @@ fn fail(report: &mut Report, error: Error) {
 }
 // Conservative screening, not a universal guarantee across spreadsheet importers.
 // Quoting alone does not prevent formulas. Never silently prefix or change text.
-fn formula_like(text: &str) -> bool {
+pub(crate) fn formula_like(text: &str) -> bool {
     let trimmed = text.trim_start_matches(|c: char| {
         c.is_whitespace()
             || c.is_control()

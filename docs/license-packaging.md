@@ -1,9 +1,16 @@
 # Binary notice collection and distribution gate
 
-The workspace declares `MIT OR Apache-2.0`. That Cargo field is not a substitute
-for an approved project license grant, original third-party notices, or a review
-of native runtime redistribution requirements. Build/test success is likewise
-not distribution approval.
+FileForge currently remains a private project, is not being released as open
+source, and has no project license selected or granted. The previous
+`MIT OR Apache-2.0` workspace declaration has been removed; every project crate
+uses `publish = false` directly or through workspace inheritance. No project
+license text is being added. GitHub reported `xjfyt/FileForge` as `PRIVATE` on
+2026-11-04; repository visibility is a service setting and must be rechecked
+before sharing rather than inferred from this document.
+
+Third-party dependencies retain their own licenses and original notices. Private
+repository visibility does not remove those obligations or authorize binary
+distribution. Build/test success is likewise not distribution approval.
 
 ## Current status
 
@@ -14,8 +21,11 @@ the gate. Artifact access is still access to a copy of a binary.
 
 `licenses/distribution-review.json` records the outstanding decisions:
 
-- Project license texts and attribution must be approved and their exact SHA-256
-  values pinned. Do not invent a copyright owner from a repository account name.
+- The project mode is `private-no-project-license`. Binary distribution requires
+  separate, recorded owner approval; the committed approval is currently false.
+  This is not an outstanding request to choose an open-source license. Do not
+  invent a license, copyright owner, or permission from the repository name or
+  its private status.
 - Source-embedded notices and other bundled code need a complete review. Named
   license files alone are not proof of coverage. Four concrete inline notices
   already found are preserved: futures-channel's Dmitry Vyukov queue license,
@@ -66,8 +76,11 @@ The collector:
 5. Copies the installed Rust toolchain's `COPYRIGHT-library.html` and referenced
    `licenses/` directory, recording their hashes and `rustc -vV`. These inputs
    are from the selected toolchain, not regenerated license approximations.
-6. Copies approved hash-pinned project texts, then applies the unresolved-review
-   gate. It records the graph, Cargo.lock hash, toolchain and status in JSON.
+6. Verifies that workspace crates carry no project license declaration and
+   remain non-publishable. It checks the private-project policy and a separate
+   recorded distribution approval, then applies all unresolved third-party and
+   target-runtime review gates. It does not create or copy a project license.
+   It records that policy, the graph, Cargo.lock hash, toolchain and status in JSON.
 
 All copied bytes are deterministic for the same lockfile, target, feature flavor,
 source archives, policy and toolchain. Archive timestamps/reproducible executable
@@ -101,9 +114,12 @@ require a separate reviewed inventory and license decision first.
 
 Only clear a distribution-review blocker after recording the evidence for its
 resolution here (or in a linked review document), not merely to make CI green.
-After project approval, pin both exact approved project-license files. Native
-runtime decisions are target-specific; approval on Linux is not Windows/macOS
-approval.
+Do not clear the project-distribution approval merely because the owner chose
+private status or no project license. Record any later explicit distribution
+permission and its scope before changing the approval policy or enabling binary
+archives. Native runtime decisions are target-specific; approval on Linux is
+not Windows/macOS approval. No current policy grants permission to publish the
+repository or Cargo packages.
 
 ## Tests
 
@@ -112,8 +128,10 @@ python scripts/test_package_licenses.py
 ```
 
 The offline synthetic tests cover original-byte preservation and rejection of
-pending review, archive/notice tampering, unknown dependencies, missing project
-or Rust notices, missing target review and stale output. Real metadata checks
+pending review, archive/notice tampering, unknown dependencies, missing owner
+approval/evidence, unexpected project license declarations, enabled project
+crate publishing, old policy schemas, missing Rust notices, missing target
+review and stale output. Real metadata checks
 also run separately against all twelve target/flavor combinations. Expected
 failure while the review policy is unresolved is a successful safety test, not
 a completed distribution review.

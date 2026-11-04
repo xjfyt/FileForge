@@ -203,7 +203,7 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 ## 十五、确定性转换产物核对
 
-`verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。仅支持 CSV/TSV → HTML，以及明确选择单张 XLSX 工作表的 CSV/TSV/HTML。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
+`verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。支持 CSV/TSV → CSV/TSV/HTML，以及明确选择单张 XLSX 工作表的 CSV/TSV/HTML。CSV/TSV 重新编码保留解码字符串及不齐行，固定全字段引用与 CRLF 记录；详见[重新编码契约](delimited-conversion.md)。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
 
 这不是通用 HTML/CSV/TSV 有效性检查，不是语义等价、视觉保真、Office 兼容性、来源认证或安全认证。即使两个文件显示完全一样，换行、引号、空白、编码/BOM 或标记写法不同也会不匹配。候选文件不按 HTML/CSV 重新解析。不同 FileForge 版本的输出也不保证字节稳定。
 
@@ -217,7 +217,7 @@ JSON 增加原生路径表示的 `against` 与 `verification`。完整比较后�
 
 文件未加锁、未原子快照化。固定句柄只能固定对象，不能阻止内容改写；读取期间的字节可能并不对应任何一个瞬时完整版本。匹配只能说明两次观察得到的生成/候选字节相同，不证明文件此后不变，也不证明打开时或结束时的完整文件一致。无硬超时或取消保证，慢文件系统仍可能阻塞。
 
-CLI `verify` 必须提供 `--format`、`--to`、`--against`。CSV/TSV 仅接受 `--to html`，不可使用 XLSX 选择/值策略选项；XLSX 必须使用 `--sheet NAME` 或 `--sheet-index N`，可加 `--range` 和 `--value-policy reject-formula-like|preserve`。不接受 convert 的文件发布参数。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。
+CLI `verify` 必须提供 `--format`、`--to`、`--against`。CSV/TSV 接受 `--to csv|tsv|html`，不可使用 XLSX 选择选项；CSV/TSV 输出可用 `--value-policy`，HTML 输出不可使用该选项；XLSX 必须使用 `--sheet NAME` 或 `--sheet-index N`，可加 `--range` 和 `--value-policy reject-formula-like|preserve`。不接受 convert 的文件发布参数。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。
 
 ## 十六、可选只读 MCP 适配器
 

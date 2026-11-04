@@ -32,11 +32,10 @@ class LicenseGateTests(unittest.TestCase):
         self.record = dict(name='example', version='1.0.0', license='MIT', source='registry+test',
                            archive_sha256=digest, files={'LICENSE': licenses.sha(b'Exact fixture license\n')})
         self.save_inventory()
-        self.policy = dict(project_license_sha256={}, unresolved_common=[],
-                           unresolved_targets={'x86_64-unknown-linux-gnu': []})
-        for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
-            (self.root / name).write_bytes(b'fixture')
-            self.policy['project_license_sha256'][name] = licenses.sha(b'fixture')
+        self.policy = dict(schema=2, project={
+            'mode': 'private-no-project-license',
+            'distribution_approval': {'approved': True, 'approval_record': 'synthetic-test-only'}},
+            unresolved_common=[], unresolved_targets={'x86_64-unknown-linux-gnu': []})
         self.save_policy()
         docs = self.root / 'sysroot/share/doc/rust'
         (docs / 'licenses').mkdir(parents=True)
@@ -107,9 +106,36 @@ class LicenseGateTests(unittest.TestCase):
         self.metadata['packages'][0]['version'] = '2.0.0'
         self.assertIn('Missing source license inventory', '\n'.join(self.collect()))
 
-    def test_missing_project_license_blocks(self):
-        (self.root / 'LICENSE-MIT').unlink()
-        self.assertIn('Project license', '\n'.join(self.collect()))
+    def test_private_project_needs_no_invented_license_text(self):
+        self.assertEqual(self.collect(), [])
+        self.assertFalse((self.output / 'LICENSE-MIT').exists())
+        self.assertFalse((self.output / 'LICENSE-APACHE').exists())
+
+    def test_private_status_alone_never_authorizes_distribution(self):
+        self.policy['project']['distribution_approval']['approved'] = False
+        self.save_policy()
+        self.assertIn('no recorded owner approval', '\n'.join(self.collect()))
+
+    def test_missing_approval_evidence_blocks(self):
+        self.policy['project']['distribution_approval']['approval_record'] = None
+        self.save_policy()
+        self.assertIn('no recorded owner approval', '\n'.join(self.collect()))
+
+    def test_old_open_license_policy_is_rejected(self):
+        self.policy['schema'] = 1
+        self.save_policy()
+        self.assertIn('Unsupported project distribution policy schema', self.collect())
+
+    def test_project_license_declaration_blocks(self):
+        self.metadata['workspace_members'] = ['example-id']
+        self.metadata['packages'][0]['publish'] = []
+        self.assertIn('Unexpected project license declaration', '\n'.join(self.collect()))
+
+    def test_project_crate_publishing_must_stay_disabled(self):
+        self.metadata['workspace_members'] = ['example-id']
+        self.metadata['packages'][0]['license'] = None
+        self.metadata['packages'][0]['publish'] = None
+        self.assertIn('publication must remain disabled', '\n'.join(self.collect()))
 
     def test_missing_rust_notice_blocks(self):
         (self.root / 'sysroot/share/doc/rust/COPYRIGHT-library.html').unlink()

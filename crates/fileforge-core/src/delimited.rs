@@ -18,10 +18,16 @@ pub enum Delimiter {
     Tsv,
 }
 impl Delimiter {
-    fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         match self {
             Self::Csv => b',',
             Self::Tsv => b'\t',
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Csv => "csv",
+            Self::Tsv => "tsv",
         }
     }
 }

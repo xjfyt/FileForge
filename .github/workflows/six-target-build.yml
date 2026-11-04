@@ -60,7 +60,7 @@ jobs:
             binary: fileforge.exe
     env:
       RUST_VERSION: 1.98.1
-      # Keep binary distribution paused until the owner decision and review are complete.
+      # Keep binary distribution paused until explicit owner distribution approval and review are complete.
       DISTRIBUTION_ENABLED: "false"
       BUILD_FLAVOR: ${{ matrix.flavor.name }}
       ARTIFACT_PREFIX: ${{ matrix.flavor.artifact_prefix }}
@@ -245,7 +245,7 @@ jobs:
           report_path = pathlib.Path('dist/licenses/license-audit.json')
           report = json.loads(report_path.read_text()) if report_path.is_file() else {}
           paused = os.environ['DISTRIBUTION_ENABLED'] != 'true'
-          lines = ['Binary archive/upload: PAUSED pending owner license decision and redistribution review.' if paused else 'Binary distribution requested; packaging still requires successful license verification.']
+          lines = ['Binary archive/upload: PAUSED pending owner distribution approval and redistribution review.' if paused else 'Binary distribution requested; packaging still requires successful license verification.']
           lines += ['License review: ' + ('cleared' if report.get('distribution_allowed') is True else 'blocked or unavailable')]
           lines += ['- ' + item for item in report.get('blockers', [])]
           text = '\n'.join(lines) + '\n'

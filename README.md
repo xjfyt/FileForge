@@ -1,6 +1,10 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；另提供显式 CSV/TSV → HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A 的部分骨架：只读探测与转换规划**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；另提供显式 CSV/TSV → CSV/TSV/HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
+
+[![FileForge 产品能力全景：已实现子集、实验性能力与尚未实现的方向](docs/assets/images/01-fileforge-panorama-v2.png)](docs/assets/images/01-fileforge-panorama-v2.png)
+
+> **一图认识 FileForge**：本地文件经过明确路线处理，返回报告或指定产物；不是任意格式互转。Agent Skill 已提供，只读 MCP 和受限文件输出仍为实验性能力。PDF 正文提取、Office 渲染与 OCR 尚未进入主产品。点击图片可查看原图。
 
 <a id="当前能做什么"></a>
 
@@ -26,9 +30,33 @@
 
 **尚未实现：** 其他格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
+<a id="架构边界"></a>
+
+## 二、架构边界
+
+CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Skill 提供使用指导，不是另一个运行时或解析引擎。
+
+[![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
+
+> **读图重点**：MCP 仅提供能力查询、探测和不执行转换的规划，不开放提取、转换或文件发布。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
+
+代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
+
+<a id="一次转换与核对如何运行"></a>
+
+## 三、一次转换与核对如何运行
+
+支持路线先校验显式参数、安全打开输入并完成有界解析，再生成所选表示。`verify` 是独立只读命令，不是自动附带在每次转换后的完整质量验收。
+
+[![FileForge 表格转换与核对流程：安全打开、有界解析、输出及独立的精确字节比较](docs/assets/images/03-convert-verify-flow.png)](docs/assets/images/03-convert-verify-flow.png)
+
+> **可靠性边界**：图中“生成完整内容”仅指受支持路线的所选产物，不是源文档无损还原。`verify` 按相同选项重新生成，与候选文件逐字节比较；一致不代表语义或视觉等价。打开、解析或预算错误另行失败，不是普通“不一致”；文件发布仍受平台、持久性与不覆盖约束。
+
+更多图示解释与来源见[图解总览](docs/01-visual-atlas.md)和[图片资产记录](docs/assets/README.md)。原始 A–D 均未整体验收完成，以[验收清单](docs/milestone-acceptance.md)为准。
+
 <a id="快速开始"></a>
 
-## 二、快速开始
+## 四、快速开始
 
 需要 Rust stable 工具链与 Cargo。尚未声明并验证最低 Rust 版本；锁文件纳入版本管理。
 
@@ -54,7 +82,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 <a id="cli-契约"></a>
 
-## 三、CLI 契约
+## 五、CLI 契约
 
 全局选项：`--json`、`--root <目录>`（默认 `.`）、`--max-bytes <字节>`（默认 67108864，即 64 MiB，必须大于 0）。
 
@@ -69,8 +97,9 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `extract <input> --format pptx [--slides 1,3-5] [--to text]` | 幻灯片本地已存储文本 | 空白/隐藏页保留；母版/版式文字不合并；不是完整或可见文本；[契约](docs/pptx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
+| `convert <input> --format csv\|tsv --to csv\|tsv` | 显式分隔符转换或同方言规范化 | UTF-8 无 BOM、全字段引用、CRLF 记录；默认拒绝公式样文本（包括负数文本），不静默改值；[合同](docs/delimited-conversion.md) |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
-| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 只能到 HTML；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
+| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
@@ -91,7 +120,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 <a id="xlsx-表格转换"></a>
 
-## 四、XLSX 表格转换
+## 六、XLSX 表格转换
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
@@ -101,7 +130,7 @@ cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --forma
 
 <a id="可选-sha-256"></a>
 
-## 五、可选 SHA-256
+## 七、可选 SHA-256
 
 ```sh
 cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt --sha256
@@ -111,7 +140,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect
 
 <a id="开发检查"></a>
 
-## 六、开发检查
+## 八、开发检查
 
 ```sh
 cargo fmt --all --check
@@ -123,7 +152,7 @@ cargo test --workspace --locked
 
 <a id="文档导航"></a>
 
-## 七、文档导航
+## 九、文档导航
 
 - [图解总览：能力全景、软件架构与转换核对流程](docs/01-visual-atlas.md)
 
@@ -131,6 +160,7 @@ cargo test --workspace --locked
 - [格式能力矩阵](docs/format-matrix.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
 - [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
+- [CSV/TSV 分隔符转换与规范化](docs/delimited-conversion.md)
 - [XLSX → CSV/TSV/HTML 表格转换](docs/xlsx-table-conversion.md)
 - [DOCX 存储正文、Markdown 与限制](docs/docx-extraction.md)
 - [PPTX 本地文本、页序与省略范围](docs/pptx-extraction.md)
@@ -144,21 +174,23 @@ cargo test --workspace --locked
 
 仓库提供的 Agent Skill 只指导当前 CLI 子集用法，不附带 FileForge 二进制；需自行构建或使用已安装的可执行文件。可选 Python 样例验证器仅供开发检查，正常使用不依赖 Python。该 Skill 本身不提供 MCP 服务、PDF 转换、渲染或 OCR。
 
-工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
+FileForge 暂不作为开源项目，不授予项目开源许可证。第三方依赖及嵌入资产仍保留各自的许可与 notice 义务；项目安排不免除这些义务，二进制分发仍须通过[再分发审查](docs/license-packaging.md)。
 
 <a id="只读产物核对"></a>
 
-## 八、只读产物核对
+## 十、只读产物核对
 
 ```sh
 fileforge --root ./inputs --json verify table.csv --format csv --to html --against table.html
 fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to csv --against selected.csv
 ```
 
-候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。XLSX 的工作表、范围与 `--value-policy` 必须匹配原转换选项；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#十五确定性转换产物核对)。
+候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。方言、目标及 `--value-policy` 必须匹配原转换选项；XLSX 还须匹配工作表与范围；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#十五确定性转换产物核对)。
 
-## 九、实验性只读 MCP stdio
+<a id="九实验性只读-mcp-stdio"></a>
+
+## 十一、实验性只读 MCP stdio
 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，用 `fileforge --root /absolute/trusted/directory serve mcp` 启动；必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-仅提供 fileforge_capabilities、fileforge_inspect、fileforge_plan 三个只读工具，不暴露提取、转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。完整边界见[MCP 契约](docs/mcp-stdio.md)。此新 feature 的最终跨平台原生 CI 尚待验收，不能继承先前 CLI 通过结论。
+仅提供 fileforge_capabilities、fileforge_inspect、fileforge_plan 三个只读工具，不暴露提取、转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。完整边界见[MCP 契约](docs/mcp-stdio.md)。`7fa6a23` 的默认/MCP 六目标 CI 已通过；该结果仅属于对应 SHA，不覆盖后续工作区修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。

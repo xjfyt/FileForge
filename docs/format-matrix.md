@@ -72,6 +72,8 @@ DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式�
 
 <a id="显式-xlsx-工作表--csvtsvhtml"></a>
 
+CSV/TSV 另支持显式 `--to csv|tsv` 分隔符转换及同方言规范化，保留解码字符串和不齐行，输出 UTF-8 无 BOM、全字段引用和 CRLF 记录。默认拒绝公式样文本（包括负数文本），显式 preserve 保留原值但有导入执行风险；不静默转数字或加前缀。详见[重新编码契约](delimited-conversion.md)。
+
 ## 五、显式 XLSX 工作表 → CSV/TSV/HTML
 
 `convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；详见[XLSX 表格转换](xlsx-table-conversion.md)。
@@ -80,7 +82,7 @@ DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式�
 
 ## 六、确定性产物核对（不是通用格式验证）
 
-`verify` 仅重跑当前已支持的 CSV/TSV → HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
+`verify` 仅重跑当前已支持的 CSV/TSV → CSV/TSV/HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
 
 <a id="显式-pptx-本地文本子集提取"></a>
 

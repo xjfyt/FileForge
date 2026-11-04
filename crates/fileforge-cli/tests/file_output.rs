@@ -263,6 +263,7 @@ fn output_options_are_paired_and_not_available_for_extract() {
         .args([
             "--json", "convert", "missing", "--format", "csv", "--to", "csv",
         ])
+        .args(["--sheet", "not-an-xlsx-source"])
         .arg("--output-root")
         .arg(dir.path())
         .args(["--output", "out"])
@@ -271,7 +272,7 @@ fn output_options_are_paired_and_not_available_for_extract() {
     assert_eq!(invalid_route.status.code(), Some(2));
     assert_eq!(
         value(&invalid_route)["diagnostics"][0]["message"],
-        "CSV/TSV conversion supports only --to html"
+        "--sheet, --sheet-index and --range require --format xlsx"
     );
     let result = Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .args([
