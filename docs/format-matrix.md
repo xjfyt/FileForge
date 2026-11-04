@@ -113,3 +113,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 DOCX 另有显式 `extract --include-pictures` 正文 inline 图片引用子集与 `extract-image --format docx` 单图原字节导出；默认提取/HTML不扩展，不渲染或解码。见[DOCX 图片契约](docx-extraction.md#显式正文-inline-图片引用与原图导出)。
 
 `convert --format pptx --to md [--slides ...]` 与同参数 `verify` 提供保守 Markdown 内容表示：源页序/隐藏/空白页、围栏段落、转义 GFM 简单表格和固定图片占位。不是视觉还原或提示注入净化；完整解析先于选页。详见[Markdown 契约](pptx-extraction.md#pptx--保守-markdown-文本子集)。
+
+XLSX `convert/verify --to html --all-sheets` 显式将全部表按源序放入一个离线文档，**包括 hidden/veryHidden 与空表**；range 不构成隐私边界。所有表共享矩形格数/输出预算，缓存/格式限制与单表路线一致。详见[全工作簿 HTML](xlsx-table-conversion.md#五显式全工作簿离线-html)。

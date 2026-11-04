@@ -17,7 +17,7 @@
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
-- 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
+- 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；也可显式 `--all-sheets` 生成包含 hidden/veryHidden 表的单个离线 HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
 - 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；macOS 要求启用所有权检查、当前有效用户拥有且不可组/全局写入、无扩展 ACL 的输出根，[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项、macOS workspace/corpus 作业已通过（该提交整次 Rust CI 已成功，不代表后续修改已验证）；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；Windows/macOS 确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
 - 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
@@ -94,6 +94,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx [--to text\|md]` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
 | `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |
+| `convert <input> --format xlsx --to html --all-sheets` | 全工作簿源序离线 HTML；支持同参数 `verify`、可选统一 range | **包含 hidden/veryHidden 数据**；合计矩形 100000 格；[契约](docs/xlsx-table-conversion.md#五显式全工作簿离线-html) |
 | `extract <input> --format pptx [--slides 1,3-5] [--to text]` | 幻灯片本地已存储文本 | 空白/隐藏页保留；母版/版式文字不合并；不是完整或可见文本；[契约](docs/pptx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
@@ -104,7 +105,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `convert <input> --format pptx --to html [--slides 1,3-5]` | 按源页序的离线文本/表格 HTML，图片为固定缺失占位；支持同路线 `verify` | 包含隐藏/空白选中页；不还原布局/主题/视觉；[契约](docs/pptx-extraction.md#pptx--独立离线-html) |
 | `convert <input> --format pptx --to md [--slides 1,3-5]` | 源页序围栏段落、转义 GFM 表格、固定图片占位；支持同参数 `verify` | 包含隐藏/空白页；非视觉还原、不净化提示注入；[契约](docs/pptx-extraction.md#pptx--保守-markdown-文本子集) |
 | `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
-| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
+| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表或显式 all-sheets HTML；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
@@ -131,7 +132,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 cargo run --locked -p fileforge-cli -- --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to html
 ```
 
-必须明确选择一张表；可选范围，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
+默认必须明确选择一张表；或用 `--to html --all-sheets` 包含所有隐藏/veryHidden/空表。可选范围不是隐私边界，不默认选第一张。完整工作簿仍先解析，矩形限 10000 行、1024 列、100000 格，内容 16 MiB、JSON 32 MiB。公式只使用已有缓存，不计算；CSV/TSV 默认拒绝可能执行的公式式文本。默认 stdout；可选 `--output-root DIR --output LEAF` 实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 不覆盖文件保存，文件模式返回含发布/持久性状态的元数据，不重复内容。格式/合并/公式表达式会丢失，见[XLSX 表格转换契约](docs/xlsx-table-conversion.md)。
 
 <a id="可选-sha-256"></a>
 

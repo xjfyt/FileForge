@@ -1,6 +1,6 @@
 # XLSX → CSV / TSV / HTML 表格转换
 
-这是从受限 XLSX 已存储值生成单张矩形表格的转换切片，不是 Excel 计算、样式或排版引擎。既有 `extract --format xlsx` 仍返回稀疏结构，不受此命令的矩形填充语义影响。
+这是从受限 XLSX 已存储值生成矩形表格的转换切片，默认显式单表，另可显式将所有表输出到一个 HTML，不是 Excel 计算、样式或排版引擎。既有 `extract --format xlsx` 仍返回稀疏结构，不受此命令的矩形填充语义影响。
 
 ```sh
 fileforge --root ./inputs convert book.xlsx --format xlsx --sheet '销售 明细' --range A1:D20 --to csv
@@ -8,7 +8,7 @@ fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 2
 fileforge --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --range B2:C10 --to html
 ```
 
-必须显式指定 `--format xlsx`、`--to csv|tsv|html` 和恰好一个 `--sheet NAME` 或 `--sheet-index N`，即使工作簿只有一张表也不默认选择。名称精确且区分大小写，索引一基；两种选择互斥。`--range` 可选，只接受大写 A1 单格或矩形，具体解析边界沿用[XLSX 提取](xlsx-extraction.md)。不支持多工作表拼接。当前 `plan` 未接入 XLSX 转换验证；本路线通过 `convert` 执行，不能将 CSV/TSV → HTML 的规划行为套用到此路线。
+单表路线必须显式指定 `--format xlsx`、`--to csv|tsv|html` 和恰好一个 `--sheet NAME` 或 `--sheet-index N`，即使工作簿只有一张表也不默认选择。名称精确且区分大小写，索引一基；两种选择互斥。`--range` 可选，只接受大写 A1 单格或矩形，具体解析边界沿用[XLSX 提取](xlsx-extraction.md)。不将多表拼入一个 CSV/TSV；全工作簿 HTML 使用第五节的显式 `--all-sheets`。当前 `plan` 未接入 XLSX 转换验证；本路线通过 `convert` 执行，不能将 CSV/TSV → HTML 的规划行为套用到此路线。
 
 <a id="范围与预算"></a>
 
@@ -89,3 +89,23 @@ cargo test --locked -p fileforge-cli --test convert
 ```
 
 测试覆盖稀疏矩形及边界、类型和引号、空区域、已有/缺失缓存、缺失数组成员、公式注入拒绝/保留、HTML 转义与 NUL 拒绝、raw/JSON 预算及失败无部分输出。测试不等于所有 Excel/WPS 导入行为的安全证明。
+
+## 五、显式全工作簿离线 HTML
+
+```sh
+fileforge --root ./inputs convert book.xlsx --format xlsx --to html --all-sheets
+fileforge --root ./inputs --json convert book.xlsx --format xlsx --to html --all-sheets --range A1:D20
+fileforge --root ./inputs --json verify book.xlsx --format xlsx --to html --all-sheets --range A1:D20 --against book.html
+```
+
+`--all-sheets` 是显式 opt-in，**包含全部 visible、hidden 和 veryHidden 工作表及空表，可能导出平常界面看不到的数据**。默认单表路线不变，也不默认选择第一张表。此选项仅限 `convert/verify --format xlsx --to html`，与 `--sheet`、`--sheet-index`、`--value-policy` 冲突；`--slides`、CSV/TSV/Markdown 目标及其他源格式一律拒绝。`extract` 不接受此选项。
+
+- 一个独立 HTML 按工作簿原序为每表生成 section、固定 `Sheet N` 标题、转义的源表名及固定可见性说明。隐藏状态不导致过滤，也不模拟 Excel 可见区域。空表保留标题和空 table。
+- 同一次完整工作簿解析后转换所有表，不重复打开/解包源文件。有 `--range` 时同一矩形作用所有表；没有时各表独立从 A1 到显式存储格最大坐标。range **不是隐私、访问控制或解析预算边界**；表名、状态、其他表以及全篇解析仍保留/执行。
+- 所有表复用上文缓存值、空格填充和格式损失语义。所选区域中任何普通/共享/数组公式缺缓存，整个转换失败；范围外缺缓存不触发此转换检查，但源解析错误仍会失败。不计算、翻译或刷新公式；保留负数词法值、数值日期序列和可能过时的缓存，不还原格式、合并填充或视觉布局。
+- 每表仍最多 10000 行/1024 列，但**全工作簿矩形位置合计最多 100000 格**，包括补出的空位置；不是每表各享一份。每表片段计入同一个 **16 MiB** 完整输出上限（含全部标题、转义和 HTML 包装），最终 JSON **32 MiB**。源 4 MiB、全篇 ZIP/XML/字符串/显式单元格上限不变。任何后续表失败都不会输出/发布先前表的部分内容；stdout 写入故障仍无法回滚已写字节。
+- 固定离线 CSP，不包含活动源链接、脚本、图片或外部资源。源表名只进入转义文本；NUL 和不可表示的 C0 表名控制字符失败。单元格沿用既有 HTML 转义与 NUL 拒绝规则。没有新渲染器或解码器；浏览器空白/Unicode 呈现不是 Excel 保真，也不是提示注入净化。
+
+成功报告使用 `engine=fileforge-xlsx-workbook-html` 和 `xlsx_all_sheets_html` 警告。JSON 的 `conversion` 含 `format:html`、`scope:all_worksheets_including_hidden_and_very_hidden`、`content`，以及 `sheets`：每表原一基 `source_index`、源 `name`、`visibility`、实际输出 `range`、`row_count`、`column_count`。这些源名本身不可信。另有精确 `output_sha256`。裸 stdout 只有 HTML，隐藏数据/缓存风险警告和摘要写 stderr。
+
+配对 `--output-root DIR --output LEAF` 使用[现有原子不覆盖发布](atomic-output.md)，收据保留 scope/sheets，不重复内容；所有平台、文件系统及未确认持久化限制不变。同参数 `verify` 通过同一已打开源句柄再生成并逐字节比较：匹配退出 0，不同退出 6；同文件身份/解析/预算错误不输出证据。对照文件仍限 `min(--max-bytes,16 MiB)`，不是视觉/语义等价、源真实性或锁定快照证明。

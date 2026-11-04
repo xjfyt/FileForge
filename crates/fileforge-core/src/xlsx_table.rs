@@ -120,9 +120,14 @@ fn render(
     range: Option<xlsx::CellRange>,
     target: Target,
     sink: &mut Sink,
+    standalone: bool,
 ) -> Result<(), Error> {
     if target == Target::Html {
-        sink.add(PREFIX)?;
+        sink.add(if standalone {
+            PREFIX
+        } else {
+            "<table><tbody>\n"
+        })?;
     }
     if let Some(range) = range {
         for row in range.start_row..=range.end_row {
@@ -174,7 +179,11 @@ fn render(
         }
     }
     if target == Target::Html {
-        sink.add(SUFFIX)?;
+        sink.add(if standalone {
+            SUFFIX
+        } else {
+            "</tbody></table>\n"
+        })?;
     }
     Ok(())
 }
@@ -190,23 +199,55 @@ fn table(
             "Conversion requires exactly one explicitly selected worksheet",
         ));
     }
-    let sheet = &workbook.sheets[0];
-    let range = workbook
-        .selection
-        .as_ref()
-        .and_then(|s| s.range)
-        .or_else(|| {
-            if sheet.cells.is_empty() {
-                None
-            } else {
-                Some(xlsx::CellRange {
-                    start_row: 1,
-                    start_column: 1,
-                    end_row: sheet.cells.iter().map(|c| c.row).max().unwrap(),
-                    end_column: sheet.cells.iter().map(|c| c.column).max().unwrap(),
-                })
-            }
-        });
+    sheet_table(
+        &workbook.sheets[0],
+        workbook.selection.as_ref().and_then(|s| s.range),
+        target,
+        policy,
+        limit,
+        MAX_CELLS,
+        true,
+    )
+}
+/// Internal borrowed-sheet HTML fragment; whole-workbook callers supply remaining
+/// rectangular-cell and output budgets. It never reopens or reparses a source.
+pub(crate) fn html_fragment(
+    sheet: &xlsx::Sheet,
+    range: Option<xlsx::CellRange>,
+    limit: usize,
+    remaining_cells: usize,
+) -> Result<ConvertedTable, Error> {
+    sheet_table(
+        sheet,
+        range,
+        Target::Html,
+        ValuePolicy::RejectFormulaLike,
+        limit,
+        remaining_cells.min(MAX_CELLS),
+        false,
+    )
+}
+fn sheet_table(
+    sheet: &xlsx::Sheet,
+    requested_range: Option<xlsx::CellRange>,
+    target: Target,
+    policy: ValuePolicy,
+    limit: usize,
+    cell_limit: usize,
+    standalone: bool,
+) -> Result<ConvertedTable, Error> {
+    let range = requested_range.or_else(|| {
+        if sheet.cells.is_empty() {
+            None
+        } else {
+            Some(xlsx::CellRange {
+                start_row: 1,
+                start_column: 1,
+                end_row: sheet.cells.iter().map(|c| c.row).max().unwrap(),
+                end_column: sheet.cells.iter().map(|c| c.column).max().unwrap(),
+            })
+        }
+    });
     let (rows, columns) = range.map_or((0, 0), |r| {
         (
             (r.end_row - r.start_row + 1) as usize,
@@ -215,7 +256,7 @@ fn table(
     });
     if rows > MAX_ROWS
         || columns > MAX_COLUMNS
-        || rows.checked_mul(columns).is_none_or(|n| n > MAX_CELLS)
+        || rows.checked_mul(columns).is_none_or(|n| n > cell_limit)
     {
         return Err(Error::security("XLSX rectangular table exceeds row, column or cell budget; use a smaller explicit range"));
     }
@@ -259,13 +300,13 @@ fn table(
         count: 0,
         limit,
     };
-    render(&cells, range, target, &mut count)?;
+    render(&cells, range, target, &mut count, standalone)?;
     let mut output = Sink {
         output: Some(String::with_capacity(count.count)),
         count: 0,
         limit,
     };
-    render(&cells, range, target, &mut output)?;
+    render(&cells, range, target, &mut output, standalone)?;
     Ok(ConvertedTable {
         format: target,
         sheet_name: sheet.name.clone(),
