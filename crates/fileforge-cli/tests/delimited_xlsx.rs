@@ -137,6 +137,13 @@ fn exact_binary_verify_and_typed_text_roundtrip() {
 #[test]
 fn publication_metadata_no_binary_stdout_and_no_overwrite() {
     let dir = tempfile::tempdir().unwrap();
+    // macOS temporary paths can contain /var -> /private/var symlink components.
+    // Supply the actual directory, preserving the publisher's no-symlink policy.
+    #[cfg(target_os = "macos")]
+    let output_root = std::fs::canonicalize(dir.path()).unwrap();
+    // Windows canonicalization produces verbatim paths, which are intentionally rejected.
+    #[cfg(not(target_os = "macos"))]
+    let output_root = dir.path().to_path_buf();
     std::fs::write(dir.path().join("input"), "=1+1\t001\t\n-12\n").unwrap();
     let args = [
         "--json",
@@ -147,7 +154,7 @@ fn publication_metadata_no_binary_stdout_and_no_overwrite() {
         "--to",
         "xlsx",
         "--output-root",
-        dir.path().to_str().unwrap(),
+        output_root.to_str().unwrap(),
         "--output",
         "out.xlsx",
     ];
@@ -167,6 +174,19 @@ fn publication_metadata_no_binary_stdout_and_no_overwrite() {
         assert!(std::env::var_os("FILEFORGE_REQUIRE_ATOMIC_OUTPUT").is_none());
         return;
     }
+    let unconfirmed_durability = cfg!(any(target_os = "macos", windows));
+    assert_eq!(
+        out.status.code(),
+        Some(if unconfirmed_durability { 1 } else { 0 })
+    );
+    assert_eq!(
+        v["publication"]["state"],
+        if unconfirmed_durability {
+            "published_not_durable"
+        } else {
+            "published"
+        }
+    );
     let bytes = std::fs::read(dir.path().join("out.xlsx")).unwrap();
     assert_eq!(
         bytes,
@@ -180,13 +200,19 @@ fn publication_metadata_no_binary_stdout_and_no_overwrite() {
         v["publication"]["sha256"],
         fileforge_core::sha256_bytes(&bytes)
     );
-    let again = json(&run(dir.path(), &args));
+    let collision = run(dir.path(), &args);
+    assert_eq!(collision.status.code(), Some(1));
+    let again = json(&collision);
     assert_eq!(again["publication"]["published"], false);
     assert_eq!(std::fs::read(dir.path().join("out.xlsx")).unwrap(), bytes);
 }
 #[test]
 fn invalid_input_and_xml_expansion_never_publish() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(target_os = "macos")]
+    let output_root = std::fs::canonicalize(dir.path()).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let output_root = dir.path().to_path_buf();
     let args = [
         "--json",
         "convert",
@@ -196,7 +222,7 @@ fn invalid_input_and_xml_expansion_never_publish() {
         "--to",
         "xlsx",
         "--output-root",
-        dir.path().to_str().unwrap(),
+        output_root.to_str().unwrap(),
         "--output",
         "out.xlsx",
     ];
