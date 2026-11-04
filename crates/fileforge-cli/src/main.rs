@@ -349,6 +349,13 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "max_json_bytes":docx::MAX_JSON_BYTES,
                 "optional_file_output":{"paired_flags":["--output-root","--output"],"requires_to":true,"content_in_report":false,"metadata_field":"conversion","digest_field":"publication.sha256","policy":"same_as_file_publication"}
             });
+            value["pptx_cached_fields"] = json!({
+                "scope": "slide_local_stored_cache_only", "types": ["slidenum", "datetime1", "datetime2", "datetime3", "datetime4", "datetime5", "datetime6", "datetime7", "datetime8", "datetime9", "datetime10", "datetime11", "datetime12", "datetime13"],
+                "metadata": "slides[].cached_fields", "max_occurrences": pptx::MAX_CACHED_FIELDS,
+                "paragraph_index": "zero_based_per_slide_including_table_cell_paragraphs",
+                "span": "half_open_utf8_bytes_in_paragraph_text", "values_evaluated": false,
+                "cache_freshness_verified": false, "inherited_fields_resolved": false
+            });
             value["pptx_slide_selection"] = json!({
                 "flag":"--slides", "syntax":"1,3-5", "indices":"one_based_original",
                 "output_order":"source_order", "duplicates_and_overlaps":"rejected",
@@ -364,7 +371,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "representation":"slide_local_stored_text_and_generated_markers",
                 "includes_hidden_and_blank_slides":true,"rendering_performed":false,
                 "complete_presentation_content":false,"markdown_supported":false,
-                "omitted_metadata":["structured_slides","paragraph_and_table_blocks","picture_references","picture_names_titles_and_alt_descriptions"],
+                "omitted_metadata":["structured_slides","paragraph_and_table_blocks","picture_references","picture_names_titles_and_alt_descriptions","cached_fields"],
                 "plain_text_markers":"generated_slide_and_picture_markers_not_picture_alt_text",
                 "raw_stdout":"exact_utf8_artifact_bytes","raw_warnings_and_digest":"stderr",
                 "json_fields":{"target":"output_format","text":"text","digest":"output_sha256"},
@@ -915,7 +922,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             if result.presentation.is_some() {
                 result.report.warnings.push(fileforge_core::Diagnostic {
                     code: "pptx_selected_representation".into(),
-                    message: "Selected output includes only slide-local stored text and generated slide/picture markers. Structured slide, paragraph/table and picture-reference metadata (including untrusted names, titles and alt descriptions) are omitted; use extraction without --to for those metadata. Hidden and blank slides remain included. This is not PowerPoint rendering or complete presentation content.".into(),
+                    message: "Selected output includes only slide-local stored text and generated slide/picture markers. Structured slide, paragraph/table and picture-reference metadata (including untrusted names, titles and alt descriptions) are omitted; use extraction without --to for those metadata. Cached-field source metadata is also omitted; included field text may be stale or arbitrary and is never refreshed. Hidden and blank slides remain included. This is not PowerPoint rendering or complete presentation content.".into(),
                 });
             }
             let content = result
@@ -1009,7 +1016,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             let preamble = if cli.json {
                 ""
             } else {
-                "PPTX slide-local stored text and picture-reference metadata only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or rendered/visible text. Layout/master/theme text, template prompts, placeholders, inheritance, visibility, styling, visual reading order and generated bullets/numbering are not resolved. Picture references admit declared PNG/JPEG MIME only; image payloads are not verified, decoded, exported or rendered, and no OCR is performed. Names, titles and alt descriptions are untrusted structured metadata only; plain text uses generated picture markers. Notes, comments, fields, linked/external images, charts, diagrams, media, embedded objects and external links are unsupported; unsupported slide-local content fails the entire extraction. Structured blocks preserve paragraph/table boundaries; flattened table text uses tabs. No rendering or source authenticity validation.\n"
+                "PPTX slide-local stored text and picture-reference metadata only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or rendered/visible text. Layout/master/theme text, template prompts, placeholders, inheritance, visibility, styling, visual reading order and generated bullets/numbering are not resolved. Picture references admit declared PNG/JPEG MIME only; image payloads are not verified, decoded, exported or rendered, and no OCR is performed. Names, titles and alt descriptions are untrusted structured metadata only; plain text uses generated picture markers. Supported field text is stored cache only and is never refreshed; notes, comments, unsupported field types, linked/external images, charts, diagrams, media, embedded objects and external links are unsupported; unsupported slide-local content fails the entire extraction. Structured blocks preserve paragraph/table boundaries; flattened table text uses tabs. No rendering or source authenticity validation.\n"
             };
             let Some(encoded) =
                 bounded_json(&report, pptx::MAX_JSON_BYTES.saturating_sub(preamble.len()))

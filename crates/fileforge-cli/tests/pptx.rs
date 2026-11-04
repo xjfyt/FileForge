@@ -890,3 +890,118 @@ fn selected_report_json_cap_is_applied_after_filtering() {
     );
     assert!(selected.stdout.len() < 4096);
 }
+
+#[test]
+fn cached_fields_are_stale_text_with_selected_slide_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let fld = r#"<a:fld id="{00000000-0000-0000-0000-000000000001}" type="slidenum"><a:t>999</a:t></a:fld>"#;
+    let body = shape("雪😀").replace("</a:r>", &format!("</a:r>{fld}"));
+    std::fs::write(
+        dir.path().join("fields.pptx"),
+        archive(&parts(&[(&shape("first"), false), (&body, true)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "fields.pptx",
+            "--format",
+            "pptx",
+            "--slides",
+            "2",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json(&out);
+    let f = &v["presentation"]["slides"][0]["cached_fields"][0];
+    assert_eq!(f["paragraph_index"], 0);
+    assert_eq!(f["start_byte"], 7);
+    assert_eq!(f["end_byte"], 10);
+    assert_eq!(f["field_type"], "slidenum");
+    assert!(v["presentation"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("雪😀999"));
+    let raw = run(
+        dir.path(),
+        &[
+            "extract",
+            "fields.pptx",
+            "--format",
+            "pptx",
+            "--slides",
+            "2",
+            "--to",
+            "text",
+        ],
+    );
+    assert!(raw.status.success());
+    assert!(String::from_utf8_lossy(&raw.stdout).contains("雪😀999"));
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("may be stale or arbitrary"));
+    let human = run(dir.path(), &["extract", "fields.pptx", "--format", "pptx"]);
+    assert!(human.status.success());
+    assert!(
+        String::from_utf8_lossy(&human.stdout).contains("stored cache only and is never refreshed")
+    );
+    let bad = body.replace("<a:t>999</a:t>", "");
+    std::fs::write(
+        dir.path().join("bad.pptx"),
+        archive(&parts(&[(&shape("first"), false), (&bad, false)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "extract", "bad.pptx", "--format", "pptx", "--slides", "1", "--to", "text",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "extract", "bad.pptx", "--format", "pptx", "--slides", "1",
+        ],
+    );
+    assert!(!out.status.success());
+    assert!(json(&out)["presentation"].is_null());
+}
+
+#[test]
+fn cached_field_budget_cannot_be_bypassed_by_slide_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let fields = (0..=fileforge_core::pptx::MAX_CACHED_FIELDS)
+        .map(|n| {
+            format!(
+                r#"<a:fld id="{{00000000-0000-0000-0000-{n:012x}}}" type="slidenum"><a:t/></a:fld>"#
+            )
+        })
+        .collect::<String>();
+    let body = shape("").replace("</a:r>", &format!("</a:r>{fields}"));
+    std::fs::write(
+        dir.path().join("budget.pptx"),
+        archive(&parts(&[(&shape("safe"), false), (&body, false)])),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "extract",
+            "budget.pptx",
+            "--format",
+            "pptx",
+            "--slides",
+            "1",
+            "--to",
+            "text",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+}

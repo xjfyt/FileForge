@@ -15,6 +15,7 @@ pub const MAX_SELECTION_BYTES: usize = 2048;
 pub const MAX_SELECTION_TERMS: usize = 256;
 pub const MAX_SHAPES: usize = 10_000;
 pub const MAX_PARAGRAPHS: usize = 10_000;
+pub const MAX_CACHED_FIELDS: usize = 10_000;
 pub const MAX_TABLE_CELLS: usize = 10_000;
 pub const MAX_RELATIONSHIPS: usize = 4096;
 pub const MAX_RELATIONSHIP_BYTES: usize = 1024 * 1024;
@@ -63,6 +64,17 @@ pub struct Slide {
     pub part: String,
     pub hidden: bool,
     pub blocks: Vec<Block>,
+    pub cached_fields: Vec<CachedField>,
+}
+/// Untrusted stored field results, never evaluated or refreshed.
+/// Spans are UTF-8 bytes in the slide-local indexed paragraph.
+#[derive(Debug, Serialize)]
+pub struct CachedField {
+    pub paragraph_index: usize,
+    pub start_byte: usize,
+    pub end_byte: usize,
+    pub id: String,
+    pub field_type: String,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -111,6 +123,9 @@ struct Budget {
     xml_bytes: usize,
     pictures: usize,
     picture_metadata_bytes: usize,
+    field_ids: BTreeSet<String>,
+    fields: Vec<CachedField>,
+    slide_paragraph_start: usize,
 }
 fn invalid() -> Error {
     Error {
@@ -423,7 +438,7 @@ fn props(n: &Node) -> Result<(), Error> {
 }
 fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
     charge(&mut b.paragraphs, 1, MAX_PARAGRAPHS)?;
-    only(n, A, &["pPr", "r", "br", "endParaRPr"])?;
+    only(n, A, &["pPr", "r", "br", "fld", "endParaRPr"])?;
     unique(n, A, "pPr")?;
     unique(n, A, "endParaRPr")?;
     let mut text = String::new();
@@ -439,6 +454,85 @@ fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
                 let t = scalar(required(c, A, "t")?)?;
                 charge(&mut b.text, t.len(), MAX_OUTPUT_BYTES)?;
                 append(&mut text, t)?;
+            }
+            "fld" => {
+                only(c, A, &["rPr", "pPr", "t"])?;
+                if c.attrs
+                    .keys()
+                    .any(|(ns, name)| !ns.is_empty() || !["id", "type"].contains(&name.as_str()))
+                {
+                    return Err(unsupported("Unsupported cached field attributes"));
+                }
+                let id = attr(c, "", "id").ok_or_else(invalid)?;
+                let bytes = id.as_bytes();
+                if bytes.len() != 38
+                    || bytes[0] != b'{'
+                    || bytes[37] != b'}'
+                    || bytes[1..37].iter().enumerate().any(|(i, v)| {
+                        if [8, 13, 18, 23].contains(&i) {
+                            *v != b'-'
+                        } else {
+                            !v.is_ascii_hexdigit()
+                        }
+                    })
+                {
+                    return Err(invalid());
+                }
+                let field_type = attr(c, "", "type").ok_or_else(invalid)?;
+                if ![
+                    "slidenum",
+                    "datetime1",
+                    "datetime2",
+                    "datetime3",
+                    "datetime4",
+                    "datetime5",
+                    "datetime6",
+                    "datetime7",
+                    "datetime8",
+                    "datetime9",
+                    "datetime10",
+                    "datetime11",
+                    "datetime12",
+                    "datetime13",
+                ]
+                .contains(&field_type)
+                {
+                    return Err(unsupported("Unsupported cached field type"));
+                }
+                if b.field_ids.len() >= MAX_CACHED_FIELDS {
+                    return Err(budget());
+                }
+                if !b.field_ids.insert(id.to_ascii_lowercase()) {
+                    return Err(invalid());
+                }
+                if let Some(p) = unique(c, A, "rPr")? {
+                    decoration(p)?;
+                }
+                if let Some(p) = unique(c, A, "pPr")? {
+                    props(p)?;
+                }
+                let t = required(c, A, "t")?;
+                if t.attrs.keys().any(|(ns, name)| {
+                    ns != "http://www.w3.org/XML/1998/namespace" || name != "space"
+                }) {
+                    return Err(unsupported("Unsupported cached text attributes"));
+                }
+                if attr(t, "http://www.w3.org/XML/1998/namespace", "space")
+                    .is_some_and(|v| !["default", "preserve"].contains(&v))
+                {
+                    return Err(invalid());
+                }
+                let stored = scalar(t)?;
+                charge(&mut b.text, stored.len(), MAX_OUTPUT_BYTES)?;
+                let start_byte = text.len();
+                append(&mut text, stored)?;
+                b.fields.push(CachedField {
+                    paragraph_index: b.paragraphs - b.slide_paragraph_start - 1,
+                    start_byte,
+                    end_byte: text.len(),
+                    id: id.into(),
+                    field_type: field_type.into(),
+                });
             }
             "br" => {
                 only(c, A, &["rPr"])?;
@@ -1030,6 +1124,7 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             }
         }
         let mut blocks = Vec::new();
+        b.slide_paragraph_start = b.paragraphs;
         let mut pictures = Pictures {
             relations: graph.get(target),
             content_types: &content_types,
@@ -1057,6 +1152,7 @@ fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
             part: target.into(),
             hidden: !boolean(slide, "show", true)?,
             blocks,
+            cached_fields: std::mem::take(&mut b.fields),
         });
     }
     // Closed relationship classes. Layout/master/theme payloads are metadata only;
@@ -1300,7 +1396,7 @@ pub fn extract_with_selection(
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
-            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Notes, comments, fields, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
             if p.selection.is_some() {
                 report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
             }
@@ -1430,7 +1526,7 @@ mod tests {
     }
     #[test]
     fn unsupported_objects_fields_and_merged_tables() {
-        for body in ["<p:audio/>".into(),"<p:oleObj/>".into(),"<p:contentPart/>".into(),"<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"/>".into(),shape("x").replace("<a:r>","<a:fld>").replace("</a:r>","</a:fld>"),table_shape().replace("<a:tc>","<a:tc gridSpan=\"2\">"),table_shape().replace("drawingml/2006/table","drawingml/2006/chart")] { assert_eq!(parse(&archive(&parts(&[(&shape("safe"),false),(&body,false)]))).unwrap_err().code,"unsupported_pptx"); }
+        for body in ["<p:audio/>".into(),"<p:oleObj/>".into(),"<p:contentPart/>".into(),"<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"/>".into(),shape("x").replace("<a:r>",r#"<a:fld id="{00000000-0000-0000-0000-000000000001}" type="unknown">"#).replace("</a:r>","</a:fld>"),table_shape().replace("<a:tc>","<a:tc gridSpan=\"2\">"),table_shape().replace("drawingml/2006/table","drawingml/2006/chart")] { assert_eq!(parse(&archive(&parts(&[(&shape("safe"),false),(&body,false)]))).unwrap_err().code,"unsupported_pptx"); }
     }
     #[test]
     fn duplicate_or_missing_relationships_and_slides() {
@@ -1971,5 +2067,104 @@ mod tests {
             .iter()
             .any(|w| w.code == "pptx_slide_selection"));
         assert_eq!(r.presentation.unwrap().slides[0].index, 2);
+    }
+    fn field(id: usize, kind: &str, value: &str) -> String {
+        format!(
+            r#"<a:fld id="{{00000000-0000-0000-0000-{id:012x}}}" type="{kind}"><a:t>{value}</a:t></a:fld>"#
+        )
+    }
+    #[test]
+    fn cached_fields_keep_stored_text_and_slide_local_byte_spans() {
+        let shaped =
+            shape("雪😀").replace("</a:r>", &format!("</a:r>{}", field(1, "slidenum", "999")));
+        let table = table_shape()
+            .replacen("<a:r><a:t>", "<a:r><a:t>é", 1)
+            .replacen(
+                "</a:r>",
+                &format!("</a:r>{}", field(2, "datetime13", "stale")),
+                1,
+            );
+        let second = shape("x").replace("</a:r>", &format!("</a:r>{}", field(3, "datetime1", "")));
+        let p = parse(&archive(&parts(&[
+            (&(shaped + &table), false),
+            (&second, true),
+        ])))
+        .unwrap();
+        let f = &p.slides[0].cached_fields;
+        assert_eq!(f.len(), 2);
+        assert_eq!(
+            (f[0].paragraph_index, f[0].start_byte, f[0].end_byte),
+            (0, 7, 10)
+        );
+        assert_eq!(f[1].paragraph_index, 1);
+        assert!(p.text.contains("雪😀999"));
+        assert!(p.text.contains("stale"));
+        assert_eq!(
+            (
+                p.slides[1].cached_fields[0].paragraph_index,
+                p.slides[1].cached_fields[0].start_byte,
+                p.slides[1].cached_fields[0].end_byte
+            ),
+            (0, 1, 1)
+        );
+        let selected = select(p, &selection("2")).unwrap();
+        assert_eq!(selected.slides.len(), 1);
+        assert_eq!(
+            selected.slides[0].cached_fields[0].id,
+            "{00000000-0000-0000-0000-000000000003}"
+        );
+    }
+    #[test]
+    fn cached_field_validation_and_source_wide_budget() {
+        let good = field(1, "slidenum", "7");
+        for bad in [
+            good.replace("slidenum", "custom"),
+            good.replace(" type=\"slidenum\"", ""),
+            good.replace(" id=", " a:id="),
+            good.replace(" type=", " type=\"slidenum\" type="),
+            good.replace("<a:t>", "<a:rPr/><a:rPr/><a:t>"),
+            good.replace("<a:t>", "<a:rPr><a:hlinkClick r:id=\"evil\"/></a:rPr><a:t>"),
+            good.replace("<a:t>", "<a:t xml:space=\"bad\">"),
+            good.replace("000000000001", "bad"),
+            good.replace("<a:t>7</a:t>", ""),
+            good.replace("<a:t>7</a:t>", "<a:t>7</a:t><a:t>8</a:t>"),
+            good.replace("<a:t>", "<a:t url=\"evil\">"),
+            good.replace("<a:t>7</a:t>", "<a:t><a:r/></a:t>"),
+            good.replace(" type=", " extra=\"x\" type="),
+            format!("{good}{good}"),
+            good.replace("<a:t>7</a:t>", "<a:r><a:t>x</a:t></a:r>"),
+        ] {
+            let shape = shape("safe").replace("</a:r>", &format!("</a:r>{bad}"));
+            assert!(
+                parse(&archive(&parts(&[(&shape, false)]))).is_err(),
+                "{bad}"
+            );
+        }
+        let first = shape("").replace("</a:r>", &format!("</a:r>{}", field(10, "slidenum", "")));
+        let second = first.replace("00000000000a", "00000000000A");
+        assert!(parse(&archive(&parts(&[(&first, false), (&second, false)]))).is_err());
+        let fields = (0..MAX_CACHED_FIELDS)
+            .map(|i| field(i, "slidenum", ""))
+            .collect::<String>();
+        let shaped = shape("").replace("</a:r>", &format!("</a:r>{fields}"));
+        let p = parse(&archive(&parts(&[(&shaped, false)]))).unwrap();
+        assert_eq!(p.slides[0].cached_fields.len(), MAX_CACHED_FIELDS);
+        let extra = shape("").replace(
+            "</a:r>",
+            &format!("</a:r>{}", field(MAX_CACHED_FIELDS, "slidenum", "")),
+        );
+        assert_eq!(
+            parse(&archive(&parts(&[(&shaped, false), (&extra, false)])))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        for n in 1..=13 {
+            let s = shape("").replace(
+                "</a:r>",
+                &format!("</a:r>{}", field(n, &format!("datetime{n}"), "cache")),
+            );
+            assert!(parse(&archive(&parts(&[(&s, false)]))).is_ok());
+        }
     }
 }
