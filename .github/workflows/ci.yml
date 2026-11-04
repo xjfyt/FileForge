@@ -46,4 +46,5 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Require native atomic no-replace publication
-        run: cargo test -p fileforge-core --locked output:: -- --nocapture
+        run: |
+          cargo test -p fileforge-core --locked output:: -- --nocapture
