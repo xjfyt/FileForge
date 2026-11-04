@@ -667,3 +667,142 @@ fn table_formatting_still_obeys_source_wide_xml_budget() {
     assert_eq!(out.status.code(), Some(4));
     assert!(out.stdout.is_empty());
 }
+
+fn header_fixture(header: &str, reference: &str, target: &str) -> Vec<u8> {
+    let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    archive(&[
+        ("[Content_Types].xml".into(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/header.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>"#.into()),
+        ("_rels/.rels".into(), format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="{r}/officeDocument" Target="word/document.xml"/></Relationships>"#)),
+        ("word/_rels/document.xml.rels".into(),format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="h" Type="{r}/header" Target="{target}"/></Relationships>"#)),
+        ("word/document.xml".into(),format!(r#"<w:document xmlns:w="{W}" xmlns:r="{r}"><w:body><w:p><w:r><w:t>body</w:t></w:r></w:p><w:sectPr>{reference}</w:sectPr></w:body></w:document>"#)),
+        ("word/header.xml".into(),format!(r#"<w:hdr xmlns:w="{W}">{header}</w:hdr>"#)),
+    ])
+}
+#[test]
+fn header_footer_opt_in_keeps_body_and_source_stories_separate() {
+    let dir = tempfile::tempdir().unwrap();
+    let refs = r#"<w:headerReference w:type="default" r:id="h"/><w:headerReference w:type="first" r:id="h"/>"#;
+    std::fs::write(
+        dir.path().join("header.docx"),
+        header_fixture(
+            "<w:p><w:r><w:t>雪 header</w:t></w:r></w:p>",
+            refs,
+            "header.xml",
+        ),
+    )
+    .unwrap();
+    let default = run(
+        dir.path(),
+        &["--json", "extract", "header.docx", "--format", "docx"],
+    );
+    assert_eq!(default.status.code(), Some(3));
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "header.docx",
+            "--format",
+            "docx",
+            "--include-headers-footers",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let v = json(&out);
+    assert_eq!(v["document"]["text"], "body");
+    assert_eq!(v["document"]["markdown"], "body");
+    let stories = v["document"]["header_footer_stories"].as_array().unwrap();
+    assert_eq!(stories.len(), 1);
+    assert_eq!(stories[0]["part"], "word/header.xml");
+    assert_eq!(stories[0]["text"], "雪 header");
+    assert_eq!(stories[0]["references"].as_array().unwrap().len(), 2);
+    assert_eq!(stories[0]["references"][0]["section_declaration_index"], 0);
+    assert!(v["warnings"].to_string().contains("page counts"));
+    std::fs::write(dir.path().join("body.docx"), fixture("<w:p/>")).unwrap();
+    let default = run(
+        dir.path(),
+        &["--json", "extract", "body.docx", "--format", "docx"],
+    );
+    assert!(json(&default)["document"]
+        .get("header_footer_stories")
+        .is_none());
+    let enabled = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "body.docx",
+            "--format",
+            "docx",
+            "--include-headers-footers",
+        ],
+    );
+    assert_eq!(
+        json(&enabled)["document"]["header_footer_stories"],
+        serde_json::json!([])
+    );
+}
+#[test]
+fn header_footer_conflicts_and_malicious_content_never_emit_partial_document() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec![
+            "--json",
+            "extract",
+            "missing",
+            "--format",
+            "csv",
+            "--include-headers-footers",
+        ],
+        vec![
+            "--json",
+            "extract",
+            "missing",
+            "--format",
+            "docx",
+            "--include-headers-footers",
+            "--to",
+            "text",
+        ],
+    ] {
+        let out = run(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(json(&out).to_string().contains("requires --format docx"));
+    }
+    let refs = r#"<w:headerReference w:type="default" r:id="h"/>"#;
+    for (content, target) in [
+        ("<w:p/>", "../../outside.xml"),
+        (
+            "<w:p><w:r><w:instrText>PAGE</w:instrText></w:r></w:p>",
+            "header.xml",
+        ),
+        ("<w:p/>", "https://example.invalid/x"),
+    ] {
+        std::fs::write(
+            dir.path().join("bad.docx"),
+            header_fixture(content, refs, target),
+        )
+        .unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "bad.docx",
+                "--format",
+                "docx",
+                "--include-headers-footers",
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["document"].is_null());
+    }
+    let caps = run(dir.path(), &["--json", "capabilities"]);
+    assert_eq!(json(&caps)["docx_header_footer_stories"]["default"], false);
+    let help = run(dir.path(), &["extract", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--include-headers-footers"));
+}

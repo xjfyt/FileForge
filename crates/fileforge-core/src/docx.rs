@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
 pub mod numbering;
+pub mod stories;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_BLOCKS: usize = 10_000;
@@ -26,6 +27,8 @@ pub struct Document {
     pub hyperlinks: Vec<Hyperlink>,
     pub layout_breaks: Vec<LayoutBreak>,
     pub numbering: numbering::Numbering,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub header_footer_stories: Option<Vec<stories::Story>>,
 }
 /// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
 /// Paragraph indices include table-cell paragraphs in body encounter order.
@@ -533,6 +536,7 @@ fn table(
     cells: &mut usize,
     paragraphs: &mut usize,
     links: &mut Links<'_>,
+    paragraph_base: usize,
 ) -> Result<Block, Error> {
     only(n, &["tblPr", "tblGrid", "tr"])?;
     if let Some(p) = unique(n, "tblPr")? {
@@ -591,7 +595,7 @@ fn table(
                 if *paragraphs > MAX_BLOCKS {
                     return Err(budget());
                 }
-                contents.push(paragraph(p, *paragraphs - 1, links)?);
+                contents.push(paragraph(p, *paragraphs - paragraph_base - 1, links)?);
             }
             if contents.is_empty() {
                 return Err(invalid());
@@ -681,6 +685,7 @@ fn relationships(
     base: &str,
     parts: &BTreeMap<String, Vec<u8>>,
     allow_hyperlinks: bool,
+    strict_attributes: bool,
     budget_state: &mut RelationshipBudget,
 ) -> Result<BTreeMap<String, Relation>, Error> {
     const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -688,12 +693,22 @@ fn relationships(
         return Err(invalid());
     }
     structural(node)?;
+    if strict_attributes && !node.attrs.is_empty() {
+        return Err(invalid());
+    }
     let mut result = BTreeMap::new();
     for n in &node.children {
         if !n.is(REL, "Relationship") || !n.children.is_empty() {
             return Err(invalid());
         }
         structural(n)?;
+        if strict_attributes
+            && n.attrs.keys().any(|(ns, key)| {
+                !ns.is_empty() || !["Id", "Type", "Target", "TargetMode"].contains(&key.as_str())
+            })
+        {
+            return Err(invalid());
+        }
         let id = n.required("Id").map_err(mapped)?;
         let kind = n.required("Type").map_err(mapped)?;
         let raw = n.required("Target").map_err(mapped)?;
@@ -741,7 +756,11 @@ fn relationships(
     }
     Ok(result)
 }
+#[cfg(test)]
 fn parse(bytes: &[u8]) -> Result<Document, Error> {
+    parse_with_options(bytes, false)
+}
+fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, Error> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(budget());
     }
@@ -751,6 +770,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             .map_err(mapped)?;
     let mut relationship_budget = RelationshipBudget::default();
     let mut document_relations = BTreeMap::new();
+    let mut xml_nodes = 0;
     // Parse .xml-named parts and validate .rels-named relationship parts,
     // including omitted metadata. This is not full package/schema validation.
     for (name, data) in &parts {
@@ -758,7 +778,10 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             return Err(unsupported("Macro-enabled packages are unsupported"));
         }
         if name.ends_with(".xml") {
-            xlsx::xml(data).map_err(mapped)?;
+            let node = xlsx::xml(data).map_err(mapped)?;
+            if include_stories {
+                stories::count_xml(&node, &mut xml_nodes)?;
+            }
         }
         if name.ends_with(".rels") && name != "_rels/.rels" {
             let (base, file) = name.rsplit_once("/_rels/").ok_or_else(invalid)?;
@@ -766,11 +789,16 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             if !parts.contains_key(&source) {
                 return Err(invalid());
             }
+            let rel_node = xlsx::xml(data).map_err(mapped)?;
+            if include_stories {
+                stories::count_xml(&rel_node, &mut xml_nodes)?;
+            }
             let rels = relationships(
-                &xlsx::xml(data).map_err(mapped)?,
+                &rel_node,
                 base,
                 &parts,
                 source == "word/document.xml",
+                include_stories,
                 &mut relationship_budget,
             )?;
             for r in rels.values() {
@@ -779,6 +807,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
                     .any(|s| r.kind == format!("{R}/{s}"))
                     && r.kind != "http://schemas.microsoft.com/office/2007/relationships/stylesWithEffects"
                     && !(source=="word/document.xml" && r.kind==format!("{R}/hyperlink"))
+                    && !(include_stories && source=="word/document.xml" && [format!("{R}/header"),format!("{R}/footer")].contains(&r.kind))
                 {
                     return Err(unsupported("Only body text with supported metadata relationships is supported; headers, footers, notes and embedded content are unsupported"));
                 }
@@ -788,11 +817,16 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             }
         }
     }
+    let root_relations = xlsx::part_xml(&parts, "_rels/.rels").map_err(mapped)?;
+    if include_stories {
+        stories::count_xml(&root_relations, &mut xml_nodes)?;
+    }
     let roots = relationships(
-        &xlsx::part_xml(&parts, "_rels/.rels").map_err(mapped)?,
+        &root_relations,
         "",
         &parts,
         false,
+        include_stories,
         &mut relationship_budget,
     )?;
     let mut docs = roots
@@ -809,13 +843,19 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             "Only conventional Transitional DOCX word/document.xml is supported",
         ));
     }
-    let root = xlsx::part_xml(&parts, &doc.target).map_err(mapped)?;
+    let mut root = xlsx::part_xml(&parts, &doc.target).map_err(mapped)?;
     if !root.is(W, "document") {
         return Err(unsupported(
             "Only Transitional WordprocessingML is supported",
         ));
     }
     only(&root, &["body"])?;
+    unique(&root, "body")?.ok_or_else(invalid)?;
+    let story_requests = if include_stories {
+        Some(stories::references(&mut root, &document_relations)?)
+    } else {
+        None
+    };
     let body = unique(&root, "body")?.ok_or_else(invalid)?;
     only(body, &["p", "tbl", "sectPr"])?;
     if let Some(p) = unique(body, "sectPr")? {
@@ -839,26 +879,28 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             return Err(invalid());
         }
     }
-    let metadata_part = |kind: &str, content_type: &str| -> Result<Option<(String, Node)>, Error> {
-        let mut matches = document_relations
-            .values()
-            .filter(|r| r.kind == format!("{R}/{kind}"));
-        let result = matches.next();
-        if matches.next().is_some() {
-            return Err(invalid());
-        }
-        result
-            .map(|r| {
-                if types.get(&r.target).map(String::as_str) != Some(content_type) {
-                    return Err(invalid());
-                }
-                Ok((
-                    r.target.clone(),
-                    xlsx::part_xml(&parts, &r.target).map_err(mapped)?,
-                ))
-            })
-            .transpose()
-    };
+    let mut metadata_part =
+        |kind: &str, content_type: &str| -> Result<Option<(String, Node)>, Error> {
+            let mut matches = document_relations
+                .values()
+                .filter(|r| r.kind == format!("{R}/{kind}"));
+            let result = matches.next();
+            if matches.next().is_some() {
+                return Err(invalid());
+            }
+            result
+                .map(|r| {
+                    if types.get(&r.target).map(String::as_str) != Some(content_type) {
+                        return Err(invalid());
+                    }
+                    let node = xlsx::part_xml(&parts, &r.target).map_err(mapped)?;
+                    if include_stories && !r.target.ends_with(".xml") {
+                        stories::count_xml(&node, &mut xml_nodes)?;
+                    }
+                    Ok((r.target.clone(), node))
+                })
+                .transpose()
+        };
     let numbering_part = metadata_part(
         "numbering",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
@@ -898,10 +940,22 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
                 text: paragraph(n, paragraphs - 1, &mut links)?,
             }
         } else {
-            table(n, &mut cells, &mut paragraphs, &mut links)?
+            table(n, &mut cells, &mut paragraphs, &mut links, 0)?
         });
     }
     let (text, markdown) = render(&blocks)?;
+    let mut totals = stories::Totals {
+        blocks: blocks.len(),
+        paragraphs,
+        cells,
+        text_bytes: text.len(),
+        markdown_bytes: markdown.len(),
+        breaks: links.layout_breaks.len(),
+        xml_nodes,
+    };
+    let header_footer_stories = story_requests
+        .map(|requests| stories::extract(requests, &parts, &types, &mut totals))
+        .transpose()?;
     Ok(Document {
         format: "docx",
         blocks,
@@ -910,10 +964,19 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
         hyperlinks: links.items,
         layout_breaks: links.layout_breaks,
         numbering: links.numbering,
+        header_footer_stories,
     })
 }
 /// All-or-error extraction through the confined input handle. Does not write files.
 pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_with_stories(policy, path, false)
+}
+/// Opt-in isolated header/footer stories; body representations remain body-only.
+pub fn extract_with_stories(
+    policy: &Policy,
+    path: &Path,
+    include_stories: bool,
+) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-docx-subset";
@@ -933,13 +996,20 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        parse(&bytes)
+        parse_with_options(&bytes, include_stories)
     })();
     let document = match result {
         Ok(doc) => {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
-            report.fidelity = "body_text_only";
+            report.fidelity = if include_stories {
+                "stored_body_and_separate_header_footer_stories"
+            } else {
+                "body_text_only"
+            };
+            if include_stories {
+                report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph style references, numbering, hyperlinks, fields and embedded content are unsupported; admitted run/table style references remain unresolved; no external relationships are followed.".into() });
+            }
             report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
@@ -1481,5 +1551,246 @@ mod tests {
         assert!(body(&formatted_table("", r#"<w:tcMar/><w:tcMar/>"#)).is_err());
         assert!(body(&formatted_table("", r#"<w:gridSpan w:val="2"/>"#)).is_err());
         assert!(body(&formatted_table("", r#"<w:vMerge/>"#)).is_err());
+    }
+    fn story_fixture(
+        body: &str,
+        rels: &str,
+        stories: &[(&str, &str, &str)],
+    ) -> Vec<(String, String)> {
+        let mut p = link_fixture(body, rels);
+        for (part, kind, contents) in stories {
+            p[0].1=p[0].1.replace("</Types>",&format!(r#"<Override PartName="/{part}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>"#));
+            let root = if *kind == "header" { "hdr" } else { "ftr" };
+            p.push((
+                (*part).into(),
+                format!(r#"<w:{root} xmlns:w="{W}">{contents}</w:{root}>"#),
+            ));
+        }
+        p
+    }
+    fn story_rel(id: &str, kind: &str, target: &str) -> String {
+        format!(r#"<Relationship Id="{id}" Type="{R}/{kind}" Target="{target}"/>"#)
+    }
+    #[test]
+    fn optional_stories_preserve_body_and_deduplicate_shared_parts() {
+        let refs = r#"<w:headerReference w:type="default" r:id="h"/><w:headerReference w:type="first" r:id="alias"/>"#;
+        let source_body = format!(
+            r#"<w:p><w:pPr><w:sectPr>{refs}</w:sectPr></w:pPr><w:r><w:t>body</w:t></w:r></w:p><w:sectPr>{refs}<w:footerReference w:type="default" r:id="f"/></w:sectPr>"#
+        );
+        let rels = story_rel("h", "header", "header1.xml")
+            + &story_rel("alias", "header", "header1.xml")
+            + &story_rel("f", "footer", "footer1.xml");
+        let p=story_fixture(&source_body,&rels,&[("word/header1.xml","header",r#"<w:p><w:r><w:t>雪😀</w:t><w:br w:type="page"/></w:r></w:p>"#),("word/footer1.xml","footer","<w:tbl><w:tr><w:tc><w:p><w:r><w:t>footer</w:t></w:r></w:p></w:tc></w:tr></w:tbl>")]);
+        let bytes = archive(&p, true);
+        assert!(parse(&bytes).is_err());
+        let d = parse_with_options(&bytes, true).unwrap();
+        assert_eq!(d.text, "body");
+        assert_eq!(d.markdown, "body");
+        assert!(d.layout_breaks.is_empty());
+        let stories = d.header_footer_stories.unwrap();
+        assert_eq!(stories.len(), 2);
+        assert_eq!(stories[0].kind, "footer");
+        assert_eq!(stories[0].text, "footer");
+        assert_eq!(stories[1].references.len(), 4);
+        assert_eq!(stories[1].references[2].section_declaration_index, 1);
+        assert_eq!(stories[1].layout_breaks[0].paragraph_index, 0);
+        assert_eq!(stories[1].layout_breaks[0].byte_offset, 7);
+        assert!(body("<w:p/>").unwrap().header_footer_stories.is_none());
+    }
+    #[test]
+    fn story_relationship_and_content_attacks_fail_closed() {
+        let body = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let rel = story_rel("h", "header", "header1.xml");
+        let original = story_fixture(body, &rel, &[("word/header1.xml", "header", "<w:p/>")]);
+        for (old, new) in [
+            ("Target=\"header1.xml\"", "Target=\"../../../escape\""),
+            (
+                "Target=\"header1.xml\"",
+                "Target=\"https://example.invalid/h\" TargetMode=\"External\"",
+            ),
+            ("/header\"", "/footer\""),
+            ("Id=\"h\"", "Id=\"different\""),
+            (" Id=", " unknown=\"x\" Id="),
+        ] {
+            let mut p = original.clone();
+            let r = p
+                .iter_mut()
+                .find(|(n, _)| n == "word/_rels/document.xml.rels")
+                .unwrap();
+            r.1 = r.1.replace(old, new);
+            assert!(
+                parse_with_options(&archive(&p, true), true).is_err(),
+                "{new}"
+            );
+        }
+        for content in [
+            "<w:p><w:r><w:drawing/></w:r></w:p>",
+            "<w:p><w:fldSimple/></w:p>",
+            "<w:p><w:pPr><w:numPr/></w:pPr></w:p>",
+            "<w:p><w:hyperlink/></w:p>",
+            "<w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr></w:p>",
+        ] {
+            assert!(parse_with_options(
+                &archive(
+                    &story_fixture(body, &rel, &[("word/header1.xml", "header", content)]),
+                    true
+                ),
+                true
+            )
+            .is_err());
+        }
+        let mut p = original.clone();
+        p[0].1 = p[0]
+            .1
+            .replace("wordprocessingml.header+xml", "wordprocessingml.footer+xml");
+        assert!(parse_with_options(&archive(&p, true), true).is_err());
+        let mut p = original.clone();
+        p.last_mut().unwrap().1 = p.last().unwrap().1.replace("w:hdr", "w:ftr");
+        assert!(parse_with_options(&archive(&p, true), true).is_err());
+        let duplicate = body.replace(
+            "</w:sectPr>",
+            r#"<w:headerReference w:type="default" r:id="h"/></w:sectPr>"#,
+        );
+        assert!(parse_with_options(
+            &archive(
+                &story_fixture(
+                    &duplicate,
+                    &rel,
+                    &[("word/header1.xml", "header", "<w:p/>")]
+                ),
+                true
+            ),
+            true
+        )
+        .is_err());
+        assert!(parse_with_options(
+            &archive(
+                &story_fixture("<w:p/>", &rel, &[("word/header1.xml", "header", "<w:p/>")]),
+                true
+            ),
+            true
+        )
+        .is_err());
+    }
+    #[test]
+    fn story_budgets_are_shared_not_per_part() {
+        let refs = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let rel = story_rel("h", "header", "header1.xml");
+        let body = format!("{}{refs}", "<w:p/>".repeat(5000));
+        let story = "<w:p/>".repeat(5000);
+        assert!(parse_with_options(
+            &archive(
+                &story_fixture(&body, &rel, &[("word/header1.xml", "header", &story)]),
+                true
+            ),
+            true
+        )
+        .is_ok());
+        let extra = story + "<w:p/>";
+        assert_eq!(
+            parse_with_options(
+                &archive(
+                    &story_fixture(&body, &rel, &[("word/header1.xml", "header", &extra)]),
+                    true
+                ),
+                true
+            )
+            .unwrap_err()
+            .exit_code,
+            4
+        );
+        let sections=(0..stories::MAX_STORY_REFERENCES).map(|_|r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr></w:pPr></w:p>"#).collect::<String>();
+        assert!(parse_with_options(
+            &archive(
+                &story_fixture(&sections, &rel, &[("word/header1.xml", "header", "<w:p/>")]),
+                true
+            ),
+            true
+        )
+        .is_ok());
+        assert_eq!(
+            parse_with_options(
+                &archive(
+                    &story_fixture(
+                        &(sections + refs),
+                        &rel,
+                        &[("word/header1.xml", "header", "<w:p/>")]
+                    ),
+                    true
+                ),
+                true
+            )
+            .unwrap_err()
+            .exit_code,
+            4
+        );
+    }
+    #[test]
+    fn unique_story_part_limit_and_xml_budget_are_global() {
+        for count in [stories::MAX_STORY_PARTS, stories::MAX_STORY_PARTS + 1] {
+            let mut body = String::new();
+            let mut rels = String::new();
+            let mut sources = Vec::new();
+            for i in 0..count {
+                body.push_str(&format!(r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="h{i}"/></w:sectPr></w:pPr></w:p>"#));
+                rels.push_str(&story_rel(&format!("h{i}"), "header", &format!("h{i}.xml")));
+                sources.push(format!("word/h{i}.xml"));
+            }
+            let story_args = sources
+                .iter()
+                .map(|s| (s.as_str(), "header", "<w:p/>"))
+                .collect::<Vec<_>>();
+            let result = parse_with_options(
+                &archive(&story_fixture(&body, &rels, &story_args), true),
+                true,
+            );
+            assert_eq!(result.is_ok(), count == stories::MAX_STORY_PARTS);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+        let body = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let mut p = story_fixture(
+            body,
+            &story_rel("h", "header", "h.xml"),
+            &[("word/h.xml", "header", "<w:p/>")],
+        );
+        for i in 0..2 {
+            p.push((
+                format!("unused{i}.xml"),
+                format!("<x>{}</x>", "<n/>".repeat(51000)),
+            ));
+        }
+        assert_eq!(
+            parse_with_options(&archive(&p, true), true)
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+    }
+    #[test]
+    fn metadata_xml_budget_does_not_depend_on_filename_extension() {
+        for name in ["styles.xml", "styles.bin"] {
+            let mut p = link_fixture("<w:p/>", &story_rel("s", "styles", name));
+            p[0].1=p[0].1.replace("</Types>",&format!(r#"<Override PartName="/word/{name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#));
+            p.push((
+                format!("word/{name}"),
+                format!(
+                    r#"<w:styles xmlns:w="{W}">{}</w:styles>"#,
+                    "<w:latentStyles/>".repeat(51000)
+                ),
+            ));
+            p.push((
+                "unused.xml".into(),
+                format!("<x>{}</x>", "<n/>".repeat(51000)),
+            ));
+            assert_eq!(
+                parse_with_options(&archive(&p, true), true)
+                    .unwrap_err()
+                    .exit_code,
+                4,
+                "{name}"
+            );
+        }
     }
 }

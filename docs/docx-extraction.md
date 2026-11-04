@@ -26,7 +26,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 遇到不支持的正文元素或非允许的关系，整个提取失败，不返回前面已成功解析的段落。典型拒绝项包括：
 
 - 图片、绘图、嵌入对象、文本框、公式对象、altChunk 和内容控件。
-- 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注、页眉/页脚。
+- 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注；默认也拒绝页眉/页脚，显式可选子集见下节。
 - 直接隐藏属性、超出子集的编号/编号修订、未知换行类型、嵌套表格、合并单元格和不规则行。
 - 不在有限允许列表中的格式树、Strict OOXML、宏启用主部件和 VBA 项目、正文超链接以外的外部关系。
 - 加密、ZIP64、不支持的压缩/ZIP 特性、非 UTF-8/XML 1.0、DTD 和处理指令。
@@ -37,7 +37,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 ## 三、超链接元数据
 
-`document.hyperlinks` 始终是数组，没有链接时为 `[]`；按正文遍历顺序列出实际 `w:hyperlink`，不是未使用关系的目录。每条包含：
+正文 `document.hyperlinks` 始终是数组，没有链接时为 `[]`；按正文遍历顺序列出实际 `w:hyperlink`，不是未使用关系的目录。每条包含：
 
 - `paragraph_index`：从 0 开始的全局段落序号，包含空段落、正文段落及表格单元格内段落。表格按行、格、格内段落顺序遍历；它不是 `blocks` 索引。
 - `start_byte` / `end_byte`：该段落解析后 text 内的 UTF-8 字节偏移，区间为 `[start_byte, end_byte)`。不是字符数、UTF-16 位置、整个 `document.text` 偏移或 Markdown 偏移。空链接可产生相等偏移；Unicode、多 run、TAB/换行均按实际段落字节计量。
@@ -188,3 +188,28 @@ cargo test --locked -p fileforge-cli --test docx
 - 内边距必须显式 w:type=dxa、w:w 为 0–31680 非负十进制整数；百分比、负数、缺失属性和其他单位不支持。以上是实现支持范围，不是所有合法 OOXML 格式的完整清单。
 
 未知节点/属性、重复容器/边、非空内容、越界数值和无效字面值整体失败。全篇既有 ZIP/XML 深度/节点/输入预算、块/段落/单元格预算及输出预算不变，格式节点也计入 XML 限额。其他格式属性沿用原子集，不构成全 schema 验证；合并单元格、嵌套表格、修订、内容控件等原有拒绝策略不变。成功不表示还原了 Word 表格的视觉样式。
+
+## 可选的独立页眉/页脚存储文本
+
+```sh
+fileforge --root /path/to/files --json extract document.docx --format docx --include-headers-footers
+```
+
+此选项默认关闭，只适用于 DOCX 的完整结构报告；与 `--to` 冲突，因此不能用于选定文本/Markdown或文件发布。未指定时保持既有行为：页眉/页脚关系仍拒绝，JSON 不新增 `header_footer_stories`。启用且没有页眉/页脚时该字段为 `[]`。`document.blocks/text/markdown` 始终仅含正文，不把辅助文字插入正文，也不增加页码或重复显示内容。
+
+启用后的 `document.header_footer_stories` 是按包内路径字典序排列的独立部件数组，每项包含：
+
+- `kind`：header 或 footer；`part`：解析后的包内路径。
+- `references`：实际主文档引用声明，保留 `relationship_id`、`reference_type`（first/even/default）、`section_declaration_index`。序号从 0 开始，按正文顶层段落 pPr/sectPr 和最终 body/sectPr 的 XML 遍历顺序计数，含没有页眉/页脚引用的节声明。它不是页面序号或已计算的节应用范围。
+- `blocks/text/markdown`：该部件的受限段落和简单表格，使用原有存储文本与转义表示。
+- `layout_breaks`：该部件的显式分页/分栏符；段落索引在部件内从 0 开始，包含表格格内段落，不混入正文索引。
+
+同一部件被多个关系或多处节声明引用时，只解析并输出一次内容，保留全部有效引用。相同节声明中重复同 kind/type 的引用拒绝；关系 ID 重复、未被引用的主文档 header/footer 关系、类型冲突、缺失目标或错误 content type/root 均拒绝。只接受内部关系及对应 header+xml/footer+xml 内容类型和 Transitional hdr/ftr 根元素。未连接到主文档的孤立部件不是本功能输出对象，其既有 XML/ZIP 检查不等于语义提取。
+
+**不计算分页或应用关系。** 不解释继承、偶数页开关、首页开关、节范围、视觉顺序、可见性或打印行为。first/even/default 只保留声明，不证明该内容实际显示；字典序也不是视觉阅读顺序。正文中受支持的节属性仍被忽略。报告 `fidelity=stored_body_and_separate_header_footer_stories` 和 `docx_header_footer_stories` 警告明确该边界，不代表完整 Word 文档内容。
+
+**辅助部件第一版更窄。** 仅受支持段落、简单表格及有限格式。辅助部件的段落样式 pStyle、编号 numPr、超链接、节声明、非空关系文件、PAGE 等字段、图片/绘图及嵌入内容均拒绝。常见 Word Header/Footer 样式或自动页码可能因此失败；不静默丢失它们。辅助根元素属性也不在支持范围内（命名空间声明除外）。辅助部件中的受支持 run/table 样式引用仍按既有格式子集接受但不解析，继承隐藏效果未排除。正文原有的惰性链接/编号处理保持不变；不跟随任何外部目标，不进行网络访问。
+
+**全局预算。** 最多 32 个唯一辅助部件、1024 条引用，引用 ID/type 及唯一目标路径累计最多 1 MiB，重复引用的字符串重复计量。正文和唯一辅助部件共享 10000 块、10000 段落、10000 表格格数、10000 显式分页/分栏符上限；所有正文/辅助 text 总字节与所有 markdown 总字节分别最多 8 MiB。启用时另外累计检查所有受检 XML/关系及实际辅助 XML 的总节点数，最多 100000。输入、ZIP 解压、XML 深度和最终 JSON 限额不变。重复内容引用不重置或重复消费内容预算，引用目录有自己的预算；任一失败都不返回部分 document。
+
+这些是有界解析/输出限制，不是 OS 硬内存、硬超时或运行中取消保证。与既有实现相同，不防并发输入内容改写。新增公开结构字段对 Rust 结构字面量调用方有源码兼容影响；默认 JSON 字段通过省略保持兼容。核心测试覆盖正文/辅助隔离、共享部件去重、Unicode 字节索引、恶意关系与内容类型、部件/引用/元数据/累计 XML/输出边界；CLI 测试覆盖参数冲突、默认不变、能力发现和失败无部分输出。
