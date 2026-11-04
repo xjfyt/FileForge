@@ -1,6 +1,6 @@
 # ZIP / OOXML 有界检查
 
-`inspect` 在 ZIP 前缀后读取中央目录和相应本地头，进行一致性、歧义和预算检查。它**不解压、不解析 XML、不校验载荷 CRC、不执行宏**，不是 ZIP 完整性检查器，也不是 Office 格式验证器。核心库的 `detect(bytes)` 仍然只做前缀检测；只有基于文件的 `inspect` 增加此检查。
+`inspect` 在 ZIP 前缀后读取中央目录、相应本地头及需要的 data descriptor，进行一致性、歧义和预算检查。它**不解压、不解析 XML、不校验载荷 CRC、不执行宏**，不是 ZIP 完整性检查器，也不是 Office 格式验证器。核心库的 `detect(bytes)` 仍然只做前缀检测；只有基于文件的 `inspect` 增加此检查。
 
 本文仅描述 `inspect`。显式 `extract --format xlsx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)。
 
@@ -31,14 +31,24 @@
 | 声明的未压缩字节总量 | 256 MiB |
 | 每条目声明压缩比 | 未压缩量不超过压缩量的 1000 倍 |
 
-除输入大小外，其余是实现中的固定限制，没有 CLI 覆盖开关。`input.bytes_probed` 累计已完成读取，重复区间也计数，因此可能大于文件大小。声明压缩量检查不是实际解压限额；未来任何提取器都需要独立执行限制。
+除输入大小外，其余是实现中的固定限制，没有 CLI 覆盖开关。`input.bytes_probed` 累计已完成读取，重复区间也计数，因此可能大于文件大小。声明压缩量检查不是实际解压限额；XLSX 提取器另外限制实际解压量，其他未来提取器也需要独立执行限制。
+
+## 标准 data descriptor 子集
+
+支持通用标志 bit 3 指示的非 ZIP64 data descriptor：无签名 12 字节，或带 `PK\x07\x08` 签名的 16 字节。CRC-32、压缩长度、未压缩长度均为 32 位字段。每条目的本地头和中央目录标志必须一致；本地头中的上述三个字段分别允许为零或与中央目录相等，非零冲突拒绝。
+
+descriptor 必须紧随按中央目录长度定位的载荷，且恰好填满到下一个本地记录或中央目录的空间。长度由这些边界决定，不扫描载荷、不以 CRC 是否恰等于签名值猜测布局；所以无签名 descriptor 的 CRC 为 `0x08074b50` 仍可正确识别。中央目录条目顺序不必等于本地记录顺序。descriptor 读取量计入既有 4 MiB 读取预算。
+
+**这里只比较元数据字段是否一致，不计算实际载荷的 CRC。** 三处 CRC 一致也可能全部是错的；`inspect` 仍报告 `payloads_not_validated`。显式 XLSX 提取在此之后解压所有条目并计算实际 CRC，不能将两个阶段混为完整 OOXML 验证。
+
+拒绝截断、额外间隙、重叠、错误签名、字段不一致和 ZIP64 的 20/24 字节 descriptor。ZIP64 及其扩展/哨兵值仍不支持；这不是对任意流式 ZIP 布局的兼容承诺。
 
 ## 严格拒绝，而非猜测成功
 
 仅支持 stored / deflate 方法的受限元数据子集。以下情况返回 `failed`、`security_rejected`、退出码 `4`：
 
 - 元数据畸形、结束记录有歧义、不一致的本地头/中央目录、重叠记录、隐藏条目或无法解释的间隙/前置内容。
-- ZIP64、分卷、加密、data descriptor、其他压缩方法、不支持的标志，或可能改变名称解释的 Unicode Path / extended language / Xceed Unicode extra 字段。
+- ZIP64、分卷、加密、不满足上述子集的 data descriptor、其他压缩方法、不支持的标志，或可能改变名称解释的 Unicode Path / extended language / Xceed Unicode extra 字段。
 - 重复名称、非 UTF-8 名称、绝对路径、含反斜杠/冒号/NUL 或 `.`/`..` 路径组件。
 - 超出上述预算，或同时包含多个 OOXML 家族主部件。
 

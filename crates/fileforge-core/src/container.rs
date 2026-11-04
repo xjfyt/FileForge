@@ -112,9 +112,9 @@ pub(crate) fn inspect<R: Read + Seek>(
         let comment_len = u16_at(header, 32) as usize;
         let offset = u32_at(header, 42) as u64;
         expanded += uncompressed;
-        // Permit UTF-8 names and deflate compression-option flags only. Data
-        // descriptors, encryption, split archives and ZIP64 fail closed.
-        if flags & !0x0806 != 0
+        // Permit UTF-8 names, deflate options and standard data descriptors.
+        // Encryption, split archives and ZIP64 still fail closed.
+        if flags & !0x080e != 0
             || !matches!(method, 0 | 8)
             || (method == 0 && (flags & 6 != 0 || compressed != uncompressed))
             || u16_at(header, 34) != 0
@@ -149,9 +149,21 @@ pub(crate) fn inspect<R: Read + Seek>(
         if !local.starts_with(b"PK\x03\x04")
             || u16_at(&local, 6) != flags
             || u16_at(&local, 8) != method
-            || local[14..26] != header[16..28]
             || u16_at(&local, 26) as usize != name_len
         {
+            return Err(rejected());
+        }
+        let descriptor = flags & 8 != 0;
+        if descriptor {
+            // Streaming writers leave these zero; a writer may also populate
+            // a matching field. Conflicting nonzero values are never accepted.
+            for (local_pos, central_pos) in [(14, 16), (18, 20), (22, 24)] {
+                let value = u32_at(&local, local_pos);
+                if value != 0 && value != u32_at(header, central_pos) {
+                    return Err(rejected());
+                }
+            }
+        } else if local[14..26] != header[16..28] {
             return Err(rejected());
         }
         let local_name = read_at(reader, size, offset + 30, name_len, read)?;
@@ -167,20 +179,43 @@ pub(crate) fn inspect<R: Read + Seek>(
         if local_name != name || end > directory_offset {
             return Err(rejected());
         }
-        ranges.push((offset, end));
+        let expected: [u8; 12] = header[16..28].try_into().map_err(|_| rejected())?;
+        ranges.push((offset, end, descriptor.then_some(expected)));
     }
     if cursor != directory.len() {
         return Err(rejected());
     }
-    ranges.sort_unstable();
-    // Reject overlapping records, prepended content, hidden local entries and
-    // unexplained gaps rather than allowing two interpretations of the archive.
+    ranges.sort_unstable_by_key(|record| record.0);
+    // The next local record (or central directory) fixes the descriptor's
+    // exact length. Never scan payload bytes or guess from a CRC that happens
+    // to equal the optional descriptor signature.
     let mut previous = 0;
-    for (start, end) in ranges {
-        if start != previous {
+    for (index, (start, payload_end, expected)) in ranges.iter().enumerate() {
+        if *start != previous {
             return Err(rejected());
         }
-        previous = end;
+        let boundary = ranges.get(index + 1).map_or(directory_offset, |r| r.0);
+        let gap = boundary.checked_sub(*payload_end).ok_or_else(rejected)?;
+        if let Some(expected) = expected {
+            if !matches!(gap, 12 | 16) {
+                return Err(rejected());
+            }
+            let descriptor = read_at(reader, size, *payload_end, gap as usize, read)?;
+            let fields = if gap == 16 {
+                if !descriptor.starts_with(b"PK\x07\x08") {
+                    return Err(rejected());
+                }
+                &descriptor[4..]
+            } else {
+                &descriptor[..]
+            };
+            if fields != expected {
+                return Err(rejected());
+            }
+        } else if gap != 0 {
+            return Err(rejected());
+        }
+        previous = boundary;
     }
     if previous != directory_offset {
         return Err(rejected());
@@ -289,7 +324,7 @@ mod tests {
         assert!(probe(bytes).is_err());
     }
     #[test]
-    fn rejects_encryption_descriptors_zip64_and_split_archives() {
+    fn rejects_encryption_inconsistent_flags_zip64_and_split_archives() {
         for flag in [1, 8, 64] {
             let mut bytes = archive(&["hello"]);
             let d = directory_offset(&bytes);
@@ -444,6 +479,159 @@ mod tests {
                 assert_eq!(outcome.unwrap_err().exit_code, 4);
             }
         }
+    }
+    // Payload validity is separate: arbitrary CRC values deliberately exercise
+    // the descriptor signature collision without needing a CRC preimage.
+    fn descriptor_archive(entries: &[(Option<bool>, u32)], populated: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut directory = Vec::new();
+        for (i, (signed, crc)) in entries.iter().enumerate() {
+            let name = format!("n{i}");
+            let offset = bytes.len();
+            let payload = b"PK\x07\x08";
+            let mut local = vec![0u8; 30];
+            local[..4].copy_from_slice(b"PK\x03\x04");
+            put16(&mut local, 6, if signed.is_some() { 8 } else { 0 });
+            put16(&mut local, 26, name.len() as u16);
+            if populated || signed.is_none() {
+                put32(&mut local, 14, *crc);
+                put32(&mut local, 18, payload.len() as u32);
+                put32(&mut local, 22, payload.len() as u32);
+            }
+            bytes.extend(local);
+            bytes.extend(name.as_bytes());
+            bytes.extend(payload);
+            if let Some(signed) = signed {
+                if *signed {
+                    bytes.extend(b"PK\x07\x08");
+                }
+                bytes.extend(crc.to_le_bytes());
+                bytes.extend((payload.len() as u32).to_le_bytes());
+                bytes.extend((payload.len() as u32).to_le_bytes());
+            }
+            let mut central = vec![0u8; 46];
+            central[..4].copy_from_slice(b"PK\x01\x02");
+            put16(&mut central, 8, if signed.is_some() { 8 } else { 0 });
+            put32(&mut central, 16, *crc);
+            put32(&mut central, 20, payload.len() as u32);
+            put32(&mut central, 24, payload.len() as u32);
+            put16(&mut central, 28, name.len() as u16);
+            put32(&mut central, 42, offset as u32);
+            directory.extend(central);
+            directory.extend(name.as_bytes());
+        }
+        let mut end = archive(&[]);
+        put16(&mut end, 8, entries.len() as u16);
+        put16(&mut end, 10, entries.len() as u16);
+        put32(&mut end, 12, directory.len() as u32);
+        put32(&mut end, 16, bytes.len() as u32);
+        bytes.extend(directory);
+        bytes.extend(end);
+        bytes
+    }
+    #[test]
+    fn standard_descriptors_signed_unsigned_and_crc_signature_collision() {
+        for populated in [false, true] {
+            for signed in [false, true] {
+                for crc in [0, 42, 0x08074b50] {
+                    assert_eq!(
+                        probe(descriptor_archive(&[(Some(signed), crc)], populated)).unwrap(),
+                        Format::Zip
+                    );
+                }
+            }
+        }
+        let bytes = descriptor_archive(
+            &[(Some(false), 0x08074b50), (None, 1), (Some(true), 2)],
+            false,
+        );
+        assert_eq!(probe(bytes).unwrap(), Format::Zip);
+    }
+    #[test]
+    fn descriptor_fields_and_conflicting_local_values_fail_closed() {
+        for signed in [false, true] {
+            let bytes = descriptor_archive(&[(Some(signed), 42)], false);
+            let descriptor = 36;
+            for field in [0, 4, 8] {
+                let mut bad = bytes.clone();
+                bad[descriptor + usize::from(signed) * 4 + field] ^= 1;
+                assert!(probe(bad).is_err());
+            }
+            for field in [14, 18, 22] {
+                let mut bad = bytes.clone();
+                put32(&mut bad, field, 999);
+                assert!(probe(bad).is_err());
+            }
+            if signed {
+                let mut bad = bytes.clone();
+                bad[descriptor] ^= 1;
+                assert!(probe(bad).is_err());
+            }
+        }
+    }
+    #[test]
+    fn descriptor_truncation_gaps_zip64_and_overlap_are_rejected() {
+        for signed in [false, true] {
+            let original = descriptor_archive(&[(Some(signed), 42)], false);
+            let d = directory_offset(&original);
+            for remove in 1..=12 {
+                let mut bad = original.clone();
+                bad.drain(d - remove..d);
+                let end = bad.len() - 22;
+                put32(&mut bad, end + 16, (d - remove) as u32);
+                assert!(probe(bad).is_err());
+            }
+            for extra in [1, 4, 8] {
+                let mut bad = original.clone();
+                bad.splice(d..d, vec![0; extra]);
+                let end = bad.len() - 22;
+                put32(&mut bad, end + 16, (d + extra) as u32);
+                assert!(probe(bad).is_err());
+            }
+        }
+        let mut bad = descriptor_archive(&[(Some(true), 42), (None, 0)], false);
+        let d = directory_offset(&bad);
+        put32(&mut bad, d + 48 + 42, 32);
+        assert!(probe(bad).is_err());
+        let mut bad = descriptor_archive(&[(Some(true), 42)], false);
+        let d = directory_offset(&bad);
+        put32(&mut bad, d + 20, u32::MAX);
+        assert!(probe(bad).is_err());
+        let mut bad = descriptor_archive(&[(Some(true), 42)], false);
+        let d = directory_offset(&bad);
+        put16(&mut bad, 6, 0);
+        put16(&mut bad, d + 8, 0);
+        put32(&mut bad, 14, 42);
+        put32(&mut bad, 18, 4);
+        put32(&mut bad, 22, 4);
+        assert!(probe(bad).is_err());
+    }
+    #[test]
+    fn descriptor_read_bytes_are_accounted_and_central_order_is_irrelevant() {
+        let mut bytes = descriptor_archive(&[(Some(true), 42), (Some(false), 0x08074b50)], false);
+        let d = directory_offset(&bytes);
+        let first = bytes[d..d + 48].to_vec();
+        let second = bytes[d + 48..d + 96].to_vec();
+        bytes[d..d + 48].copy_from_slice(&second);
+        bytes[d + 48..d + 96].copy_from_slice(&first);
+        let size = bytes.len() as u64;
+        let mut read = 0;
+        assert!(inspect(&mut Cursor::new(bytes), size, &mut read).is_ok());
+        assert_eq!(read, size as usize + 96 + 2 * 32 + 28);
+    }
+    #[test]
+    fn official_zip_stream_writer_descriptors_are_accepted() {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new_stream(Vec::new());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for name in ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml"] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"streamed payload").unwrap();
+        }
+        let bytes = writer.finish().unwrap().into_inner();
+        assert_eq!(u16_at(&bytes, 6) & 8, 8);
+        assert_eq!(probe(bytes).unwrap(), Format::OoxmlSpreadsheet);
     }
     #[test]
     fn maximum_comment_is_bounded_and_supported() {

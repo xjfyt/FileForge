@@ -16,7 +16,7 @@ crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV 与 XLSX 子�
 2. 将输入转换为根目录内的相对路径。拒绝 `..`、不支持的路径前缀和空路径；绝对输入必须与策略中解析后的根目录词法前缀匹配。
 3. Unix 使用 `openat` 逐组件打开，并设置 `O_NOFOLLOW`；中间组件要求为目录，最终对象要求为普通文件。Windows 使用单组件、句柄相对的 `NtCreateFile` 打开并检查 reparse 属性及对象类型。非 Unix/非 Windows 平台关闭探测能力并返回安全拒绝。
 4. 读取文件元数据，以 `max_bytes` 检查大小。默认 64 MiB。该上限是输入大小准入条件，不是实际读取量。
-5. 先读取最多 `min(8192, max_bytes)` 字节，进行前缀判断。非 ZIP 到此为止；ZIP 在同一已打开文件上 seek，受限读取尾部、中央目录和本地头，不解压载荷。
+5. 先读取最多 `min(8192, max_bytes)` 字节，进行前缀判断。非 ZIP 到此为止；ZIP 在同一已打开文件上 seek，受限读取尾部、中央目录、本地头和标准非 ZIP64 12/16 字节 data descriptor，不解压载荷；CRC 字段一致性检查不是实际载荷 CRC 验证。
 6. 返回报告。非 ZIP 成功附带 `not_validated`；ZIP 成功附带 `payloads_not_validated`，表示仅完成有限元数据检查。ZIP 检查拒绝时为 `failed/security_rejected/4`，不会回退成成功的普通 ZIP。详见[容器检查](container-inspection.md)。
 
 Unix 根目录本身在 `canonicalize` 阶段可以解析符号链接；输入路径组件不允许符号链接。根目录必须由可信调用方选定并保护，不能把这个策略视作通用文件系统沙箱。文件内容的并发改写不受阻止。

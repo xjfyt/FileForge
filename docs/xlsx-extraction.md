@@ -65,12 +65,12 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 ## 接受范围与拒绝
 
-- 接受 stored / raw DEFLATE ZIP 条目；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。DEFLATE 必须完整结束且不能有尾随压缩字节。
+- 接受 stored / raw DEFLATE ZIP 条目，以及[标准非 ZIP64 12/16 字节 data descriptor](container-inspection.md#标准-data-descriptor-子集)；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。前置 descriptor 检查仅比较元数据字段一致性，这里的 CRC 则由实际解压字节计算。DEFLATE 必须完整结束且不能有尾随压缩字节。
 - 只支持传统 `xl/workbook.xml` 位置、Transitional SpreadsheetML 命名空间和普通 XLSX 工作簿 content type。通过包根关系、工作簿关系和 content-type overrides 定位工作表与共享字符串。不凭扩展名认定 XLSX。
 - 检查所有 `.rels` 文件的关系目标必须存在且位于包内；拒绝外部关系，包括外部超链接，不联网。检查关系 ID、工作表名称/ID/目标与单元格坐标的重复或歧义。
 - 解析部分仅支持 UTF-8 XML 1.0，拒绝 DTD、处理指令、未知实体与未绑定命名空间；支持正常命名空间前缀。要求显式行号和单元格坐标。
 - 支持上述受限共享/数组公式元数据，拒绝 data-table 及未知公式类型，以及公式共享字符串缓存；拒绝 `cm` / `vm` 单元格/值元数据。公式不会展开、计算或验证外部引用文本。
-- 不支持 Strict OOXML、XLS/XLSB、宏启用包、图表工作表、非传统工作簿位置。继承 ZIP 子集拒绝规则，包括加密、ZIP64、分卷、data descriptor 和危险/歧义路径。合法但超出子集的文件也可能被拒绝。
+- 不支持 Strict OOXML、XLS/XLSB、宏启用包、图表工作表、非传统工作簿位置。继承 ZIP 子集拒绝规则，包括加密、ZIP64、分卷、不符合上述子集的 data descriptor 和危险/歧义路径。合法但超出子集的文件也可能被拒绝。
 
 **只验证提取所需结构，不完整验证 OOXML。** 已知的视图、样式相关元数据、合并区域、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。样式索引只透传，不查 styles.xml，数字日期序列不转日期；命名范围、格式、合并、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
 

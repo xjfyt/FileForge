@@ -9,7 +9,7 @@
 | `gif` | `GIF87a` 或 `GIF89a` | 无 | 无 / 无 | 不检查帧、动画 |
 | `webp` | 开头 RIFF，偏移 8 为 WEBP | 无 | 无 / 无 | 不验证容器长度 |
 | `pdf` | 开头 `%PDF-` | 无 | 无 / 无 | 不检查版本、页数、加密或脚本 |
-| `zip` | ZIP 前缀触发有界目录/本地头检查，未找到完整 OOXML 家族标记 | 有限元数据检查，非完整验证 | 无 / 无 | 不解压，不验证 CRC |
+| `zip` | ZIP 前缀触发有界目录/本地头/标准 descriptor 检查，未找到完整 OOXML 家族标记 | 有限元数据检查，非完整验证 | 无 / 无 | 不解压，不验证 CRC |
 | `ooxml_word` | 包标记及 `word/document.xml` 条目 | 同上 | 无 / 无 | Word 家族候选，不能区分 DOCX/DOCM/模板 |
 | `ooxml_spreadsheet` | 包标记及 `xl/workbook.xml` 条目 | 同上 | 无 / 无 | 工作簿家族候选，不能区分 XLSX/XLSM/模板 |
 | `ooxml_presentation` | 包标记及 `ppt/presentation.xml` 条目 | 同上 | 无 / 无 | 演示文稿家族候选，不能区分 PPTX/PPTM/模板 |
