@@ -1,4 +1,4 @@
-//! Single original PNG part export. Structure evidence, never pixel decoding or sanitization.
+//! Single original PNG or baseline JPEG part export. Structure evidence, never pixel decoding or sanitization.
 use crate::{pptx, xlsx, Diagnostic, Error, Policy, Report};
 use serde::Serialize;
 use std::{collections::BTreeSet, io::Read, path::Path, time::Instant};
@@ -33,7 +33,10 @@ pub struct ImageMetadata {
     pub references: Vec<Reference>,
     pub bytes: usize,
     pub sha256: String,
-    pub png: PngEvidence,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png: Option<PngEvidence>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jpeg: Option<crate::jpeg_structure::JpegEvidence>,
 }
 pub struct ImageExtraction {
     pub report: Report,
@@ -248,6 +251,7 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
     let mut report = Report::new(path);
     report.engine = "fileforge-pptx-png-export";
     report.fidelity = "original_embedded_bytes_structure_only";
+    let mut jpeg_selected = false;
     let result = (|| {
         if picture_index == 0 {
             return Err(invalid());
@@ -284,12 +288,17 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
             message: "Picture index is outside the admitted presentation".into(),
             exit_code: 2,
         })?;
-        if chosen.declared_content_type != "image/png" {
-            return Err(unsupported());
-        }
         let part = chosen.part.clone();
         let bytes = parts.remove(&part).ok_or_else(invalid)?;
-        let png = check_png(&bytes)?;
+        let (format, png, jpeg) = match chosen.declared_content_type.as_str() {
+            "image/png" => ("png", Some(check_png(&bytes)?), None),
+            "image/jpeg" => {
+                jpeg_selected = true;
+                report.engine = "fileforge-pptx-jpeg-export";
+                ("jpeg", None, Some(crate::jpeg_structure::check(&bytes)?))
+            }
+            _ => return Err(unsupported()),
+        };
         let mut references = Vec::new();
         for slide in &presentation.slides {
             for block in &slide.blocks {
@@ -304,17 +313,22 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
             }
         }
         let metadata = ImageMetadata {
-            format: "png",
+            format,
             picture_index,
             source_part: part,
             references,
             bytes: bytes.len(),
             sha256: crate::sha256_bytes(&bytes),
             png,
+            jpeg,
         };
         Ok((metadata, bytes))
     })();
-    report.warnings.push(Diagnostic {code:"png_structure_only".into(),message:"Original complete embedded PNG bytes, including admitted metadata, are preserved and may contain private information. Cropping, masking, hidden-slide visibility, occlusion and effects are not applied; pixels not visible on the slide may be exposed. Only the documented structural subset and CRCs were checked. Pixel/IDAT compressed data was not decoded or validated; this is not a safety scan or sanitization, and downstream decoders may reject or be exposed to malicious data. No image rendering, preview, OCR or external access was performed. The entire PPTX was parsed and budgeted before selection; other image payloads were not structurally checked.".into()});
+    if jpeg_selected {
+        report.warnings.push(Diagnostic {code:"jpeg_marker_structure_only".into(),message:"Original complete JPEG bytes are preserved, including opaque APP/COM metadata that may contain EXIF/GPS/device information, comments or embedded thumbnails. No EXIF offsets, URLs, profiles or orientation are interpreted. PPTX cropping, masking, occlusion, hidden-slide visibility and effects are not applied; otherwise invisible pixels may be exposed. Only a bounded baseline marker/table subset is checked, not full JPEG validity. Entropy/Huffman data, MCU counts, coefficients and padding bits are not decoded or validated; malformed entropy can pass. No image decoding, sanitization, preview, rendering, OCR or external access occurs; downstream decoding remains risky. Entire PPTX admission and ZIP budgets precede selection; other image payloads are not validated.".into()});
+    } else {
+        report.warnings.push(Diagnostic {code:"png_structure_only".into(),message:"Original complete embedded PNG bytes, including admitted metadata, are preserved and may contain private information. Cropping, masking, hidden-slide visibility, occlusion and effects are not applied; pixels not visible on the slide may be exposed. Only the documented structural subset and CRCs were checked. Pixel/IDAT compressed data was not decoded or validated; this is not a safety scan or sanitization, and downstream decoders may reject or be exposed to malicious data. No image rendering, preview, OCR or external access was performed. The entire PPTX was parsed and budgeted before selection; other image payloads were not structurally checked.".into()});
+    }
     let (metadata, bytes) = match result {
         Ok((m, b)) => {
             report.input.detected_format = Some(crate::Format::OoxmlPresentation);

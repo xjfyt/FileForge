@@ -194,7 +194,7 @@ python scripts/check_docs.py
 - MIME 声明必须为 `image/png`，字节签名必须吻合。首个唯一 IHDR 为 13 字节，宽高非零，每边最多 16384，总像素数最多 16777216；使用宽整数计算，巨大声明直接拒绝。只接受合法的基本色型/位深组合、压缩方法 0、滤波方法 0、非交错方法 0。
 - 所有 chunk 都执行有界长度和 CRC 核对。PLTE 的大小、色型、索引色位深上限及前置次序验证；索引色必须有 PLTE。IDAT 必须出现、累计非空且连续；唯一空 IEND 必须为最后字节，截断、重复关键块或尾随数据拒绝。
 - 允许 tRNS（按色型/调色板验证长度与透明样本范围）、gAMA、cHRM、sRGB、pHYs 和 tEXt；固定长度、必要的前置顺序及基本字段值检查，tEXt 关键字和无 NUL 正文检查。tEXt 可以重复。cHRM 只检查固定长度，不验证色度数值语义；颜色空间间的一致性、颜色科学及实际显示结果不计算。
-- 除上述白名单以外的 chunk 全部拒绝，包括 APNG 的 acTL/fcTL/fdAT、压缩/国际化文本、ICC/EXIF 数据和未知附加块。合法但不在子集内的 PNG、交错 PNG、JPEG 均不能通过此导出入口。
+- 除上述白名单以外的 chunk 全部拒绝，包括 APNG 的 acTL/fcTL/fdAT、压缩/国际化文本、ICC/EXIF 数据和未知附加块。合法但不在子集内的 PNG、交错 PNG 均不能通过 PNG 检查；JPEG 另受下方 baseline JPEG 子集约束。
 - **不解压 IDAT、不验证像素/滤波流是否有效、不解码、不预览、不 OCR、不联网，也不进行安全扫描或净化。** 一个 CRC 正确、符合上述结构的文件仍可包含无效或恶意压缩数据，不能因此信任下游解码器打开它。`structure_checked=true` 仅指上述范围；`pixel_data_validated=false`、`image_decoded=false`、`sanitized=false` 始终明确记录。
 - 原始完整图像不应用幻灯片裁剪、遮挡、隐藏状态或视觉效果，可能导出幻灯片上不可见的像素；不能当作可见画面的裁剪结果。原始字节不重编码、不剥离已接受的元数据。tEXt 等信息可能包含隐私，应在分享或交给其他工具之前人工检查；本入口不自动将图片交给视觉模型或其他解码器。
 
@@ -205,3 +205,29 @@ python scripts/check_docs.py
 选定 PNG 另外有 8 MiB 字节、4096 chunk、非 IDAT 数据合计 1 MiB 的独立预算，所有块共享计数，不按重复引用放宽。相同包内部件被多处引用时，只保留并移动已有的一份解包字节，不重新读取或解压；收据列 `conversion.references` 的原图片索引/页序，以及 `source_part`、字节数、SHA-256 和 PNG 结构证据。不会按源路径建立目录或命名输出，目标始终是用户指定可信目录下的独立叶文件名。
 
 沿用[单文件原子不覆盖发布](atomic-output.md)：全部结构检查完成、所有可能完成收据均在 **1 MiB** 报告预算内预序列化后才发布。原始字节摘要与实际交给发布器的字节一致。JSON 只有报告/元数据/`publication`，非 JSON stdout 也只有文字收据和风险提示。冲突、平台不支持或验证失败不覆盖现有目标；Windows/macOS 的已发布但目录持久性未确认仍退出 1，未知发布结果不能盲目重试/删除。此命令不承诺多文件事务或强制墙钟超时。
+
+## 单帧单扫描 baseline JPEG 原始字节导出
+
+同一 `extract-image` 命令现在也接受声明为 `image/jpeg` 的受限 JPEG。扩展名不参与格式选择：按已解析关系的内容类型与实际字节检查，不依照包内或用户目标文件名猜测格式。仍只复制原始字节到一个明确目标，原子不覆盖；不将二进制放入 stdout/JSON。PNG 的 `conversion.png` 结构不变；JPEG 返回 `conversion.format="jpeg"` 和独立 `conversion.jpeg` 证据。
+
+### 可检查的标记/表声明子集
+
+依据 [ITU T.81 Annex B/C/F](https://www.w3.org/Graphics/JPEG/itu-t81.pdf)，本实现有意只接受以下组合，**不称完整 JPEG 验证**：
+
+- 开头唯一 SOI、一个 SOF0 帧、8-bit baseline Huffman、一次 SOS 扫描覆盖全部组件；灰度 1 组件或 3 组件。单组件采样固定 1×1；3 组件首个可为 1×1、2×1 或 2×2，后两者固定 1×1。不解释组件为哪种颜色空间。
+- 所有段长包含长度字段、至少 2 字节并在文件内；SOF/SOS 长度精确，帧/扫描组件 ID 唯一、匹配且引用表已定义。SOS 只接受完整顺序扫描参数 Ss=0、Se=63、Ah=Al=0。
+- DQT 只接纳 8-bit、ID 0–3、64 个非零元素的表；DHT 只接纳 DC/AC 类和 ID 0–1，计数、符号数量和 baseline 符号范围验证，并检查 canonical 码空间非过满且不占全 1 码字。重复表定义/重复符号拒绝，不借用外部或默认表。
+- 支持有界 APP0–APP15 与 COM 的封套，并原样保留 payload；不解释 APP 内部语义。其他未列出的标记均拒绝，包括渐进/多扫描、算术、无损、12-bit、4 组件、动态高度 DNL、层次编码、DRI 和 RST 重启标记。不支持的合法 JPEG 也会失败。
+- SOS 后仅扫描字节边界：接纳 FF00 stuffed 数据，允许标记前 FF 填充，但保守拒绝 FF FF00；必须有非空熵区和唯一最终 EOI，且无尾随字节。扫描中遇到其他标记拒绝。结束 FF、截断或无 EOI 不会被当作成功。
+
+### 无法保证的内容与隐私
+
+**不读取 Huffman 位串，不解码 MCU、系数、像素或 padding 位。任意垃圾熵字节也可能通过上述标记检查。** `marker_structure_checked=true` 仅说明这个有限范围；`entropy_data_validated=false`、`image_decoded=false`、`sanitized=false` 始终明确记录。这不保证 JPEG 可解码、颜色正确、图片完整或下游解码安全。JPEG 本身没有 PNG 式逐块 CRC；外层 ZIP CRC 与复制字节 SHA-256 不能替代内容验证或安全认证。
+
+APP/COM 可能包含 EXIF/GPS、设备与作者信息、评论、ICC、嵌入缩略图或其他私有字节；内部 TIFF offset、URL、缩略图和 orientation 完全不解析、不访问、不应用。字节不会被剥离或净化。仍是未应用 PPTX 裁剪、遮挡、隐藏与效果的原始整图，可能暴露幻灯片不可见内容；不得据此自动预览或交给外部解码器/视觉模型。
+
+### 共享来源限制与独立 JPEG 预算
+
+复用 PNG 导出的同源受限句柄、一次完整 PPTX 解包/解析、重复部件复用、显式单叶目标、预序列化收据与发布语义。媒体最多 8 MiB、每边最多 16384、宽×高最多 16777216；JPEG 额外限定全部标记最多 4096（含 SOI/SOF/SOS/EOI，不把 FF fill 当独立标记）、APP/COM payload 累计最多 1 MiB。各边界在循环与累加时检查；未知结构或超限整体失败，不发布部分图像。其他未选图片的编码内容不因此获得验证。
+
+正向测试使用已安装 Pillow 13.0.0 的编码器从原创常量灰度/RGB 像素生成固定 baseline fixture，未打开或解码任何图像；运行时与测试不依赖 Pillow。样本来源见 core fixture README。测试另明确保留“垃圾熵内容结构可通过”的例子，防止把标记证据误当解码验证。

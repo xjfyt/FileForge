@@ -78,3 +78,22 @@ a zlib-compressed scanline `00 ff 00 00 00 00 ff`, and IEND, with standard CRC32
 chunk checksums. Tests exercise the image-reference contract, not image decoding
 or pixel validity. Separate tests deliberately use non-image bytes declared as
 PNG to ensure the report does not claim image validation.
+
+## Baseline JPEG export fixtures
+
+`encoder-baseline-gray.jpg` (8×8 constant L=128) and `encoder-baseline-rgb.jpg`
+(16×8 constant RGB=(31,127,223), 4:2:0) are original synthetic fixtures generated
+2026-11-04 with already-installed Pillow 13.0.0 using `Image.new(...).save(...,
+format="JPEG", quality=85, subsampling=0/2, progressive=False, optimize=False)`.
+No source image was opened or decoded, no third-party source was downloaded,
+and no new executable or engine was installed. No personal image data is present. Pillow is a fixture-generation
+encoder only, not a FileForge runtime/test dependency. Tests use the committed
+bytes without invoking a decoder. These files demonstrate encoder-produced
+accepted examples, not decoder compatibility or security certification.
+
+`baseline-jpeg-reference.pptx` derives from this directory's original synthetic
+`picture-reference.pptx`: the picture bytes are replaced with
+`encoder-baseline-rgb.jpg` and its declared image content type becomes JPEG.
+The internal `.png` leaf deliberately remains unchanged to check that the
+verified declaration and byte signature, not the extension, control admission.
+Stored ZIP entries use fixed 2026-11-04 timestamps; no external picture was used.

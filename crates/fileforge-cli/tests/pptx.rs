@@ -1395,3 +1395,55 @@ fn png_export_requires_explicit_destination_and_fails_closed() {
     assert_eq!(out.status.code(), Some(2));
     assert!(!dir.path().join("missing.png").exists());
 }
+
+#[test]
+fn baseline_jpeg_original_bytes_export_without_decode_or_stdout_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("deck"),
+        include_bytes!("../../fileforge-core/tests/fixtures/baseline-jpeg-reference.pptx"),
+    )
+    .unwrap();
+    let args = [
+        "--json",
+        "extract-image",
+        "deck",
+        "--picture",
+        "1",
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "chosen.jpg",
+    ];
+    let out = run(dir.path(), &args);
+    let v = json(&out);
+    assert_eq!(v["conversion"]["format"], "jpeg");
+    assert!(v["conversion"].get("png").is_none());
+    for flag in ["entropy_data_validated", "image_decoded", "sanitized"] {
+        assert_eq!(v["conversion"]["jpeg"][flag], false);
+    }
+    assert_eq!(v["conversion"]["jpeg"]["marker_structure_checked"], true);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("EXIF/GPS"));
+    let path = dir.path().join("chosen.jpg");
+    if path.exists() {
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            bytes,
+            include_bytes!("../../fileforge-core/tests/fixtures/encoder-baseline-rgb.jpg")
+        );
+        assert_eq!(
+            v["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&bytes)
+        );
+        assert!(!run(dir.path(), &args).status.success());
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    } else {
+        assert!(!out.status.success());
+        assert_eq!(v["publication"]["published"], false);
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["pptx_image_export"]["jpeg"]["entropy_data_validated"],
+        false
+    );
+}

@@ -107,3 +107,5 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 `convert --format pptx --to html [--slides ...]` 与同参数 `verify` 已支持离线文本/简单表格转换：源页序 section、隐藏标记、固定图片缺失占位，不还原视觉；选页之前执行整份解析与预算。详见[PPTX HTML 契约](pptx-extraction.md#pptx--独立离线-html)。
 
 `extract-image` 另支持单张内嵌 PNG 原始字节文件导出，限已接纳的 PPTX 和明确图片索引/目标；受限 PNG 结构及 CRC 检查不代表像素有效、可显示或已安全净化，不自动解码。参见[PNG 导出契约](pptx-extraction.md#单张内嵌-png-原始字节导出)。
+
+同一 `extract-image` 也接受限定 8-bit baseline 单帧单扫描 JPEG；仅标记/表声明检查，不验证熵码或像素，保留 APP/COM 内潜在 EXIF/GPS/缩略图隐私，不应用裁剪/旋转。见[JPEG 子集](pptx-extraction.md#单帧单扫描-baseline-jpeg-原始字节导出)。

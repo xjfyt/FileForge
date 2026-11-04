@@ -5,6 +5,7 @@ pub mod delimited_table;
 pub mod docx;
 pub mod docx_html;
 mod hash;
+pub mod jpeg_structure;
 mod offline_html;
 pub mod pptx;
 pub mod pptx_html;
