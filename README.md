@@ -91,6 +91,8 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `capabilities` | 报告真实能力和限制 | 明确转换路线、核对范围与平台约束，不代表通用格式验证 |
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
+| `extract <input> --format text` | 完整有界 UTF-8 报告；非JSON为ASCII化JSON，不是raw text | 去最多一个首BOM并记录；拒绝指定控制字符；[契约](docs/plain-text.md) |
+| `convert/verify <input> --format text --to html\|md` | 惰性离线 HTML/围栏 Markdown与精确核对，可不覆盖发布 | 不猜编码/执行指令；4MiB输入/16MiB产物；[契约](docs/plain-text.md) |
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx [--to text\|md]` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
 | `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |

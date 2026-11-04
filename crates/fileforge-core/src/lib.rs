@@ -11,6 +11,7 @@ mod hash;
 pub mod jpeg_structure;
 mod markdown;
 mod offline_html;
+pub mod plain_text;
 pub mod pptx;
 pub mod pptx_html;
 pub mod pptx_image;

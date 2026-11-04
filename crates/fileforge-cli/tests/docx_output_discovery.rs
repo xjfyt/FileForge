@@ -39,7 +39,7 @@ fn docx_selected_output_discovery_is_precise() {
     // Text/Markdown remain extraction targets; DOCX conversion is HTML only.
     assert_eq!(
         value["conversion_input"],
-        serde_json::json!(["csv", "tsv", "xlsx", "docx", "pptx"])
+        serde_json::json!(["text", "csv", "tsv", "xlsx", "docx", "pptx"])
     );
 }
 #[test]

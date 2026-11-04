@@ -1,7 +1,7 @@
 //! Read-only exact-byte checks against deterministic table conversion output.
 //! This is reproducibility evidence, not semantic equivalence or Office validation.
 use crate::{
-    delimited, delimited_markdown, delimited_table, docx_html, html, pptx, pptx_html,
+    delimited, delimited_markdown, delimited_table, docx_html, html, plain_text, pptx, pptx_html,
     pptx_markdown, xlsx, xlsx_html, xlsx_markdown, xlsx_table, Diagnostic, Error, Policy, Report,
 };
 use serde::Serialize;
@@ -17,6 +17,9 @@ pub const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum Route {
+    PlainText {
+        target: plain_text::Target,
+    },
     XlsxAllMarkdown {
         range: Option<String>,
         value_policy: xlsx_markdown::ValuePolicy,
@@ -183,6 +186,10 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
             ));
         }
         let (converted_report, expected) = match route {
+            Route::PlainText { target } => {
+                let r = plain_text::convert_opened(policy, source, *target, Ok(source_file));
+                (r.report, r.conversion.map(|c| c.content))
+            }
             Route::XlsxAllMarkdown {
                 range,
                 value_policy,

@@ -121,3 +121,5 @@ XLSX 单表也支持 `convert/verify --to md --sheet NAME|--sheet-index N`：生
 CSV/TSV `convert/verify --to md` 提供全文件转义 GFM 表格，生成列头，参差行补空格有损；原 row_widths 仅保留在JSON/文件元数据。默认公式式文本筛查包括负数文本；不计算、渲染或净化提示注入。[Markdown 契约](delimited-conversion.md#csvtsv--保守-markdown)。
 
 XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidden/空表，统一 range 与值策略；全篇共享矩形/输出/报告预算，失败无部分产物。[全表 Markdown](xlsx-table-conversion.md#七全工作簿--保守-markdown)。
+
+显式 `extract --format text` 完整读取4MiB以内UTF-8子集（最多去一个首BOM，拒绝NUL/指定ASCII控制），非JSON打印ASCII化报告；`convert/verify --format text --to html|md` 提供离线惰性表示及精确核对，不推断编码/执行指令、不保证视觉或提示注入净化。[纯文本契约](plain-text.md)。
