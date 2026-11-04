@@ -333,8 +333,35 @@ fn capabilities_distinguish_implementation_from_runtime_support() {
     assert_eq!(report["file_publication"]["experimental"], true);
     assert_eq!(
         report["file_publication"]["current_platform_implemented"],
-        cfg!(target_os = "linux")
+        cfg!(any(target_os = "linux", windows))
     );
+    assert_eq!(
+        report["file_publication"]["implemented_platforms"],
+        serde_json::json!(["linux", "windows"])
+    );
+    assert_eq!(
+        report["file_publication"]["filesystem_allowlist"]["windows"],
+        serde_json::json!(["local_ntfs"])
+    );
+    assert_eq!(
+        report["file_publication"]["durability"]["windows"],
+        "file_sync_then_published_not_durable_directory_sync_unconfirmed"
+    );
+    assert_eq!(
+        report["file_publication"]["windows_successful_publication_exit_code"],
+        1
+    );
+    assert_eq!(
+        report["file_publication"]["network_filesystems"],
+        "rejected"
+    );
+    assert_eq!(report["file_publication"]["persistence_guaranteed"], false);
+    for conversion in report["conversions"].as_array().unwrap() {
+        assert_eq!(
+            conversion["optional_file_destination"],
+            "experimental_linux_or_windows_ntfs_atomic_no_replace"
+        );
+    }
     assert_eq!(report["file_publication"]["overwrite"], false);
     assert_eq!(
         report["file_publication"]["runtime_support"],
@@ -395,4 +422,27 @@ fn windows_cli_collisions_and_invalid_names_preserve_destinations() {
     assert_eq!(std::fs::read(dir.path().join("input")).unwrap(), b"a,b");
     assert_eq!(std::fs::read(dir.path().join("existing")).unwrap(), b"old");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn publication_help_discloses_experimental_windows_scope() {
+    let capabilities = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("capabilities")
+        .output()
+        .unwrap();
+    assert!(capabilities.status.success());
+    let text = String::from_utf8(capabilities.stdout).unwrap();
+    assert!(text.contains("Windows local NTFS"));
+    assert!(text.contains("published_not_durable and exit 1"));
+    assert!(text.contains("directory durability is unconfirmed"));
+    assert!(text.contains("Network filesystems and other platforms fail closed"));
+    assert!(!text.contains("Linux-only"));
+    let help = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .args(["convert", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout)
+        .unwrap()
+        .contains("Windows local NTFS"));
 }

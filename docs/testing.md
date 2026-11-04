@@ -18,7 +18,7 @@ cargo test --workspace --locked
 
 ZIP/OOXML 核心测试包括：普通/空 ZIP、三个家族标记、扩展名误导、缺标记、重复/歧义条目、目录与本地头名称/大小不一致、标准 12/16 字节 descriptor（含 CRC 恰等于签名）、乱序目录和流式 ZIP 写入器、descriptor 字段/长度/间隙/重叠拒绝、加密/ZIP64/分卷拒绝、声明量与目录/条目预算、危险路径、截断和最大注释长度。这些测试不证明载荷内容有效。
 
-CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 已增加专用安全路径测试，但原生执行和最终 CI 结果仍待确认；不能以 Linux 通过或交叉编译成功替代 Windows 验收。
+CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 通过；这份记录仅对应该提交和运行环境，不能以 Linux 通过或交叉编译代替其他版本的原生验收。
 
 Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
 
@@ -79,7 +79,7 @@ cargo test --locked -p fileforge-cli --test docx
 - 真实复杂文件语料、模糊测试、系统性竞态/挂载点/硬链接威胁测试。
 - stdout 中断、不可读文件、文件并发增长/缩小和大规模资源使用测试。
 - 探测路径全文 UTF-8 校验、多字节探测边界、所有 ZIP/GIF 签名变体的独立测试。
-- Windows 最终原生 CI 验收、绝对路径普通/verbatim/大小写前缀变体、映射网络驱动器行为、重复拒绝后的句柄数量检查及各 Unix 变体实机验证。
+- Windows 后续提交的原生 CI 复验，以及更广的绝对路径普通/verbatim/大小写前缀变体、映射网络驱动器行为、重复拒绝后的句柄数量检查及各 Unix 变体实机验证。
 - 主 CLI 超时/取消、媒体解码、其他未实现转换路线及更广输出质量测试；实验性监督器不等于主 CLI 生产隔离。
 
 CI 为配置而非结果：应在最终提交上核验实际任务日志，不把本地 Linux 通过表述为所有平台通过。
@@ -117,8 +117,8 @@ python -O tests/corpus/corpus.py --binary target/debug/fileforge --timeout 15 --
 
 实验性监督器另在 `experiments/extraction-supervisor` 中执行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`；可信 fixture 生命周期测试与沙箱前置条件探测不代表已将不可信输入隔离接入主 CLI，具体限制见[实验说明](../experiments/extraction-supervisor/README.md)。
 
-## Windows NTFS 输出：原生验收待完成
+## Windows NTFS 输出：已验证的原生 CI 范围
 
-Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占共享、错误/panic 清理、冲突、junction 拒绝、UTF-16 名称、固定目录句柄、并发发布与未知状态。Windows 交叉编译不能验证这些运行时行为。新增 Windows 原生 CI 必须在 NTFS 上实际运行输出核心/CLI 测试；未获得日志前不得声明通过。
+Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占共享、错误/panic 清理、冲突、junction 拒绝、UTF-16 名称、固定目录句柄、并发发布与未知状态。Windows 交叉编译不能验证这些运行时行为。[c31e4d1 / run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 已完成且全部作业成功，包括本地 NTFS 原生核心发布测试与 CLI 测试。该结果不是断电持久性或所有 Windows/NTFS 配置的证明，后续提交仍须重新检查 CI。
 
 确认链接的预期结果为 PublishedNotDurable（CLI 退出 1，但 published=true 且摘要保留），不是失败后自动重试。PublicationUnknown 必须保持 published/bytes_published=null、无摘要、无输出路径成功声明，并要求先核对目标。暂存有名称、delete-on-close、文件继承目录 ACL，测试不能偷换为 Linux 无名暂存或 0600 保证。详见[输出契约](atomic-output.md)。

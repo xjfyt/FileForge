@@ -4,8 +4,10 @@
 used by opt-in `convert --output-root DIR --output LEAF`. It is not a conversion
 engine. Existing stdout conversion remains the default; `plan` still creates no output.
 macOS and other operating systems return `Unsupported`; there is no unsafe fallback.
-Windows implementation is present but native NTFS tests/CI are still pending.
-Cross-compilation is not runtime acceptance.
+Native local-NTFS core and CLI publication tests passed for commit `c31e4d1` in
+[CI run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928). This validates that tested runner, not every
+Windows version or NTFS configuration. The backend remains experimental;
+directory durability remains unconfirmed.
 
 ## Linux contract and mechanism
 
@@ -45,7 +47,7 @@ unprivileged publication therefore fails there. Other environments may return
 `EPERM`/`ENOENT` at publication. Do not add privileges to work around failure. CI must
 exercise this behavior on its actual kernel; broader support remains unverified.
 
-## Windows local-NTFS mechanism and pending acceptance
+## Windows local-NTFS mechanism and verified CI scope
 
 Windows opens the existing drive-letter root component-by-component using held
 handles, rejects UNC/reparse roots and ancestors, and validates local disk device
@@ -76,10 +78,11 @@ unconfirmed-durability receipt. This is not a reason to retry or delete the file
 Do not present the Windows path as fully durable success. No elevation, alternate
 filesystem, copy or overwrite fallback is attempted.
 
-The implementation has native test cases, but these have not yet run on Windows.
-Native local-NTFS CI must establish link lifetime, delete-on-close cleanup,
-collisions, exclusive sharing, reparse refusal and failure-state behavior before
-claiming runtime support is validated.
+The Windows native job, including local-NTFS core and CLI tests, passed at
+`c31e4d1` in [run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928). Coverage includes link lifetime,
+delete-on-close cleanup, collisions, exclusive sharing, reparse refusal and
+failure-state behavior. This does not establish power-loss durability, network
+filesystem support, arbitrary NTFS configurations or future-commit results.
 
 ## Error and durability semantics
 
@@ -143,7 +146,7 @@ Native Linux tests cover complete publication and absence of staging names, 0600
 permissions, existing-file/directory/symlink collisions, invalid target names,
 symlink root rejection, callback failure and panic cleanup, root pathname replacement
 during writing, concurrent publishers (exactly one winner), and injected file-sync,
-link and post-publication directory-sync failures. Windows has separate native tests pending execution; other platforms test refusal.
+link and post-publication directory-sync failures. Windows native core/CLI tests passed for the cited c31e4d1 run; other platforms test refusal.
 These tests do not simulate power loss or validate every allowlisted filesystem.
 
 Reference: [open(2), O_TMPFILE](https://man7.org/linux/man-pages/man2/open.2.html),
@@ -164,12 +167,14 @@ link to exercise post-publication failure handling independently of kernel suppo
 The separate `atomic-output-linux` CI job runs this required command; an
 unsupported runner deliberately fails that gate. At least one CI environment
 must pass it without skips before claiming CI acceptance. Current local evidence is Linux 6.18/x86_64 on tmpfs with
-seven tests passing and no skips; no remote supported-kernel CI run has been verified.
+seven tests passing and no skips. [Run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928) at c31e4d1
+passed all jobs, including the required Linux and Windows publication jobs; later
+commits still require their own CI evidence.
 
 ## Opt-in CLI file output
 
 ```sh
-# The trusted output directory must exist on a supported backend; Windows runtime validation is pending.
+# The trusted output directory must exist on a supported backend; Windows is local NTFS only.
 fileforge --root ./inputs --json convert table.csv --format csv --to html --output-root ./outputs --output table.html
 fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 1 --to csv --output-root ./outputs --output table.csv
 ```
@@ -180,12 +185,13 @@ format pairs. The input root and output root are separate, explicitly selected
 capabilities. Choose a trusted existing output directory; do not grant access to an
 untrusted tree. Neither missing directories nor nested leaf paths are created.
 Existing destinations, including the input itself, hardlinks, directories and
-symlinks, are never replaced. Windows local-NTFS publication is implemented but
-native validation is pending; macOS remains refused. Stdout conversion remains
+symlinks, are never replaced. Windows local-NTFS publication has passed the cited native CI run;
+macOS remains refused. Stdout conversion remains
 available. Runtime availability is not implied by compilation or capabilities
-discovery: the actual root/kernel/backend must work. Current CLI capability
-advertising remains Linux-only pending Windows native CI acceptance; it must not
-be read as a Windows validation result.
+discovery: the actual root/kernel/backend must work. CLI capability advertising lists Linux and Windows implementations with
+platform-specific filesystem and durability constraints; runtime support is not
+probed by discovery. Windows remains local NTFS only and returns
+published_not_durable on confirmed publication.
 
 The complete content must pass conversion and its original raw-output budget before
 publication. The adapter then serializes and bounds **all possible metadata-only

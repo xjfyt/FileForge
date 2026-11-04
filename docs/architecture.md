@@ -31,7 +31,7 @@ Unix 根目录本身在 `canonicalize` 阶段可以解析符号链接；输入�
 
 Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_no_follow` 设为 true；`descriptor_relative_no_follow` 仍为 Unix 专用字段。这些字段描述已编译实现，不代表原生测试已经通过。
 
-此实现已存在于源码，但 Windows 原生执行与最终 CI 验收仍待确认。交叉编译或静态审查不等于 Windows 实机测试通过。
+Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 通过。该证据仅对应这一提交/运行环境；交叉编译或静态审查本身不等于其他版本的 Windows 实机测试通过。
 
 `plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
 
@@ -141,7 +141,7 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 这是一种**操作系统相关的路径表示**，不是通用跨平台路径或 URL。解码后的 Unix 字节只在相应文件系统、根目录和路径语境中有意义；不要默认可在 Windows 使用，不要因为收到报告就绕过路径安全策略。成功与失败报告、批量子报告都可能包含该联合类型。实验性文件转换在已发布状态使用该序列化器返回 `outputs`；路径是请求时的逻辑标识，不保证打开目录的当前路径未被改变。
 
-代码还为 Windows 非 Unicode 路径定义了 `windows_utf16` 编码对象（`value` 为原始 u16 单元数组），其他非 Unix/非 Windows 平台使用 `os_str_encoded_bytes_hex`。这些平台分支尚未在本地实机验证；Windows 探测实现的原生测试和 CI 验收仍待确认。未知 encoding 应明确拒绝解释，不做猜测。
+代码还为 Windows 非 Unicode 路径定义了 `windows_utf16` 编码对象（`value` 为原始 u16 单元数组），其他非 Unix/非 Windows 平台使用 `os_str_encoded_bytes_hex`。Windows 分支已有 c31e4d1 原生 CI 通过记录；其他未覆盖平台仍未验证。未知 encoding 应明确拒绝解释，不做猜测。
 
 ## 后续扩展原则（尚未实现）
 
