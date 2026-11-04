@@ -529,3 +529,86 @@ fn unsupported_docx_never_publishes_selected_file() {
         assert!(!String::from_utf8_lossy(&out.stdout).contains("must not publish"));
     }
 }
+
+#[test]
+fn explicit_layout_breaks_are_lossy_text_with_source_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = fixture(
+        r#"<w:p><w:r><w:t>雪😀</w:t><w:br w:type="page"/><w:t>next</w:t><w:br w:type="column"/><w:t>end</w:t></w:r></w:p>"#,
+    );
+    std::fs::write(dir.path().join("breaks.docx"), &bytes).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "breaks.docx", "--format", "docx"],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let value = json(&out);
+    assert_eq!(value["document"]["text"], "雪😀\nnext\nend");
+    assert_eq!(
+        value["document"]["layout_breaks"],
+        serde_json::json!([
+            {"paragraph_index":0,"byte_offset":7,"kind":"page"},
+            {"paragraph_index":0,"byte_offset":12,"kind":"column"}
+        ])
+    );
+    for (target, expected) in [("text", "雪😀\nnext\nend"), ("md", "雪😀  \nnext  \nend")] {
+        let raw = run(
+            dir.path(),
+            &["extract", "breaks.docx", "--format", "docx", "--to", target],
+        );
+        assert!(raw.status.success());
+        assert_eq!(raw.stdout, expected.as_bytes());
+        assert!(String::from_utf8_lossy(&raw.stderr).contains("actual pagination"));
+        assert!(String::from_utf8_lossy(&raw.stderr).contains("layout-break metadata are omitted"));
+    }
+    assert_eq!(
+        std::fs::read(dir.path().join("breaks.docx")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn unsupported_layout_break_returns_no_partial_selected_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("bad.docx"),
+        fixture(r#"<w:p><w:r><w:t>prefix</w:t><w:br w:type="invalid"/></w:r></w:p>"#),
+    )
+    .unwrap();
+    let raw = run(
+        dir.path(),
+        &["extract", "bad.docx", "--format", "docx", "--to", "text"],
+    );
+    assert_eq!(raw.status.code(), Some(3));
+    assert!(raw.stdout.is_empty());
+    let structured = run(
+        dir.path(),
+        &["--json", "extract", "bad.docx", "--format", "docx"],
+    );
+    assert_eq!(structured.status.code(), Some(3));
+    assert!(json(&structured)["document"].is_null());
+}
+
+#[test]
+fn layout_break_budget_is_global_and_never_emits_partial_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let breaks = r#"<w:br w:type="page"/>"#.repeat(fileforge_core::docx::MAX_LAYOUT_BREAKS);
+    let source = fixture(&format!("<w:p><w:r>{breaks}</w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:br w:type=\"column\"/></w:r></w:p></w:tc></w:tr></w:tbl>"));
+    std::fs::write(dir.path().join("large.docx"), source).unwrap();
+    let out = run(
+        dir.path(),
+        &["extract", "large.docx", "--format", "docx", "--to", "text"],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(out.stdout.is_empty());
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "large.docx", "--format", "docx"],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(json(&out)["document"].is_null());
+}

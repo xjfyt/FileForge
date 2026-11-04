@@ -27,7 +27,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 - 图片、绘图、嵌入对象、文本框、公式对象、altChunk 和内容控件。
 - 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注、页眉/页脚。
-- 直接隐藏属性、超出子集的编号/编号修订、页面/分栏换行、嵌套表格、合并单元格和不规则行。
+- 直接隐藏属性、超出子集的编号/编号修订、未知换行类型、嵌套表格、合并单元格和不规则行。
 - 不在有限允许列表中的格式树、Strict OOXML、宏启用主部件和 VBA 项目、正文超链接以外的外部关系。
 - 加密、ZIP64、不支持的压缩/ZIP 特性、非 UTF-8/XML 1.0、DTD 和处理指令。
 
@@ -85,6 +85,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 - `format`：`docx`。
 - `blocks`：顺序数组，段落为 `{"kind":"paragraph","text":"..."}`；表格为 `{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
 - `text`：正文块之间空一行；表格行之间换行、格之间 TAB、格内段落之间换行。源文本本身也可能有 TAB/换行，不能反向拆分为无歧义表格，应使用 `blocks`。
+- `layout_breaks`：显式分页/分栏符来源元数据，详见下节；缺失时为 `[]`，不是实际页面列表。
 - `numbering`：上述编号和主样式声明元数据，不改变正文或生成列表标签。
 - `hyperlinks`：上述独立元数据数组；链接显示文字仍在 `blocks/text/markdown` 中，Markdown 不生成实时链接。
 - `markdown`：正文段落转义 ASCII 标点和 HTML 特殊字符，换行输出 Markdown 硬换行；表格使用 HTML `<table>/<tr>/<td>/<p>`，不生成 `<th>`。不重现格式或标题语义。
@@ -113,7 +114,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 文件已发布但目录持久性未确认时为 `published_not_durable`、退出 1，仍有已发布字节和摘要；`publication_unknown` 的发布状态/字节数为 null、无摘要，不能盲目重试或删除。Windows/macOS 确认发布仍遵循未确认目录持久性合同。完整语义见输出契约，不把非零退出一概理解为“没有文件”。
 
-**格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor 和编号/主样式声明，`docx_selected_representation` 警告明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
+**格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor、编号/主样式声明和 layout_breaks 来源目录，`docx_selected_representation` 警告明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
 
 每份内容最多 8 MiB，JSON/文件完成报告最多 16 MiB（含最终换行）。JSON 转义膨胀可先触发报告上限；文件报告不再嵌入正文，但在发布前仍做报告预算检查。所有原提取预算不变。`formats.docx_output_targets` 列出 text/md，命令仍是 extract，不将其列为通用 convert 路线。
 
@@ -164,3 +165,14 @@ cargo test --locked -p fileforge-cli --test docx
 ```
 
 核心合成包测试和 python-docx 生成的简单文档/超链接烟测覆盖顺序、Unicode、表格、转义、空白、关系/不支持内容拒绝、CRC/XML/部分预算及整体失败。编号测试另覆盖直接声明、默认/覆盖、null 与 numId=0、引用错误、basedOn 深度/循环、条数和字符串预算，并含 python-docx 列表烟测；不代表标签渲染已验证。链接测试覆盖 Unicode 字节偏移、表格段落索引、惰性目标/未解析 anchor、非法引用、嵌套内容和关系/链接元数据预算；CLI 检查能力、报告、退出码和安全路径。具体见[测试指南](testing.md)。这些不是复杂 Word/WPS/LibreOffice 兼容性认证、所有预算边界穷举或 Windows 原生验证。
+
+
+## 显式分页与分栏符
+
+`w:br w:type="page"` 和 `w:br w:type="column"` 现在可在受支持 run 中提取，包括正文、表格单元格和有限超链接内。每个符号在段落 text 中替换为一个 LF，连续符号不去重；Markdown 使用既有换行转义。**这是有损的文本表示，不计算页面、页码、列位置或版面**，不能从 LF 重建分页。
+
+`document.layout_breaks` 按正文遍历顺序记录 `paragraph_index`、`byte_offset` 和 `kind`（`page`/`column`）。段落序号从 0 开始，包含空段落和表格单元格内段落；偏移是该段落解析后 UTF-8 text 中替换 LF 所在的字节位置，不是字符数、全局 text 或 Markdown 偏移。普通 `w:br`、`type="textWrapping"` 和 `w:cr` 仍为 LF，不列入此数组。
+
+全篇至多 10,000 个显式分页/分栏符，达到上限可成功，超过上限整体失败且不返回部分文档；其余 ZIP/XML、文本、JSON 和发布预算不变。未知 break 类型、未知属性、嵌套内容和非法 clear 值拒绝；分页/分栏的 `clear` 仅支持缺失或 `none`。textWrapping 的 `none/left/right/all` 可被接受，但不计算绕排。段落 `pageBreakBefore`、节属性、样式继承及渲染器自动换页不在此来源目录内。
+
+新增 JSON 字段是加法变化，旧的已支持文本内容保持不变；此前被静默忽略的非法/未知 break 属性现在严格拒绝。Rust `Document` 新增公开字段，外部使用结构字面量的调用方需相应更新。

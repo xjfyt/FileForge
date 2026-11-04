@@ -11,6 +11,7 @@ pub const MAX_TABLE_CELLS: usize = 10_000;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_RELATIONSHIPS: usize = 4096;
 pub const MAX_HYPERLINKS: usize = 10_000;
+pub const MAX_LAYOUT_BREAKS: usize = 10_000;
 pub const MAX_LINK_METADATA_BYTES: usize = 1024 * 1024;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -23,6 +24,7 @@ pub struct Document {
     pub text: String,
     pub markdown: String,
     pub hyperlinks: Vec<Hyperlink>,
+    pub layout_breaks: Vec<LayoutBreak>,
     pub numbering: numbering::Numbering,
 }
 /// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
@@ -36,6 +38,14 @@ pub struct Hyperlink {
     pub target: Option<String>,
     pub target_mode: Option<String>,
     pub anchor: Option<String>,
+}
+/// Explicit source page/column breaks, not calculated pagination.
+/// byte_offset points at the replacement LF in the indexed paragraph.
+#[derive(Debug, Serialize)]
+pub struct LayoutBreak {
+    pub paragraph_index: usize,
+    pub byte_offset: usize,
+    pub kind: &'static str,
 }
 struct Relation {
     kind: String,
@@ -52,6 +62,7 @@ struct Links<'a> {
     items: Vec<Hyperlink>,
     bytes: usize,
     numbering: numbering::Numbering,
+    layout_breaks: Vec<LayoutBreak>,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -141,7 +152,12 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn append_run(c: &Node, result: &mut String) -> Result<(), Error> {
+fn append_run(
+    c: &Node,
+    result: &mut String,
+    paragraph_index: usize,
+    layout_breaks: &mut Vec<LayoutBreak>,
+) -> Result<(), Error> {
     only(
         c,
         &["rPr", "t", "tab", "br", "cr", "noBreakHyphen", "softHyphen"],
@@ -201,10 +217,38 @@ fn append_run(c: &Node, result: &mut String) -> Result<(), Error> {
             "br" => {
                 structural(t)?;
                 if t.attrs
-                    .get(&(W.into(), "type".into()))
-                    .is_some_and(|s| s != "textWrapping")
+                    .keys()
+                    .any(|(ns, name)| ns != W || !["type", "clear"].contains(&name.as_str()))
                 {
-                    return Err(unsupported("Page and column breaks are unsupported"));
+                    return Err(unsupported("Unsupported break attributes"));
+                }
+                let kind = t
+                    .attrs
+                    .get(&(W.into(), "type".into()))
+                    .map(String::as_str)
+                    .unwrap_or("textWrapping");
+                if !["textWrapping", "page", "column"].contains(&kind) {
+                    return Err(unsupported("Unsupported break type"));
+                }
+                if let Some(clear) = t.attrs.get(&(W.into(), "clear".into())) {
+                    if !["none", "left", "right", "all"].contains(&clear.as_str()) {
+                        return Err(invalid());
+                    }
+                    if kind != "textWrapping" && clear != "none" {
+                        return Err(unsupported(
+                            "Text wrapping clearance on page/column breaks is unsupported",
+                        ));
+                    }
+                }
+                if kind != "textWrapping" {
+                    if layout_breaks.len() >= MAX_LAYOUT_BREAKS {
+                        return Err(budget());
+                    }
+                    layout_breaks.push(LayoutBreak {
+                        paragraph_index,
+                        byte_offset: result.len(),
+                        kind: if kind == "page" { "page" } else { "column" },
+                    });
                 }
                 "\n"
             }
@@ -281,7 +325,7 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
                     return Err(invalid());
                 }
             }
-            "r" => append_run(c, &mut result)?,
+            "r" => append_run(c, &mut result, paragraph_index, &mut links.layout_breaks)?,
             "hyperlink" => {
                 only(c, &["r"])?;
                 // Do not silently discard alternate destinations or frame semantics.
@@ -319,7 +363,7 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
                 }
                 let start_byte = result.len();
                 for run in &c.children {
-                    append_run(run, &mut result)?;
+                    append_run(run, &mut result, paragraph_index, &mut links.layout_breaks)?;
                 }
                 links.items.push(Hyperlink {
                     paragraph_index,
@@ -681,6 +725,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
         items: Vec::new(),
         bytes: 0,
         numbering,
+        layout_breaks: Vec::new(),
     };
     let mut blocks = Vec::new();
     let mut paragraphs = 0;
@@ -711,6 +756,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
         text,
         markdown,
         hyperlinks: links.items,
+        layout_breaks: links.layout_breaks,
         numbering: links.numbering,
     })
 }
@@ -742,7 +788,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
             report.fidelity = "body_text_only";
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -1157,5 +1203,80 @@ mod tests {
             doc.numbering.styles_source_part.as_deref(),
             Some("word/styles.xml")
         );
+    }
+    #[test]
+    fn explicit_layout_breaks_preserve_offsets_and_context() {
+        let d = body(r#"<w:p/><w:p><w:r><w:t>雪😀</w:t><w:br w:type="page"/><w:br w:type="column"/><w:br/><w:cr/></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:hyperlink w:anchor="x"><w:r><w:t>é</w:t><w:br w:type="page"/><w:t>Z</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr></w:tbl>"#).unwrap();
+        assert_eq!(d.layout_breaks.len(), 3);
+        assert_eq!(
+            (
+                d.layout_breaks[0].paragraph_index,
+                d.layout_breaks[0].byte_offset,
+                d.layout_breaks[0].kind
+            ),
+            (1, 7, "page")
+        );
+        assert_eq!(
+            (
+                d.layout_breaks[1].paragraph_index,
+                d.layout_breaks[1].byte_offset,
+                d.layout_breaks[1].kind
+            ),
+            (1, 8, "column")
+        );
+        assert_eq!(
+            (
+                d.layout_breaks[2].paragraph_index,
+                d.layout_breaks[2].byte_offset
+            ),
+            (2, 2)
+        );
+        assert_eq!(
+            (d.hyperlinks[0].start_byte, d.hyperlinks[0].end_byte),
+            (0, 4)
+        );
+        assert!(d.text.contains("雪😀\n\n\n\n"));
+        assert!(d.text.ends_with("é\nZ"));
+        assert!(d.markdown.contains("é<br />Z"));
+    }
+    #[test]
+    fn layout_break_validation_and_atomic_budget() {
+        for br in [
+            r#"<w:br w:type="bad"/>"#,
+            r#"<w:br w:type=""/>"#,
+            r#"<w:br w:type="page" w:clear="left"/>"#,
+            r#"<w:br w:clear="bad"/>"#,
+            r#"<w:br other="page"/>"#,
+            r#"<w:br w:type="page"><w:t>x</w:t></w:br>"#,
+            r#"<w:br w:type="page">x</w:br>"#,
+            r#"<w:br w:type="page" w:type="column"/>"#,
+        ] {
+            assert!(
+                body(&format!("<w:p><w:r><w:t>prefix</w:t>{br}</w:r></w:p>")).is_err(),
+                "{br}"
+            );
+        }
+        let breaks = r#"<w:br w:type="page"/>"#.repeat(MAX_LAYOUT_BREAKS);
+        assert_eq!(
+            body(&format!("<w:p><w:r>{breaks}</w:r></w:p>"))
+                .unwrap()
+                .layout_breaks
+                .len(),
+            MAX_LAYOUT_BREAKS
+        );
+        assert_eq!(
+            body(&format!(
+                "<w:p><w:r>{breaks}<w:br w:type=\"column\"/></w:r></w:p>"
+            ))
+            .unwrap_err()
+            .exit_code,
+            4
+        );
+        let old = body(
+            r#"<w:p><w:r><w:br/><w:br w:type="textWrapping" w:clear="all"/><w:cr/></w:r></w:p>"#,
+        )
+        .unwrap();
+        assert_eq!(old.text, "\n\n\n");
+        assert!(old.layout_breaks.is_empty());
     }
 }
