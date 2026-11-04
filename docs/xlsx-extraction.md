@@ -28,13 +28,40 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | `error` | 原存储错误字符串，不计算或验证全部 Excel 错误枚举 |
 | `date` | `t="d"` 的原存储日期字符串，不验证完整日期语义或时区 |
 
-**公式文本与缓存值分开保留。** `formula` 是普通 `<f>` 文本，不加 `=`，不校验公式语法、不执行。`value` 是文件内已有缓存，可能过期；缺少 `<v>` 或空数值 `<v/>` 返回 null，不补成 0。文本缓存 `<v></v>` 可返回空字符串，和缺失缓存不同。示例：
+**公式文本与缓存值分开保留。** `formula` 是普通公式或共享/数组锚点的原 `<f>` 文本，不加 `=`，不校验公式语法、不执行。`value` 是文件内已有缓存，可能过期；缺少 `<v>` 或空数值 `<v/>` 返回 null，不补成 0。文本缓存 `<v></v>` 可返回空字符串，和缺失缓存不同。示例：
 
 ```json
 {"row":1,"column":2,"style_index":null,"formula":"1+1","value":{"type":"number","value":"2"}}
 ```
 
-没有 `--json` 时，先输出工作表数量及缓存警告，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、样式索引有效、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
+没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、样式索引有效、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
+
+## 共享与数组公式元数据
+
+只保留声明与已有缓存，不展开共享公式引用、不计算数组结果，也不补齐范围内缺失的单元格。**`formula=null` 不再足以判断该格不是公式格：还须检查 `formula_metadata`。** 普通公式和不属于上述范围的字面值格省略此字段。
+
+`formula_metadata` 以 `kind` 区分：
+
+| kind | 其他字段 | 含义 |
+| --- | --- | --- |
+| `shared_anchor` | `shared_index`、`range` | 共享组锚点；本格 `formula` 保留非空公式文本 |
+| `shared_follower` | `shared_index`、`anchor_row`、`anchor_column` | 共享组成员；`formula=null`，不伪造或平移锚点公式 |
+| `array_anchor` | `range` | 数组公式锚点；本格 `formula` 保留非空公式文本 |
+| `array_member` | `anchor_row`、`anchor_column` | 数组范围内已有的非锚点单元格，含显式空格；`formula=null`，缓存按原值保留 |
+
+`range` 为一基、两端包含的 `{start_row, start_column, end_row, end_column}`，不是展开后的格列表。含数组公式的工作表另有 `array_formulas` 数组，每项为 `{anchor_row, anchor_column, range}`，按锚点坐标排序；没有数组公式时省略此字段。该范围仍能描述未出现在 `cells` 中的数组成员。
+
+共享锚点要求 `si`、合法 `ref` 和非空文本，且自身位于范围内；跟随格要求相同 `si`、空公式文本且无 `ref`。组 ID 只在各工作表内有效，允许跟随格先于锚点出现在 XML 中；全表读完后解析其锚点。缺失/重复锚点或范围外跟随格拒绝。范围内没有共享公式标记的普通格不会自动变为跟随格。
+
+数组锚点要求非空文本、合法 `ref`，位于范围左上角，且不能带 `si`。拒绝数组范围互相重叠，或数组非锚点成员带有自己的普通/共享/数组公式。这里只检查已存储的结构关联，不验证公式表达式语义、共享范围的完整填充或动态数组计算行为；带 `cm` / `vm` 的现代元数据仍不支持。其他 XLSX 子集限制仍然适用。
+
+例如共享跟随格可返回：
+
+```json
+{"row":2,"column":2,"style_index":null,"formula":null,"formula_metadata":{"kind":"shared_follower","shared_index":7,"anchor_row":1,"anchor_column":2},"value":{"type":"number","value":"4"}}
+```
+
+`capabilities.xlsx_formula_support` 分别声明 `normal=stored_text`、`shared=anchor_text_and_follower_metadata`、`array=anchor_text_range_and_member_metadata`，以及 `translation_performed=false`、`calculation_performed=false`、`cached_values_freshness=unknown`、`data_tables=unsupported`。这些是读取/保留能力，不是公式求值能力。
 
 ## 接受范围与拒绝
 
@@ -42,7 +69,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 - 只支持传统 `xl/workbook.xml` 位置、Transitional SpreadsheetML 命名空间和普通 XLSX 工作簿 content type。通过包根关系、工作簿关系和 content-type overrides 定位工作表与共享字符串。不凭扩展名认定 XLSX。
 - 检查所有 `.rels` 文件的关系目标必须存在且位于包内；拒绝外部关系，包括外部超链接，不联网。检查关系 ID、工作表名称/ID/目标与单元格坐标的重复或歧义。
 - 解析部分仅支持 UTF-8 XML 1.0，拒绝 DTD、处理指令、未知实体与未绑定命名空间；支持正常命名空间前缀。要求显式行号和单元格坐标。
-- 拒绝共享、数组、data-table 公式，以及公式共享字符串缓存；拒绝 `cm` / `vm` 单元格/值元数据。普通公式不会展开、计算或验证外部引用文本。
+- 支持上述受限共享/数组公式元数据，拒绝 data-table 及未知公式类型，以及公式共享字符串缓存；拒绝 `cm` / `vm` 单元格/值元数据。公式不会展开、计算或验证外部引用文本。
 - 不支持 Strict OOXML、XLS/XLSB、宏启用包、图表工作表、非传统工作簿位置。继承 ZIP 子集拒绝规则，包括加密、ZIP64、分卷、data descriptor 和危险/歧义路径。合法但超出子集的文件也可能被拒绝。
 
 **只验证提取所需结构，不完整验证 OOXML。** 已知的视图、样式相关元数据、合并区域、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。样式索引只透传，不查 styles.xml，数字日期序列不转日期；命名范围、格式、合并、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
@@ -56,6 +83,8 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | 全部条目实际解压字节之和 | 32 MiB，包括未提取的部件 |
 | 工作表 | 32 |
 | 所有工作表显式单元格总数 | 100000 |
+| 每张工作表共享公式组 | 1024 个不同 `si` |
+| 每张工作表数组公式 | 128 个范围；不按范围面积分配 |
 | 共享字符串条数 | 100000；不信任声明 count 作为分配提示 |
 | 单个文本/公式/属性值 | 65536 个 UTF-8 字节；富文本连接结果也受限 |
 | 保留的共享字符串加单元格值/公式文本 | 8 MiB；共享字符串被多格引用时重复计量 |
@@ -63,13 +92,13 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | 每个 XML 树保留的名称、展开命名空间、属性和文本字节 | 8 MiB，重复继承的命名空间按每次使用计量 |
 | CLI JSON 报告 | 16 MiB，含最后换行；文本输出也受 16 MiB 限制 |
 
-另外继承[ZIP 元数据预算](container-inspection.md#固定安全预算)，包括条目数、目录字节和声明压缩比。`capabilities.xlsx_extraction_limits` 列出公开的主要预算；当前没有调高这些固定预算的 CLI 选项，`--max-bytes` 只能在固定输入上限内收紧准入。
+另外继承[ZIP 元数据预算](container-inspection.md#固定安全预算)，包括条目数、目录字节和声明压缩比。`capabilities.xlsx_extraction_limits` 列出公开的主要预算，包括 `max_shared_formula_groups_per_sheet` 和 `max_array_formulas_per_sheet`；当前没有调高这些固定预算的 CLI 选项，`--max-bytes` 只能在固定输入上限内收紧准入。
 
 内存中完成解压与解析，预算不是进程 RSS/CPU 硬限额。没有 worker 隔离、超时、取消或 OS 沙箱；不要将其视为可安全处理任意恶意 Office 文件的生产隔离方案。
 
 ## 失败与验证
 
-- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、CRC/长度不一致。
+- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、CRC/长度不一致。
 - `unsupported_xlsx` / 退出 3：明确不支持的 XLSX/XML 特性。
 - `security_rejected` / 退出 4：路径、ZIP 元数据策略或提取预算拒绝。
 - I/O / 退出 1：打开或读取失败。
@@ -81,7 +110,7 @@ cargo test --locked -p fileforge-core xlsx
 cargo test --locked -p fileforge-cli --test xlsx
 ```
 
-合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
+合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
 
 ### 真实生成器烟测记录
 

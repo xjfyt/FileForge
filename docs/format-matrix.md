@@ -36,6 +36,8 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 显式 XLSX 子集提取
 
-`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
+`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本、受限共享/数组公式元数据及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
 
-成功仅表示满足该提取子集：数字/日期保留存储文本，公式不计算、缓存新鲜度未知；样式、合并、图片、图表和排版不重现。Strict、宏启用包、外部关系、共享/数组公式、加密及不支持的 ZIP/XML 特性会拒绝。未参与提取的 XML/元数据不是完整 OOXML 验证。输入最多 4 MiB、实际解压总量 32 MiB、32 工作表、100000 格、CLI JSON 16 MiB，另有 XML 和文本预算。详见[XLSX 提取契约](xlsx-extraction.md)。
+成功仅表示满足该提取子集：数字/日期保留存储文本，公式不展开、不计算、缓存新鲜度未知；样式、合并、图片、图表和排版不重现。Strict、宏启用包、外部关系、data-table 公式、加密及不支持的 ZIP/XML 特性会拒绝。未参与提取的 XML/元数据不是完整 OOXML 验证。输入最多 4 MiB、实际解压总量 32 MiB、32 工作表、100000 格、CLI JSON 16 MiB，另有 XML 和文本预算。详见[XLSX 提取契约](xlsx-extraction.md)。
+
+共享跟随格和数组成员以 `formula_metadata` 标记，`formula` 仍为 null；数组范围另列于 `sheet.array_formulas`，不物化缺失格。每张工作表最多 1024 个共享组、128 个数组范围。共享锚点/范围歧义、数组范围重叠或成员公式冲突拒绝，不代表执行了公式语法验证。

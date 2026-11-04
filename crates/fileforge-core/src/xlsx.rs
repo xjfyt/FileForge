@@ -16,6 +16,8 @@ pub const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SHEETS: usize = 32;
 pub const MAX_CELLS: usize = 100_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_SHARED_FORMULA_GROUPS: usize = 1024;
+pub const MAX_ARRAY_FORMULAS: usize = 128;
 const MAX_RETAINED_TEXT: usize = 8 * 1024 * 1024;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -40,6 +42,8 @@ pub struct Sheet {
     pub visibility: String,
     pub part: String,
     pub cells: Vec<Cell>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub array_formulas: Vec<ArrayFormula>,
 }
 #[derive(Debug, Serialize)]
 pub struct Cell {
@@ -48,8 +52,56 @@ pub struct Cell {
     pub column: u32,
     pub style_index: Option<u32>,
     pub formula: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub formula_metadata: Option<FormulaMetadata>,
     /// None means no stored value, including a missing formula cache.
     pub value: Option<Value>,
+}
+/// Inclusive, one-based coordinates. This does not materialize any cells.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct CellRange {
+    pub start_row: u32,
+    pub start_column: u32,
+    pub end_row: u32,
+    pub end_column: u32,
+}
+impl CellRange {
+    fn contains(self, row: u32, column: u32) -> bool {
+        (self.start_row..=self.end_row).contains(&row)
+            && (self.start_column..=self.end_column).contains(&column)
+    }
+    fn overlaps(self, other: Self) -> bool {
+        self.start_row <= other.end_row
+            && other.start_row <= self.end_row
+            && self.start_column <= other.end_column
+            && other.start_column <= self.end_column
+    }
+}
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FormulaMetadata {
+    SharedAnchor {
+        shared_index: u32,
+        range: CellRange,
+    },
+    SharedFollower {
+        shared_index: u32,
+        anchor_row: u32,
+        anchor_column: u32,
+    },
+    ArrayAnchor {
+        range: CellRange,
+    },
+    ArrayMember {
+        anchor_row: u32,
+        anchor_column: u32,
+    },
+}
+#[derive(Debug, Serialize)]
+pub struct ArrayFormula {
+    pub anchor_row: u32,
+    pub anchor_column: u32,
+    pub range: CellRange,
 }
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
@@ -502,29 +554,16 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
         .attr("s")
         .map(|s| s.parse().map_err(|_| invalid()))
         .transpose()?;
-    let formula = n
-        .child("f")?
-        .map(|f| {
-            if f.attr("t").is_some_and(|t| t != "normal")
-                || f.attr("si").is_some()
-                || f.attr("ref").is_some()
-            {
-                return Err(unsupported(
-                    "Shared, array and data-table formulas are unsupported",
-                ));
-            }
-            let text = scalar(f)?;
-            if text.is_empty() {
-                return Err(invalid());
-            }
-            Ok(text.to_owned())
-        })
-        .transpose()?;
+    let (formula, formula_metadata) = match n.child("f")? {
+        None => (None, None),
+        Some(f) => parse_formula(f, row, column)?,
+    };
+    let has_formula = formula.is_some() || formula_metadata.is_some();
     let v = n.child("v")?.map(scalar).transpose()?;
     let inline = n.child("is")?;
     let value = match n.attr("t").unwrap_or("n") {
         "inlineStr" => {
-            if v.is_some() || formula.is_some() {
+            if v.is_some() || has_formula {
                 return Err(invalid());
             }
             Some(Value::String(rich_text(inline.ok_or_else(invalid)?)?))
@@ -538,7 +577,7 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
                 Some("") if typ == "n" => None,
                 Some(s) => Some(match typ {
                     "s" => {
-                        if formula.is_some() {
+                        if has_formula {
                             return Err(unsupported("Formula shared-string cache is unsupported"));
                         }
                         let i = s.parse::<usize>().map_err(|_| invalid())?;
@@ -566,8 +605,156 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
         column,
         style_index,
         formula,
+        formula_metadata,
         value,
     })
+}
+fn cell_range(text: &str) -> Result<CellRange, Error> {
+    let (first, last) = text.split_once(':').unwrap_or((text, text));
+    let (start_row, start_column) = coordinate(first)?;
+    let (end_row, end_column) = coordinate(last)?;
+    if start_row > end_row || start_column > end_column {
+        return Err(invalid());
+    }
+    Ok(CellRange {
+        start_row,
+        start_column,
+        end_row,
+        end_column,
+    })
+}
+fn parse_formula(
+    f: &Node,
+    row: u32,
+    column: u32,
+) -> Result<(Option<String>, Option<FormulaMetadata>), Error> {
+    let text = scalar(f)?;
+    match f.attr("t").unwrap_or("normal") {
+        "normal" => {
+            if text.is_empty() || f.attr("si").is_some() || f.attr("ref").is_some() {
+                return Err(invalid());
+            }
+            Ok((Some(text.into()), None))
+        }
+        "shared" => {
+            let shared_index = f.required("si")?.parse::<u32>().map_err(|_| invalid())?;
+            if text.is_empty() {
+                if f.attr("ref").is_some() {
+                    return Err(invalid());
+                }
+                // Anchor identity is resolved after reading the complete sheet.
+                Ok((
+                    None,
+                    Some(FormulaMetadata::SharedFollower {
+                        shared_index,
+                        anchor_row: 0,
+                        anchor_column: 0,
+                    }),
+                ))
+            } else {
+                let range = cell_range(f.required("ref")?)?;
+                if !range.contains(row, column) {
+                    return Err(invalid());
+                }
+                Ok((
+                    Some(text.into()),
+                    Some(FormulaMetadata::SharedAnchor {
+                        shared_index,
+                        range,
+                    }),
+                ))
+            }
+        }
+        "array" => {
+            if text.is_empty() || f.attr("si").is_some() {
+                return Err(invalid());
+            }
+            let range = cell_range(f.required("ref")?)?;
+            if (range.start_row, range.start_column) != (row, column) {
+                return Err(invalid());
+            }
+            Ok((
+                Some(text.into()),
+                Some(FormulaMetadata::ArrayAnchor { range }),
+            ))
+        }
+        "dataTable" => Err(unsupported("Data-table formulas are unsupported")),
+        _ => Err(unsupported("Unsupported formula type")),
+    }
+}
+fn validate_formulas(cells: &mut [Cell]) -> Result<Vec<ArrayFormula>, Error> {
+    let mut shared = BTreeMap::new();
+    let mut indices = HashSet::new();
+    let mut arrays: Vec<ArrayFormula> = Vec::new();
+    for cell in cells.iter() {
+        match cell.formula_metadata {
+            Some(FormulaMetadata::SharedAnchor {
+                shared_index,
+                range,
+            }) => {
+                indices.insert(shared_index);
+                if shared
+                    .insert(shared_index, (cell.row, cell.column, range))
+                    .is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            Some(FormulaMetadata::SharedFollower { shared_index, .. }) => {
+                indices.insert(shared_index);
+            }
+            Some(FormulaMetadata::ArrayAnchor { range }) => {
+                if arrays.len() >= MAX_ARRAY_FORMULAS {
+                    return Err(budget());
+                }
+                if arrays.iter().any(|a| a.range.overlaps(range)) {
+                    return Err(invalid());
+                }
+                arrays.push(ArrayFormula {
+                    anchor_row: cell.row,
+                    anchor_column: cell.column,
+                    range,
+                });
+            }
+            _ => (),
+        }
+        if indices.len() > MAX_SHARED_FORMULA_GROUPS {
+            return Err(budget());
+        }
+    }
+    for cell in cells {
+        if let Some(FormulaMetadata::SharedFollower {
+            shared_index,
+            anchor_row,
+            anchor_column,
+        }) = &mut cell.formula_metadata
+        {
+            let (row, column, range) = shared.get(shared_index).ok_or_else(invalid)?;
+            if !range.contains(cell.row, cell.column) {
+                return Err(invalid());
+            }
+            *anchor_row = *row;
+            *anchor_column = *column;
+        }
+        // At most 128 ranges and 100,000 actual cells: no range-area expansion.
+        if let Some(array) = arrays
+            .iter()
+            .find(|a| a.range.contains(cell.row, cell.column))
+        {
+            if (cell.row, cell.column) == (array.anchor_row, array.anchor_column) {
+                continue;
+            }
+            if cell.formula.is_some() || cell.formula_metadata.is_some() {
+                return Err(invalid());
+            }
+            cell.formula_metadata = Some(FormulaMetadata::ArrayMember {
+                anchor_row: array.anchor_row,
+                anchor_column: array.anchor_column,
+            });
+        }
+    }
+    arrays.sort_by_key(|a| (a.anchor_row, a.anchor_column));
+    Ok(arrays)
 }
 // Count actual inflater output; never let a ZIP size header truncate the stream.
 fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
@@ -841,12 +1028,14 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
                 cells.push(cell);
             }
         }
+        let array_formulas = validate_formulas(&mut cells)?;
         cells.sort_by_key(|c| (c.row, c.column));
         sheets.push(Sheet {
             name,
             visibility: visibility.into(),
             part: r.target.clone(),
             cells,
+            array_formulas,
         });
     }
     Ok(Workbook {
@@ -885,7 +1074,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlSpreadsheet);
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
-            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated. Styles, merges, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
+            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Styles, merges, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
             Some(workbook)
         }
         Err(e) => {
@@ -1195,6 +1384,107 @@ mod tests {
         assert_eq!(cdata.text, ordinary.text);
         // Character references denote the referenced character, not a source line ending.
         assert_eq!(xml(b"<x>a&#13;b</x>").unwrap().text, "a\rb");
+    }
+    #[test]
+    fn shared_followers_resolve_after_anchor_order_without_expansion() {
+        let b=parse_cells(r#"<row r="2"><c r="B2"><f t="shared" si="7"/><v>4</v></c></row><row r="1"><c r="B1"><f t="shared" si="7" ref="B1:B3">A1*2</f><v>2</v></c></row><row r="3"><c r="B3"><f t="shared" si="7"/></c></row>"#).unwrap();
+        let c = &b.sheets[0].cells;
+        assert_eq!(c[0].formula.as_deref(), Some("A1*2"));
+        assert_eq!(c[1].formula, None);
+        assert_eq!(c[1].value, Some(Value::Number("4".into())));
+        assert_eq!(
+            c[1].formula_metadata,
+            Some(FormulaMetadata::SharedFollower {
+                shared_index: 7,
+                anchor_row: 1,
+                anchor_column: 2
+            })
+        );
+        assert_eq!(c[2].value, None);
+        assert_eq!(c.len(), 3);
+    }
+    #[test]
+    fn shared_groups_reject_missing_duplicate_outside_and_malformed() {
+        for content in [
+            r#"<row r="1"><c r="A1"><f t="shared" si="1"/></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="1" ref="A1:B1">1</f></c><c r="B1"><f t="shared" si="1" ref="A1:B1">2</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="1" ref="A1">1</f></c><c r="B1"><f t="shared" si="1"/></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" ref="A1">1</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="1" ref="B2:A1">1</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="1" ref="A1:B1"/></c></row>"#,
+            r#"<row r="1"><c r="A1" t="inlineStr"><f t="shared" si="1"/><is><t>x</t></is></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="shared" si="4294967296" ref="A1">1</f></c></row>"#,
+        ] {
+            assert!(parse_cells(content).is_err(), "{content}");
+        }
+    }
+    #[test]
+    fn array_ranges_mark_cached_members_without_filling_missing_cells() {
+        let b=parse_cells(r#"<row r="1"><c r="A1"><f t="array" ref="A1:XFD1048576">ROW(A1:A10)</f><v>1</v></c><c r="B1"><v>2</v></c></row><row r="1048576"><c r="XFD1048576"/></row>"#).unwrap();
+        let s = &b.sheets[0];
+        assert_eq!(s.cells.len(), 3);
+        assert_eq!(s.array_formulas.len(), 1);
+        assert_eq!(s.array_formulas[0].range.end_row, 1_048_576);
+        assert_eq!(s.cells[1].formula, None);
+        assert_eq!(
+            s.cells[1].formula_metadata,
+            Some(FormulaMetadata::ArrayMember {
+                anchor_row: 1,
+                anchor_column: 1
+            })
+        );
+        assert_eq!(s.cells[2].formula_metadata, s.cells[1].formula_metadata);
+    }
+    #[test]
+    fn array_conflicts_and_data_tables_fail() {
+        for content in [
+            r#"<row r="1"><c r="B1"><f t="array" ref="A1:B1">1</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="array" ref="A1:B1">1</f></c><c r="B1"><f t="array" ref="B1:C1">2</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="array" ref="A1:B1">1</f></c><c r="B1"><f>2</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="array" ref="A1:B1">1</f></c><c r="B1"><f t="shared" si="1" ref="B1">2</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="array" si="1" ref="A1">1</f></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="array" ref="A1"/></c></row>"#,
+            r#"<row r="1"><c r="A1"><f t="dataTable" ref="A1:B2"/></c></row>"#,
+        ] {
+            assert!(parse_cells(content).is_err(), "{content}");
+        }
+    }
+    #[test]
+    fn formula_group_budgets() {
+        let shared = (1..=MAX_SHARED_FORMULA_GROUPS + 1)
+            .map(|r| {
+                format!(
+                    r#"<row r="{r}"><c r="A{r}"><f t="shared" si="{r}" ref="A{r}">1</f></c></row>"#
+                )
+            })
+            .collect::<String>();
+        assert_eq!(parse_cells(&shared).unwrap_err().exit_code, 4);
+        let arrays = (1..=MAX_ARRAY_FORMULAS + 1)
+            .map(|r| format!(r#"<row r="{r}"><c r="A{r}"><f t="array" ref="A{r}">1</f></c></row>"#))
+            .collect::<String>();
+        assert_eq!(parse_cells(&arrays).unwrap_err().exit_code, 4);
+    }
+    #[test]
+    fn same_shared_index_is_scoped_to_each_sheet() {
+        let mut p = fixture(
+            r#"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:B1">1</f></c><c r="B1"><f t="shared" si="0"/></c></row>"#,
+        );
+        p[0].1=p[0].1.replace("</Types>",&format!(r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="{SHEET_TYPE}"/></Types>"#));
+        p[2].1 = p[2].1.replace(
+            "</sheets>",
+            r#"<sheet name="second" sheetId="2" r:id="sheet2"/></sheets>"#,
+        );
+        p[3].1=p[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="sheet2" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#));
+        p.push(("xl/worksheets/sheet2.xml".into(),format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="C1"><f t="shared" si="0" ref="C1:D1">7</f></c><c r="D1"><f t="shared" si="0"/></c></row></sheetData></worksheet>"#)));
+        let b = parse(&archive(&p, true)).unwrap();
+        assert_eq!(
+            b.sheets[1].cells[1].formula_metadata,
+            Some(FormulaMetadata::SharedFollower {
+                shared_index: 0,
+                anchor_row: 1,
+                anchor_column: 3
+            })
+        );
     }
     #[test]
     fn xstring_escapes() {

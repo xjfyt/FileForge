@@ -145,7 +145,7 @@ fn malformed_unsupported_and_security_emit_no_workbook() {
             2,
         ),
         (
-            r#"<row r="1"><c r="A1"><f t="shared">A2</f></c></row>"#.to_string(),
+            r#"<row r="1"><c r="A1"><f t="dataTable">A2</f></c></row>"#.to_string(),
             3,
         ),
         (
@@ -257,4 +257,74 @@ fn xlsx_json_expansion_budget_never_emits_partial_workbook() {
             assert!(json(&out)["workbook"].is_null());
         }
     }
+}
+
+#[test]
+fn shared_and_array_formula_metadata_remains_visible_in_both_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cells = r#"<row r="1"><c r="A1"><f t="shared" si="0" ref="A1:B1">C1+1</f><v>2</v></c><c r="B1"><f t="shared" si="0"/><v>3</v></c></row><row r="2"><c r="A2"><f t="array" ref="A2:C2">ROW(A2:C2)</f><v>2</v></c><c r="B2"><v>2</v></c></row>"#;
+    std::fs::write(dir.path().join("x"), archive(&fixture(cells))).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "xlsx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        let workbook = if json_mode {
+            json(&out)["workbook"].clone()
+        } else {
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.contains(
+                "Shared followers and array members are formula cells even when formula is null"
+            ));
+            assert!(text.contains("Shared formulas are not translated"));
+            serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap()).unwrap()
+        };
+        let sheet = &workbook["sheets"][0];
+        let cells = sheet["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), 4); // C2 remains absent, not expanded from array range.
+        assert_eq!(cells[0]["formula"], "C1+1");
+        assert_eq!(cells[0]["formula_metadata"]["kind"], "shared_anchor");
+        assert!(cells[1]["formula"].is_null());
+        assert_eq!(cells[1]["formula_metadata"]["kind"], "shared_follower");
+        assert_eq!(cells[1]["formula_metadata"]["anchor_column"], 1);
+        assert_eq!(cells[1]["value"]["value"], "3");
+        assert_eq!(cells[2]["formula_metadata"]["kind"], "array_anchor");
+        assert!(cells[3]["formula"].is_null());
+        assert_eq!(cells[3]["formula_metadata"]["kind"], "array_member");
+        assert_eq!(sheet["array_formulas"][0]["range"]["end_column"], 3);
+        assert_eq!(workbook["calculation_performed"], false);
+    }
+}
+
+#[test]
+fn discovery_describes_formula_metadata_without_claiming_evaluation() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), &["--json", "capabilities"]);
+    let caps = json(&out);
+    assert_eq!(
+        caps["xlsx_extraction_limits"]["max_shared_formula_groups_per_sheet"],
+        1024
+    );
+    assert_eq!(
+        caps["xlsx_extraction_limits"]["max_array_formulas_per_sheet"],
+        128
+    );
+    assert_eq!(
+        caps["xlsx_formula_support"]["shared"],
+        "anchor_text_and_follower_metadata"
+    );
+    assert_eq!(
+        caps["xlsx_formula_support"]["array"],
+        "anchor_text_range_and_member_metadata"
+    );
+    assert_eq!(caps["xlsx_formula_support"]["translation_performed"], false);
+    assert_eq!(caps["xlsx_formula_support"]["calculation_performed"], false);
+    assert_eq!(caps["xlsx_formula_support"]["data_tables"], "unsupported");
 }
