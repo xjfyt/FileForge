@@ -5,12 +5,12 @@
 ```text
 crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
         |
-crates/fileforge-core 路径策略、前缀/容器探测、单文件报告、只读规划、批量调度
+crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV 提取、单文件报告、只读规划、批量调度
 ```
 
 当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
 
-## 单文件流程
+## 单文件探测流程
 
 1. `Policy::new` 建立根目录策略。Unix 规范化根目录并持有目录描述符；Windows 将相对根目录与当前目录组合，从盘符锚点逐组件打开并持有目录句柄，不先跟随 junction 做 canonicalize。
 2. 将输入转换为根目录内的相对路径。拒绝 `..`、不支持的路径前缀和空路径；绝对输入必须与策略中解析后的根目录词法前缀匹配。
@@ -35,6 +35,14 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
 
+## CSV/TSV 提取流程
+
+`extract <input> --format csv|tsv` 经同一 `Policy::open` 打开普通文件，但不复用前缀探测或 ZIP 检查。`delimited` 模块检查元数据后读取至 EOF，最多读取 `min(max_bytes, 4 MiB) + 1` 字节以发现超限；只接受严格 UTF-8，消耗开头 UTF-8 BOM，并按指定方言解析引号和记录。格式不从扩展名或内容猜测。
+
+解析上限为 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节。首行与其他单元格一样保留为字符串，不执行公式或推断类型；不等长行保留。语法、编码、路径或预算失败时 `table` 为 null，舍弃全部已解析行。CLI 在输出前序列化整个报告，含最终换行超过 16 MiB 时返回安全错误信封；该检查同样先于文本输出。核心 API 调用方负责自己的序列化预算。
+
+提取仍在主进程内运行，没有 worker 隔离、超时、取消或输出文件事务。成功只证明输入满足所述 UTF-8 与方言语法，不能证明用户选对方言或满足业务 schema。详见[提取契约](delimited-extraction.md)。
+
 ## 批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
@@ -51,19 +59,21 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 | `status` | `success`、`failed` 或 `unsupported` |
 | `input.path` | 调用方提供的输入路径；有效 UTF-8 为字符串，Unix 非 UTF-8 使用无损编码对象，见下文 |
 | `input.size_bytes` | 读取到的文件大小，未获得时为 null |
-| `input.bytes_probed` | 成功完成读取的累计字节数，含 ZIP 重复读取的区间，可能超过文件大小；非 ZIP 最多 8192，ZIP 最多 4 MiB |
+| `input.bytes_probed` | 探测累计读取量含 ZIP 重复区间：非 ZIP 最多 8192，ZIP 最多 4 MiB；提取为实际已读字节数（包括 I/O 失败前的数据），最多输入预算加 1 |
 | `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
-| `input.evidence` | 非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers` |
+| `input.evidence` | 探测非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers`；提取成功为 `explicit_dialect_full_utf8_parse` |
 | `outputs` | 空数组，当前不写输出 |
-| `engine` | 非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe` |
+| `engine` | 探测非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe`；提取为 `fileforge-delimited` |
 | `fidelity` | `not_applicable`，不声称保真度 |
 | `warnings` / `diagnostics` | `{code, message}` 数组 |
 | `losses` | 空数组，不代表执行过无损转换 |
-| `duration_ms` | 探测耗时，毫秒；短任务可为 0 |
+| `duration_ms` | 探测或提取耗时，毫秒；短任务可为 0 |
 | `exit_code` | 本项退出码 |
 | `requested_target` | 仅 plan 包含，原样记录目标字符串 |
 
-CLI 参数错误、策略初始化失败、batch 参数/线程失败使用顶层错误信封，`input` 为 null、`engine` 为 `fileforge`，而非普通单文件 input 对象。批量成功生成报告时，顶层只有 `schema_version/status/jobs/reports/exit_code`，没有顶层 `job_id`；任务 ID 位于各子报告。`capabilities` 和 `formats` 另有查询响应结构。消费者应先根据命令与信封形状解析，不能假定所有命令共用同一结构。
+提取报告在上述字段外包含 `table`：成功时为 `{format, encoding, row_count, column_count, rows}`，其中 `encoding` 为 `utf-8`、`rows` 为字符串二维数组、`column_count` 为最大行宽。成功的 `input.detected_format` 为 `utf8_text`；CSV/TSV 方言由 `table.format` 表示，不是自动检测结果。提取失败时 `status` 为 `failed`，语法错误退出 2，编码错误退出 3，预算/路径安全拒绝退出 4，I/O 错误退出 1。
+
+CLI 参数错误、策略初始化失败、batch 参数/线程失败和提取序列化预算失败使用顶层错误信封，`input` 为 null、`engine` 为 `fileforge`，而非普通单文件 input 对象。批量成功生成报告时，顶层只有 `schema_version/status/jobs/reports/exit_code`，没有顶层 `job_id`；任务 ID 位于各子报告。`capabilities` 和 `formats` 另有查询响应结构。消费者应先根据命令与信封形状解析，不能假定所有命令共用同一结构。
 
 ## 路径编码（发布前契约）
 
@@ -84,4 +94,4 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 ### 提取进程隔离提案
 
-[ADR-0002：通过受监督独立进程隔离内容提取](decisions/ADR-0002-extraction-containment.md) 记录拟议的 worker/监督器边界、有界 IPC、输出事务和 Linux、Windows、macOS 各自的限制及验收门槛。**这是尚未实现、尚未进行跨平台验收的提案，不改变当前没有提取执行器或生产沙箱的事实。**
+[ADR-0002：通过受监督独立进程隔离内容提取](decisions/ADR-0002-extraction-containment.md) 记录拟议的 worker/监督器边界、有界 IPC、输出事务和 Linux、Windows、macOS 各自的限制及验收门槛。**这是尚未实现、尚未进行跨平台验收的提案，不改变当前没有隔离提取 worker 或生产沙箱的事实。**

@@ -1,5 +1,6 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
 mod container;
+pub mod delimited;
 pub mod output;
 #[cfg(windows)]
 mod windows;

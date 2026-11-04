@@ -1,4 +1,5 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use fileforge_core::delimited::{self, Delimiter};
 use fileforge_core::{batch, inspect, plan, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION};
 use serde::Serialize;
 use serde_json::json;
@@ -10,7 +11,7 @@ use std::process::ExitCode;
 #[command(
     name = "fileforge",
     version,
-    about = "Bounded, read-only file inspection and conversion planning"
+    about = "Bounded, read-only file inspection, table extraction and conversion planning"
 )]
 struct Cli {
     /// Emit one JSON document on stdout. Diagnostics never mix with JSON.
@@ -19,11 +20,16 @@ struct Cli {
     /// Allowed input root; relative inputs are resolved beneath this directory.
     #[arg(long, global = true, default_value = ".")]
     root: PathBuf,
-    /// Maximum input size in bytes; non-ZIP reads <=8192, ZIP total reads <=4 MiB.
+    /// Maximum input size; inspect probes are bounded; extract also has a 4 MiB cap.
     #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, value_parser = clap::value_parser!(u64).range(1..))]
     max_bytes: u64,
     #[command(subcommand)]
     command: Command,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum TableFormat {
+    Csv,
+    Tsv,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -31,6 +37,12 @@ enum Command {
     Capabilities,
     /// List prefix formats and OOXML family candidates, not conversion support.
     Formats,
+    /// Extract a complete, bounded UTF-8 table using an explicit CSV/TSV dialect.
+    Extract {
+        input: PathBuf,
+        #[arg(long, value_enum)]
+        format: TableFormat,
+    },
     /// Inspect a regular file without changing it.
     Inspect { input: PathBuf },
     /// Inspect input and report whether a conversion route exists (none yet).
@@ -63,8 +75,8 @@ fn error_value(code: &str, message: &str, exit_code: u8) -> serde_json::Value {
 fn run(cli: Cli) -> io::Result<u8> {
     match &cli.command {
         Command::Capabilities => {
-            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports"], "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, decoding, extraction, full structural validation or output writes", "ZIP checks cover bounded metadata only; no payload decompression, CRC, XML or relationship validation", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and data descriptors", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. ZIP payloads, CRCs, XML and relationships are not validated. OOXML candidates do not confirm exact Office subtypes. No conversion, extraction or output writes are implemented.")?;
+            let value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction"], "extraction_formats": ["csv", "tsv"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "conversions": [], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "No conversion, binary/media decoding, archive extraction, full structural validation or output writes", "ZIP checks cover bounded metadata only; no payload decompression, CRC, XML or relationship validation", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and data descriptors", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. ZIP payloads, CRCs, XML and relationships are not validated. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. No conversion or output writes are implemented.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -81,12 +93,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "conversion_input": [], "conversion_output": [], "validation": [], "unknown_fallback": true});
+            let value = json!({"schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["csv", "tsv"], "extraction_method": "explicit_dialect_strict_utf8", "conversion_input": [], "conversion_output": [], "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
                 &format!(
-                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nConversion and full structural/payload validation: none",
+                    "Detection labels: {}\nOOXML labels are family candidates based on bounded ZIP metadata, not confirmed Office subtypes.\nCSV/TSV extraction: explicit dialect and strict UTF-8, bounded.\nConversion and full binary structural/payload validation: none",
                     formats.join(", ")
                 ),
             )?;
@@ -106,6 +118,49 @@ fn run(cli: Cli) -> io::Result<u8> {
         }
     };
     match cli.command {
+        Command::Extract { input, format } => {
+            let delimiter = match format {
+                TableFormat::Csv => Delimiter::Csv,
+                TableFormat::Tsv => Delimiter::Tsv,
+            };
+            let report = delimited::extract(&policy, &input, delimiter);
+            // Serialize before writing anything: oversized output must not leak a partial table.
+            let encoded = serde_json::to_vec(&report).map_err(io::Error::other)?;
+            if encoded.len() + 1 > delimited::MAX_JSON_BYTES {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "Extraction JSON exceeds 16 MiB output budget; no table emitted",
+                        4,
+                    ),
+                    cli.json,
+                    "security_rejected: extraction exceeds JSON output budget",
+                )?;
+                return Ok(4);
+            }
+            if cli.json {
+                let mut out = io::stdout().lock();
+                out.write_all(&encoded)?;
+                writeln!(out)?;
+            } else if let Some(table) = &report.table {
+                // Escaped JSON rows keep control characters from becoming terminal commands.
+                let mut out = io::stdout().lock();
+                writeln!(
+                    out,
+                    "{} rows; maximum {} columns; all cells are strings",
+                    table.row_count, table.column_count
+                )?;
+                for row in &table.rows {
+                    serde_json::to_writer(&mut out, row).map_err(io::Error::other)?;
+                    writeln!(out)?;
+                }
+            } else {
+                for diagnostic in &report.report.diagnostics {
+                    eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                }
+            }
+            Ok(report.report.exit_code)
+        }
         Command::Inspect { input } => {
             let report = inspect(&policy, &input);
             let summary = format!(

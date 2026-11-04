@@ -22,3 +22,14 @@ UTF-8 判断只检查探测片段，且没有跨读取边界补全多字节字�
 OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和相应主部件条目，但不会解析这些条目的 XML 或关系。多个家族主部件同时存在会被拒绝。EPUB 等其他 ZIP 派生格式没有专用分类，符合受支持元数据子集时返回 `zip`。不支持或超预算的 ZIP 不降级为成功，而是拒绝。详情见[ZIP/OOXML 检查](container-inspection.md)。旧版 Office、视频、音频、SVG、其他压缩格式等没有专用识别器；其中某些文本内容可能落入 `utf8_text`。
 
 所有 `plan --to ...` 的成功探测输入目前都返回缺少引擎，目标名称不构成能力声明。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
+
+## 显式 CSV/TSV 表格提取
+
+`formats` 的 `extraction_formats` 列出 `csv` 和 `tsv`，`extraction_method` 为 `explicit_dialect_strict_utf8`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
+
+| 提取方言 | 输入与解析 | 返回内容 | 限制 |
+| --- | --- | --- | --- |
+| `csv` | 显式逗号分隔，严格 UTF-8，可有初始 UTF-8 BOM | 字符串二维表，保留首行、空格、不等长行、引号内换行与公式文本 | 不猜测分隔符、编码、表头或值类型 |
+| `tsv` | 显式 TAB 分隔，其余同 CSV | 同上 | 逗号作为普通数据；选错方言可能成功返回单列 |
+
+两者只支持规定的引号与 LF/CRLF 记录语法，不代表支持所有 CSV/TSV 变体。输入最多 `min(--max-bytes, 4 MiB)`，最多 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节；CLI JSON 报告含最终换行最多 16 MiB。超限或非法输入不返回部分表格，不写输出文件。详见[CSV/TSV 提取契约](delimited-extraction.md)。Office/PDF/媒体和归档内容提取仍未接入主 CLI。
