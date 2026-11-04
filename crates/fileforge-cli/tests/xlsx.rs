@@ -328,3 +328,85 @@ fn discovery_describes_formula_metadata_without_claiming_evaluation() {
     assert_eq!(caps["xlsx_formula_support"]["calculation_performed"], false);
     assert_eq!(caps["xlsx_formula_support"]["data_tables"], "unsupported");
 }
+
+#[test]
+fn merged_ranges_are_metadata_without_filling_or_overwriting_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = fixture(
+        r#"<row r="1"><c r="A1" t="inlineStr"><is><t>anchor</t></is></c><c r="B1"><v>42</v></c></row>"#,
+    );
+    parts[4].1 = parts[4].1.replace("</worksheet>", r#"<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="D4:XFD1048576"/></mergeCells></worksheet>"#);
+    std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "xlsx"];
+        if json_mode {
+            args.insert(0, "--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        let workbook = if json_mode {
+            json(&out)["workbook"].clone()
+        } else {
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.contains(
+                "Merged ranges are metadata only; stored cells are not filled or altered"
+            ));
+            serde_json::from_str::<serde_json::Value>(text.lines().last().unwrap()).unwrap()
+        };
+        let sheet = &workbook["sheets"][0];
+        assert_eq!(sheet["cells"].as_array().unwrap().len(), 2);
+        assert_eq!(sheet["cells"][0]["value"]["value"], "anchor");
+        assert_eq!(sheet["cells"][1]["value"]["value"], "42");
+        assert_eq!(
+            sheet["merged_ranges"],
+            serde_json::json!([
+                {"start_row":1,"start_column":1,"end_row":2,"end_column":2},
+                {"start_row":4,"start_column":4,"end_row":1048576,"end_column":16384}
+            ])
+        );
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["xlsx_extraction_limits"]["max_merged_ranges_per_sheet"],
+        1024
+    );
+    assert_eq!(
+        caps["xlsx_merge_support"]["representation"],
+        "merged_ranges_metadata"
+    );
+    assert_eq!(caps["xlsx_merge_support"]["fills_missing_cells"], false);
+    assert_eq!(caps["xlsx_merge_support"]["alters_stored_cells"], false);
+}
+
+#[test]
+fn invalid_or_over_budget_merges_emit_no_partial_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let over_budget = (1..=1025)
+        .map(|r| format!(r#"<mergeCell ref="A{r}:B{r}"/>"#))
+        .collect::<String>();
+    for (merges, exit_code) in [
+        (
+            r#"<mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="B2:C3"/></mergeCells>"#
+                .to_owned(),
+            2,
+        ),
+        (format!("<mergeCells>{over_budget}</mergeCells>"), 4),
+    ] {
+        let mut parts = fixture(r#"<row r="1"><c r="A1"><v>42</v></c></row>"#);
+        parts[4].1 = parts[4]
+            .1
+            .replace("</worksheet>", &format!("{merges}</worksheet>"));
+        std::fs::write(dir.path().join("x"), archive(&parts)).unwrap();
+        let out = run(dir.path(), &["--json", "extract", "x", "--format", "xlsx"]);
+        assert_eq!(out.status.code(), Some(exit_code));
+        assert!(json(&out)["workbook"].is_null());
+        let out = run(dir.path(), &["extract", "x", "--format", "xlsx"]);
+        assert_eq!(out.status.code(), Some(exit_code));
+        assert!(out.stdout.is_empty());
+    }
+}

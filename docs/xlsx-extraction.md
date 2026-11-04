@@ -63,6 +63,20 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 `capabilities.xlsx_formula_support` 分别声明 `normal=stored_text`、`shared=anchor_text_and_follower_metadata`、`array=anchor_text_range_and_member_metadata`，以及 `translation_performed=false`、`calculation_performed=false`、`cached_values_freshness=unknown`、`data_tables=unsupported`。这些是读取/保留能力，不是公式求值能力。
 
+## 合并范围元数据
+
+工作表有合并范围时输出 `merged_ranges`，没有时省略。数组按 XML 中的声明顺序排列；每项使用同一一基、两端包含的 `CellRange`：
+
+```json
+{"start_row":1,"start_column":1,"end_row":2,"end_column":2}
+```
+
+上例表示 `A1:B2`。**只报告范围，不填充或重写单元格。** 不把左上角值复制到其他格，不删除已存储的从属格值，不生成范围内缺失的行/格，也不要求左上角单元格实际存在。`cells` 仍表示文件存储的稀疏数据，而非 Excel 显示后的矩形。巨大合并区域只保留四个边界坐标，不按面积分配。
+
+每张工作表最多 1024 个范围，在重叠比较前检查数量。拒绝缺失/畸形 `ref`、反向或越界坐标、重复及相交范围（含共同单元格、完全包含）、多个 `mergeCells` 元素、或声明 `count` 与实际条数不同。相邻且不共享单元格的范围可接受；单格范围和空 `mergeCells count="0"` 也可接受。只验证范围结构，不重现对齐、边框、样式或合并显示效果。
+
+`capabilities.xlsx_merge_support` 声明 `representation=merged_ranges_metadata`、`fills_missing_cells=false`、`alters_stored_cells=false`；`xlsx_extraction_limits.max_merged_ranges_per_sheet` 为 1024。
+
 ## 接受范围与拒绝
 
 - 接受 stored / raw DEFLATE ZIP 条目，以及[标准非 ZIP64 12/16 字节 data descriptor](container-inspection.md#标准-data-descriptor-子集)；先应用已有有界 ZIP 元数据检查，再对所有条目限制实际解压量，核对实际长度和 CRC。前置 descriptor 检查仅比较元数据字段一致性，这里的 CRC 则由实际解压字节计算。DEFLATE 必须完整结束且不能有尾随压缩字节。
@@ -72,7 +86,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 - 支持上述受限共享/数组公式元数据，拒绝 data-table 及未知公式类型，以及公式共享字符串缓存；拒绝 `cm` / `vm` 单元格/值元数据。公式不会展开、计算或验证外部引用文本。
 - 不支持 Strict OOXML、XLS/XLSB、宏启用包、图表工作表、非传统工作簿位置。继承 ZIP 子集拒绝规则，包括加密、ZIP64、分卷、不符合上述子集的 data descriptor 和危险/歧义路径。合法但超出子集的文件也可能被拒绝。
 
-**只验证提取所需结构，不完整验证 OOXML。** 已知的视图、样式相关元数据、合并区域、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。样式索引只透传，不查 styles.xml，数字日期序列不转日期；命名范围、格式、合并、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
+**只验证提取所需结构，不完整验证 OOXML。** 已知的视图、样式相关元数据、条件格式、数据验证、超链接、表、图形和打印设置等可能被接受但不输出；这些子树和未参与提取的 XML 部件没有完整 schema/语义验证。样式索引只透传，不查 styles.xml，数字日期序列不转日期；命名范围、格式、合并显示效果、图片、图表、表结构和打印排版不会重现。未知或不支持的工作簿/工作表顶层元素会拒绝，不能据此宣称所有 Excel 导出的 XLSX 都兼容。
 
 ## 硬预算
 
@@ -85,6 +99,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | 所有工作表显式单元格总数 | 100000 |
 | 每张工作表共享公式组 | 1024 个不同 `si` |
 | 每张工作表数组公式 | 128 个范围；不按范围面积分配 |
+| 每张工作表合并范围 | 1024；不填充单元格或按范围面积分配 |
 | 共享字符串条数 | 100000；不信任声明 count 作为分配提示 |
 | 单个文本/公式/属性值 | 65536 个 UTF-8 字节；富文本连接结果也受限 |
 | 保留的共享字符串加单元格值/公式文本 | 8 MiB；共享字符串被多格引用时重复计量 |
@@ -98,7 +113,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 ## 失败与验证
 
-- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、CRC/长度不一致。
+- `invalid_xlsx` / 退出 2：畸形或歧义结构，包括无效坐标、类型、缓存值、共享锚点/范围或数组冲突、合并范围错误/重叠、CRC/长度不一致。
 - `unsupported_xlsx` / 退出 3：明确不支持的 XLSX/XML 特性。
 - `security_rejected` / 退出 4：路径、ZIP 元数据策略或提取预算拒绝。
 - I/O / 退出 1：打开或读取失败。
@@ -110,7 +125,7 @@ cargo test --locked -p fileforge-core xlsx
 cargo test --locked -p fileforge-cli --test xlsx
 ```
 
-合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
+合成 ZIP 测试覆盖 stored/deflated、稀疏格、缓存缺失与空字符串、共享字符串、转义、共享锚点解析、稀疏数组范围、公式组预算与冲突、合并范围预算/重叠/稀疏与从属值保留、关系与 CRC 错误、XML/解压/保留文本预算；CLI 测试覆盖 JSON/文本、退出码、无部分输出和不改写输入。它们不是 Excel/LibreOffice 真实复杂工作簿兼容性认证，也不是所有预算边界的穷举测试；完整检查和平台限制见[测试指南](testing.md)。
 
 ### 真实生成器烟测记录
 

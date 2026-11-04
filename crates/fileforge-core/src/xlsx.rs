@@ -18,6 +18,7 @@ pub const MAX_CELLS: usize = 100_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SHARED_FORMULA_GROUPS: usize = 1024;
 pub const MAX_ARRAY_FORMULAS: usize = 128;
+pub const MAX_MERGED_RANGES: usize = 1024;
 const MAX_RETAINED_TEXT: usize = 8 * 1024 * 1024;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -44,6 +45,8 @@ pub struct Sheet {
     pub cells: Vec<Cell>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub array_formulas: Vec<ArrayFormula>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub merged_ranges: Vec<CellRange>,
 }
 #[derive(Debug, Serialize)]
 pub struct Cell {
@@ -623,6 +626,34 @@ fn cell_range(text: &str) -> Result<CellRange, Error> {
         end_column,
     })
 }
+fn merged_ranges(sheet: &Node) -> Result<Vec<CellRange>, Error> {
+    let Some(merges) = sheet.child("mergeCells")? else {
+        return Ok(Vec::new());
+    };
+    only(merges, &["mergeCell"])?;
+    if merges.children.len() > MAX_MERGED_RANGES {
+        return Err(budget());
+    }
+    if let Some(count) = merges.attr("count") {
+        if count.parse::<usize>().map_err(|_| invalid())? != merges.children.len() {
+            return Err(invalid());
+        }
+    }
+    let mut ranges: Vec<CellRange> = Vec::new();
+    for merge in &merges.children {
+        structural(merge)?;
+        if !merge.children.is_empty() {
+            return Err(invalid());
+        }
+        let range = cell_range(merge.required("ref")?)?;
+        // <=1024 ranges gives <=523,776 comparisons, independent of area.
+        if ranges.iter().any(|existing| existing.overlaps(range)) {
+            return Err(invalid());
+        }
+        ranges.push(range);
+    }
+    Ok(ranges)
+}
 fn parse_formula(
     f: &Node,
     row: u32,
@@ -995,6 +1026,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
                 "tableParts",
             ],
         )?;
+        let merged_ranges = merged_ranges(&sheet)?;
         let data = sheet.child("sheetData")?.ok_or_else(invalid)?;
         only(data, &["row"])?;
         let mut cells = Vec::new();
@@ -1036,6 +1068,7 @@ fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
             part: r.target.clone(),
             cells,
             array_formulas,
+            merged_ranges,
         });
     }
     Ok(Workbook {
@@ -1074,7 +1107,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlSpreadsheet);
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
-            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Styles, merges, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
+            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
             Some(workbook)
         }
         Err(e) => {
@@ -1484,6 +1517,73 @@ mod tests {
                 anchor_row: 1,
                 anchor_column: 3
             })
+        );
+    }
+    fn fixture_merges(cells: &str, merges: &str) -> Vec<u8> {
+        let mut p = fixture(cells);
+        p[4].1 = p[4]
+            .1
+            .replace("</worksheet>", &format!("{merges}</worksheet>"));
+        archive(&p, true)
+    }
+    #[test]
+    fn merge_metadata_preserves_sparse_and_subordinate_cells() {
+        let b=parse(&fixture_merges(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>anchor</t></is></c><c r="B1"><v>42</v></c></row>"#,r#"<mergeCells count="2"><mergeCell ref="A1:B2"/><mergeCell ref="D4:XFD1048576"/></mergeCells>"#)).unwrap();
+        let s = &b.sheets[0];
+        assert_eq!(s.merged_ranges.len(), 2);
+        assert_eq!(s.merged_ranges[1].end_row, 1_048_576);
+        assert_eq!(s.cells.len(), 2);
+        assert_eq!((s.cells[1].row, s.cells[1].column), (1, 2));
+        assert_eq!(s.cells[1].value, Some(Value::Number("42".into())));
+        assert_eq!(s.cells[0].value, Some(Value::String("anchor".into())));
+    }
+    #[test]
+    fn merged_range_validation_rejects_ambiguity() {
+        for merges in [
+            r#"<mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="A1:B2"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A1:B2"/><mergeCell ref="B2:C3"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="B2:C3"/><mergeCell ref="A1:D4"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="B1:A1"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A2:A1"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A0:B1"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A1:XFE2"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A1:A1048577"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell ref="A1:B2:C3"/></mergeCells>"#,
+            r#"<mergeCells count="2"><mergeCell ref="A1:B2"/></mergeCells>"#,
+            r#"<mergeCells><mergeCell/></mergeCells>"#,
+            r#"<mergeCells/><mergeCells/>"#,
+            r#"<mergeCells><mergeCell ref="A1"><t>x</t></mergeCell></mergeCells>"#,
+        ] {
+            assert!(parse(&fixture_merges("", merges)).is_err(), "{merges}");
+        }
+    }
+    #[test]
+    fn adjacent_merges_and_empty_metadata_are_supported() {
+        let b=parse(&fixture_merges("",r#"<mergeCells count="3"><mergeCell ref="A1:B2"/><mergeCell ref="C1:D2"/><mergeCell ref="A3"/></mergeCells>"#)).unwrap();
+        assert_eq!(b.sheets[0].merged_ranges.len(), 3);
+        assert!(b.sheets[0].cells.is_empty());
+        assert!(parse(&fixture_merges("", r#"<mergeCells count="0"/>"#))
+            .unwrap()
+            .sheets[0]
+            .merged_ranges
+            .is_empty());
+    }
+    #[test]
+    fn merged_range_count_is_bounded_before_pairwise_validation() {
+        let ranges = (1..=MAX_MERGED_RANGES + 1)
+            .map(|r| format!(r#"<mergeCell ref="A{r}:B{r}"/>"#))
+            .collect::<String>();
+        let xml = format!("<mergeCells>{ranges}</mergeCells>");
+        assert_eq!(parse(&fixture_merges("", &xml)).unwrap_err().exit_code, 4);
+        let ranges = (1..=MAX_MERGED_RANGES)
+            .map(|r| format!(r#"<mergeCell ref="A{r}:B{r}"/>"#))
+            .collect::<String>();
+        let xml = format!("<mergeCells>{ranges}</mergeCells>");
+        assert_eq!(
+            parse(&fixture_merges("", &xml)).unwrap().sheets[0]
+                .merged_ranges
+                .len(),
+            MAX_MERGED_RANGES
         );
     }
     #[test]
