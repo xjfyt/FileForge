@@ -209,3 +209,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ### CSV/TSV 生成文本 XLSX
 
 `convert table.csv --format csv --to xlsx --output-root /trusted/output --output table.xlsx` 生成固定 Sheet1、全部明确文本单元格；必须文件发布，无二进制 stdout。保留前导零和公式式文字，不生成公式，不做类型/视觉还原。复制粘贴/再次导出仍有解释风险，特殊 OOXML 转义有消费者差异。发布前强制现有受限读取器内存回读并核对文本，超其4 MiB/节点等预算则无输出。支持同参数 `verify --against table.xlsx`；预算、参差/空字段与限制见[文本 XLSX 契约](docs/delimited-xlsx.md)。
+
+### 大文件局部文字读取
+
+`read-text manual.txt --offset 0 --length 65536` 只读有界 UTF-8 字节窗口，继续读取应使用报告的 `next_offset`。整文件仍受 `--max-bytes` 限制；显式增加它可允许多GB来源，单次源缓冲区始终不超过1 MiB+3。未读部分未验证，页间不是稳定快照，人类输出是ASCII转义报告。完整提取的4 MiB上限不变；见[局部读取契约](docs/text-window.md)。

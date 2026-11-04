@@ -127,3 +127,7 @@ XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidd
 ## CSV/TSV → XLSX 文本工作簿增量
 
 实际生成固定 Sheet1 的明确 inlineStr 文本格，源字段含负数和公式式拼写均不生成公式；不推断类型、样式或视觉布局。要求显式二进制文件发布，不覆盖，不允许 stdout/JSON 包内容；支持确定性 ZIP 字节 verify。4 MiB 源、100000实际格、每格32767 UTF-16单位、8 MiB全部XML、16 MiB ZIP、1 MiB元数据回执。参差字段、空格/换行和消费者 OOXML 转义边界见[契约](delimited-xlsx.md)；额外强制按当前XLSX读取器4 MiB及XML等预算做内存回读与文本核对，失败无输出；写入器上限并非保证可达，不代表所有Excel版本兼容。
+
+## 局部 UTF-8 窗口读取
+
+`read-text` 提供显式原字节offset/length的局部读取，不是完整格式验证或转换。单次请求4..1 MiB字节，默认64 KiB，最多3字节额外UTF-8边界上下文；整文件size仍≤max-bytes（默认64 MiB，可显式提高）。只在offset0移除一个BOM；下一页使用next_offset。无稳定快照保证，人类报告ASCII转义；详细限制见[窗口契约](text-window.md)。原完整text提取/转换路线4 MiB限制不变。
