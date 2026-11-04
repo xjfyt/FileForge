@@ -126,3 +126,9 @@ Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占�
 ## macOS APFS 输出：已验证的原生作业范围
 
 新增 `atomic-output-macos` 原生作业运行 `cargo test -p fileforge-core --locked output::macos:: -- --nocapture`。源码测试包含本地 APFS/所有权挂载标志、根目录权限与扩展 ACL 拒绝、缺失/空 ACL 接受、私有暂存与错误/panic 清理、冲突不覆盖、固定根句柄、并发发布、非 UTF-8 名称及注入同步/链接结果。[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项作业与 macOS workspace/corpus 作业已通过，包括原生 CLI 测试；该提交整次 Rust CI 已完成并成功，[文档完整性运行](https://github.com/xjfyt/FileForge/actions/runs/41780372159)也成功。当前尚未提交的能力声明/测试扩展不属于这些运行的验证范围。该证据仅对应此提交和运行环境，后续提交仍需复验，交叉编译和 Linux 测试不能替代。确认发布应返回 `published_not_durable`（退出 1，完整 bytes/hash），未知结果应为 null 发布字段且无摘要、不能重试。测试不证明断电持久性、同 UID 对抗安全或所有 APFS 配置兼容性。
+
+## 窄 verify 核对测试
+
+核心测试命令：`cargo test -p fileforge-core --locked verify::`。覆盖完整相等、空内容、同长差异、短/长候选、EOF、64 KiB 边界、实际读取上限加 1 字节探测、短读/Interrupted、匹配前缀后 I/O 失败、文件增长、同文件/硬链接拒绝、已打开源不按改名后的路径重开，以及畸形源/过大候选不产生证据。CLI 专项命令 `cargo test -p fileforge-cli --locked --test verify` 检查显式路线/选表、0/6 与错误退出码区分、JSON/文本、无内容/文件写出、原生路径策略和报告预算。
+
+这些用例只验证当前生成器的字节复现，不是通用格式、语义、视觉或 Office 兼容性验证。新 verify 修改须单独运行本地与各原生 CI，不能继承此前 APFS/NTFS 输出通过的结论。

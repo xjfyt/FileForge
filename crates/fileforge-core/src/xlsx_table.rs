@@ -285,6 +285,24 @@ pub fn convert(
     target: Target,
     value_policy: ValuePolicy,
 ) -> ConversionReport {
+    convert_opened(
+        policy,
+        path,
+        selection,
+        target,
+        value_policy,
+        policy.open(path),
+    )
+}
+
+pub(crate) fn convert_opened(
+    policy: &Policy,
+    path: &Path,
+    selection: &xlsx::Selection,
+    target: Target,
+    value_policy: ValuePolicy,
+    file: Result<std::fs::File, Error>,
+) -> ConversionReport {
     let start = Instant::now();
     let extracted = if selection.sheet.is_none() {
         let mut report = Report::new(path);
@@ -300,7 +318,7 @@ pub fn convert(
             workbook: None,
         }
     } else {
-        xlsx::extract_selected(policy, path, selection)
+        xlsx::extract_selected_opened(policy, path, selection, file)
     };
     let mut report = extracted.report;
     report.engine = "fileforge-xlsx-table";

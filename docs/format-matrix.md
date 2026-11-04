@@ -60,8 +60,12 @@ DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式�
 
 ## 显式 CSV/TSV → HTML
 
-`convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，默认 stdout，可选[实验性 Linux 原子不覆盖文件保存](atomic-output.md)；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
+`convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
 
 ## 显式 XLSX 工作表 → CSV/TSV/HTML
 
-`convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。默认 stdout，可选[实验性 Linux 原子不覆盖文件保存](atomic-output.md)；详见[XLSX 表格转换](xlsx-table-conversion.md)。
+`convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；详见[XLSX 表格转换](xlsx-table-conversion.md)。
+
+## 确定性产物核对（不是通用格式验证）
+
+`verify` 仅重跑当前已支持的 CSV/TSV → HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#确定性转换产物核对)。

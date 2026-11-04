@@ -154,3 +154,21 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 ## macOS 实验性 APFS 输出
 
 可选文件输出提供实验性本地 APFS 后端；[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项及 macOS workspace/corpus 作业已通过，该提交整次 Rust CI 已完成并成功。该证据仅覆盖此提交和运行环境，不代表所有 APFS 配置或后续提交。要求挂载启用所有权检查，根目录属于有效用户、不可组/全局写入且无扩展 ACL 条目。通过私有具名目录及 payload 暂存，持有目录描述符并原子链接不覆盖；同 UID/特权对手和并发权限修改不在威胁模型内。清理尽力执行，异常终止可留下暂存残留。确认链接返回 PublishedNotDurable，未知结果返回 PublicationUnknown，不能盲目重试/删除。详见[原子输出契约](atomic-output.md)。
+
+## 确定性转换产物核对
+
+`verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。仅支持 CSV/TSV → HTML，以及明确选择单张 XLSX 工作表的 CSV/TSV/HTML。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
+
+这不是通用 HTML/CSV/TSV 有效性检查，不是语义等价、视觉保真、Office 兼容性、来源认证或安全认证。即使两个文件显示完全一样，换行、引号、空白、编码/BOM 或标记写法不同也会不匹配。候选文件不按 HTML/CSV 重新解析。不同 FileForge 版本的输出也不保证字节稳定。
+
+源文件与 `--against` 候选必须位于同一 `--root` 策略下，均为普通文件，禁止符号链接组件、越界或父目录遍历。根据已打开句柄的身份拒绝源/候选为同一文件（包括硬链接别名）：Unix 使用 device/inode，Windows 使用 volume/file index。源句柄直接交给转换器，不在身份检查后按路径重新打开。两者均只读；不生成、发布、修复或删除输出文件。
+
+源解析/转换继续遵守原路线全部限制（`min(--max-bytes, 4 MiB)` 源文件、XLSX 完整工作簿解析及解压/结构预算、矩形膨胀与 16 MiB 转换内容上限）。候选独立受 `min(--max-bytes, 16 MiB)` 限制，先检查文件大小，再以 64 KiB 缓冲区读取；实际读取最多上限加 1 个超限探测字节。发现不匹配后仍读取至 EOF 或预算/读取失败，以覆盖尾随字节。该上限不是源文件加候选的总 I/O 上限；两者分别计量。
+
+XLSX 仍须明确选表；范围和值策略必须与所核对的转换一致，选择仅限定转换矩形，不绕过完整工作簿验证。只使用已存储值/公式缓存，不重算，缺失缓存仍失败，陈旧缓存仍可能被成功复现。转换的损失和注入风险警告保留；`preserve` 不会因为核对相等变得安全。
+
+JSON 增加原生路径表示的 `against` 与 `verification`。完整比较后，后者含 `scope`、`matches`、`expected_bytes`、`actual_bytes`、`expected_sha256` 和 `actual_sha256`。相等退出 0；不等为 `status=mismatch`、退出 6、诊断 `verification_mismatch`，仍带完整比较证据。读取、策略或转换错误时 `verification=null`，沿用对应错误退出码，不把失败当作普通不匹配。返回证据不包含源内容或候选内容，`outputs=[]`。
+
+文件未加锁、未原子快照化。固定句柄只能固定对象，不能阻止内容改写；读取期间的字节可能并不对应任何一个瞬时完整版本。匹配只能说明两次观察得到的生成/候选字节相同，不证明文件此后不变，也不证明打开时或结束时的完整文件一致。无硬超时或取消保证，慢文件系统仍可能阻塞。
+
+CLI `verify` 必须提供 `--format`、`--to`、`--against`。CSV/TSV 仅接受 `--to html`，不可使用 XLSX 选择/值策略选项；XLSX 必须使用 `--sheet NAME` 或 `--sheet-index N`，可加 `--range` 和 `--value-policy reject-formula-like|preserve`。不接受 convert 的文件发布参数。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。

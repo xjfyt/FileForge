@@ -58,8 +58,17 @@ pub fn convert(
     path: &Path,
     format: delimited::Delimiter,
 ) -> (Report, Option<String>) {
+    convert_opened(policy, path, format, policy.open(path))
+}
+
+pub(crate) fn convert_opened(
+    policy: &Policy,
+    path: &Path,
+    format: delimited::Delimiter,
+    file: Result<std::fs::File, Error>,
+) -> (Report, Option<String>) {
     let start = Instant::now();
-    let extracted = delimited::extract(policy, path, format);
+    let extracted = delimited::extract_opened(policy, path, format, file);
     let mut report = extracted.report;
     report.engine = "fileforge-delimited-html";
     report.fidelity = "decoded_cell_strings";

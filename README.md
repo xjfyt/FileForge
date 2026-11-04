@@ -51,7 +51,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 | 命令 | 用途 | 关键限制 |
 | --- | --- | --- |
-| `capabilities` | 报告真实能力和限制 | 目前只提供 CSV/TSV → HTML |
+| `capabilities` | 报告真实能力和限制 | 明确转换路线、核对范围与平台约束，不代表通用格式验证 |
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
@@ -59,19 +59,21 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
-| `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选实验性 Linux 文件保存；[完整边界](docs/html-conversion.md) |
+| `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
+| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 只能到 HTML；XLSX 必须选表；不是语义/视觉/Office 验证；[合同](docs/architecture.md#确定性转换产物核对) |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 探测、子集提取、支持的转换/规划或能力/格式查询成功；探测成功不表示文件有效 |
+| `0` | 探测、子集提取、支持的转换/规划、verify 字节相等或能力/格式查询成功；探测成功不表示文件有效 |
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数、批量边界或提取语法错误 |
 | `3` | 输入探测成功，但没有显式支持的转换路线；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
 | `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
+| `6` | verify 完整比较后字节不匹配；不是读取/解析/预算失败 |
 
 提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿/文档；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)、[XLSX 子集提取](docs/xlsx-extraction.md)和[DOCX 正文子集提取](docs/docx-extraction.md)。
 
@@ -117,3 +119,12 @@ cargo test --workspace --locked
 - [分阶段路线图](docs/roadmap.md)
 
 工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
+
+## 只读产物核对
+
+```sh
+fileforge --root ./inputs --json verify table.csv --format csv --to html --against table.html
+fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 --range A1:D20 --to csv --against selected.csv
+```
+
+候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。XLSX 的工作表、范围与 `--value-policy` 必须匹配原转换选项；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#确定性转换产物核对)。

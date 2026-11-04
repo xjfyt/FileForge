@@ -1100,3 +1100,74 @@ fn empty_selected_sheet_hashes_empty_artifact_not_json_framing() {
     assert_eq!(json(&out)["output_sha256"], digest);
     assert_eq!(json(&out)["conversion"]["content"], "");
 }
+
+#[test]
+fn verify_xlsx_regenerates_only_the_explicit_sheet_range_and_value_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("source"), archive(&two_sheet_fixture())).unwrap();
+    let options = [
+        "--format", "xlsx", "--to", "csv", "--sheet", "Other", "--range", "B1",
+    ];
+    let convert_args = [&["convert", "source"][..], &options].concat();
+    let artifact = run(dir.path(), &convert_args);
+    assert!(artifact.status.success());
+    std::fs::write(dir.path().join("artifact"), &artifact.stdout).unwrap();
+    let verify_args = [
+        &["--json", "verify", "source", "--against", "artifact"][..],
+        &options,
+    ]
+    .concat();
+    let out = run(dir.path(), &verify_args);
+    assert!(out.status.success());
+    assert_eq!(json(&out)["verification"]["matches"], true);
+    assert!(json(&out).get("conversion").is_none());
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "verify",
+            "source",
+            "--format",
+            "xlsx",
+            "--to",
+            "csv",
+            "--sheet-index",
+            "1",
+            "--range",
+            "B1",
+            "--against",
+            "artifact",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(6));
+    std::fs::write(
+        dir.path().join("source"),
+        archive(&fixture(
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>=1+1</t></is></c></row>"#,
+        )),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("artifact"), b"\"=1+1\"\r\n").unwrap();
+    let base = [
+        "--json",
+        "verify",
+        "source",
+        "--format",
+        "xlsx",
+        "--to",
+        "csv",
+        "--sheet-index",
+        "1",
+        "--against",
+        "artifact",
+    ];
+    let out = run(dir.path(), &base);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(json(&out)["verification"].is_null());
+    let out = run(
+        dir.path(),
+        &[base.as_slice(), &["--value-policy", "preserve"]].concat(),
+    );
+    assert!(out.status.success());
+    assert_eq!(json(&out)["verification"]["matches"], true);
+}

@@ -6,6 +6,7 @@ mod hash;
 pub use hash::sha256_bytes;
 pub mod html;
 pub mod output;
+pub mod verify;
 #[cfg(windows)]
 mod windows;
 pub mod xlsx;
