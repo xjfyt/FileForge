@@ -1,0 +1,242 @@
+name: Six-target native builds
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Build-only artifacts, not a release, installer, signature or deployment.
+# MiWork baseline: Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28.
+# Windows/macOS hosted tests run on the listed modern OS, NOT the minimum OS.
+jobs:
+  build:
+    name: Native ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            python_arch: x64
+            container_arch: x86_64
+            binary: fileforge
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: ARM64
+            python_arch: arm64
+            container_arch: aarch64
+            binary: fileforge
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: X64
+            python_arch: x64
+            binary: fileforge
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: ARM64
+            python_arch: arm64
+            binary: fileforge
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            arch: X64
+            python_arch: x64
+            binary: fileforge.exe
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: ARM64
+            python_arch: arm64
+            binary: fileforge.exe
+    env:
+      RUST_VERSION: 1.98.1
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      ACTUAL_ARCH: ${{ runner.arch }}
+      BUILD_RUNNER: ${{ matrix.runner }}
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: ${{ matrix.python_arch }}
+      - name: Require the native runner architecture
+        run: |
+          test "$ACTUAL_ARCH" = "$EXPECTED_ARCH"
+          mkdir -p dist
+      - name: Build and test with the glibc 2.28 userspace (native Linux)
+        if: runner.os == 'Linux'
+        env:
+          CONTAINER_ARCH: ${{ matrix.container_arch }}
+        run: |
+          image="quay.io/pypa/manylinux_2_28_${CONTAINER_ARCH}:latest"
+          docker pull "$image"
+          docker image inspect "$image" --format '{{json .RepoDigests}}' > dist/build-container.json
+          docker run --rm -v "$PWD:/work" -w /work \
+            -e TARGET -e RUST_VERSION "$image" bash -euo pipefail -c '
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+              sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION-$TARGET"
+              source "$HOME/.cargo/env"
+              rustc -vV > dist/rustc.txt
+              getconf GNU_LIBC_VERSION > dist/build-libc.txt
+              cargo build --workspace --release --locked --target "$TARGET"
+              cargo test --workspace --release --locked --target "$TARGET"
+              /opt/python/cp312-cp312/bin/python -O tests/corpus/corpus.py \
+                --binary "target/$TARGET/release/fileforge" --timeout 15 --report dist/corpus-glibc228.json
+              readelf --version-info "target/$TARGET/release/fileforge" > dist/elf-versions.txt
+              readelf -d "target/$TARGET/release/fileforge" > dist/elf-dynamic.txt
+              readelf -l "target/$TARGET/release/fileforge" > dist/elf-program-headers.txt
+            '
+          # The container runs as root; subsequent artifact staging uses the runner user.
+          sudo chown -R "$(id -u):$(id -g)" dist target
+      - name: Install pinned native Rust (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: |
+          rustup toolchain install "$RUST_VERSION-$TARGET" --profile minimal
+          rustup default "$RUST_VERSION-$TARGET"
+          rustc -vV > dist/rustc.txt
+      - name: Build and test native release (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            export RUSTFLAGS="-C target-feature=+crt-static"
+          fi
+          cargo build --workspace --release --locked --target "$TARGET"
+          cargo test --workspace --release --locked --target "$TARGET"
+      - name: Audit actual executable architecture and baseline metadata
+        shell: python
+        run: |
+          import os, pathlib, re, struct
+          target = os.environ['TARGET']
+          binary = pathlib.Path('target') / target / 'release' / os.environ['BINARY']
+          data = binary.read_bytes()
+          arm = target.startswith('aarch64')
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          def u16(offset):
+              return struct.unpack_from('<H', data, offset)[0]
+          def u32(offset):
+              return struct.unpack_from('<I', data, offset)[0]
+          if 'linux' in target:
+              require(data[:6] == b'\x7fELF\x02\x01', 'Expected little-endian ELF64')
+              require(u16(18) == (183 if arm else 62), 'Wrong ELF machine')
+              versions = pathlib.Path('dist/elf-versions.txt').read_text()
+              required = [tuple(map(int, v.split('.'))) for v in re.findall(r'\bGLIBC_(\d+(?:\.\d+)+)', versions)]
+              require(required and max(required) <= (2, 28), 'GLIBC requirement exceeds 2.28 or is missing')
+              require('GLIBC_PRIVATE' not in versions, 'Private glibc ABI dependency')
+              dynamic = pathlib.Path('dist/elf-dynamic.txt').read_text()
+              needed = re.findall(r'\(NEEDED\).*?\[(.*?)\]', dynamic)
+              loader = '/lib/ld-linux-aarch64.so.1' if arm else '/lib64/ld-linux-x86-64.so.2'
+              allowed = {'libc.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libdl.so.2', 'libpthread.so.0', 'librt.so.1', pathlib.PurePosixPath(loader).name}
+              require(needed and set(needed) <= allowed, 'Unexpected Linux shared-library dependency: ' + repr(needed))
+              headers = pathlib.Path('dist/elf-program-headers.txt').read_text()
+              require('Requesting program interpreter: ' + loader + ']' in headers, 'Unexpected ELF loader')
+          elif 'darwin' in target:
+              require(data[:4] == b'\xcf\xfa\xed\xfe', 'Expected thin little-endian Mach-O64')
+              require(u32(4) == (0x0100000c if arm else 0x01000007), 'Wrong Mach-O CPU')
+              offset, minimums = 32, []
+              for _ in range(u32(16)):
+                  command, size = u32(offset), u32(offset + 4)
+                  require(size >= 8 and offset + size <= len(data), 'Invalid Mach-O command')
+                  if command == 0x32:
+                      require(u32(offset + 8) == 1, 'Expected macOS platform')
+                      minimums.append(u32(offset + 12))
+                  elif command == 0x24:
+                      minimums.append(u32(offset + 8))
+                  offset += size
+              require(minimums and all(v == 0x000c0000 for v in minimums), 'Mach-O minimum must be macOS 12.0')
+          else:
+              require(data[:2] == b'MZ', 'Expected PE executable')
+              pe = u32(0x3c)
+              require(data[pe:pe+4] == b'PE\0\0', 'Invalid PE signature')
+              require(u16(pe+4) == (0xaa64 if arm else 0x8664), 'Wrong PE machine')
+              opt = pe + 24
+              require(u16(opt) == 0x20b, 'Expected PE32+')
+              require(u16(opt+68) == 3, 'Expected console subsystem')
+              require(u16(opt+70) & 0x140 == 0x140, 'ASLR/NX flags are required')
+              section = opt + u16(pe+20)
+              sections = [(u32(section+i*40+12), max(u32(section+i*40+8), u32(section+i*40+16)), u32(section+i*40+20)) for i in range(u16(pe+6))]
+              def rva(value):
+                  for base, size, raw in sections:
+                      if base <= value < base + size:
+                          return raw + value - base
+                  raise SystemExit('Unmapped PE RVA')
+              imports, symbols = [], []
+              directory = u32(opt+120)
+              if directory:
+                  cursor = rva(directory)
+                  while any(data[cursor:cursor+20]):
+                      require(cursor + 20 <= len(data), 'Truncated PE import descriptor')
+                      start = rva(u32(cursor+12))
+                      imports.append(data[start:data.index(b'\0', start)].decode('ascii'))
+                      thunk = rva(u32(cursor) or u32(cursor+16))
+                      while True:
+                          require(thunk + 8 <= len(data), 'Truncated PE import thunk')
+                          value = struct.unpack_from('<Q', data, thunk)[0]
+                          if not value:
+                              break
+                          if not value & (1 << 63):
+                              symbol = rva(value) + 2
+                              symbols.append(data[symbol:data.index(b'\0', symbol)].decode('ascii'))
+                          thunk += 8
+                      cursor += 20
+              require(imports, 'PE import list is unexpectedly empty')
+              require(not any(re.match(r'^(?:vcruntime|msvcp|concrt)[^/\\]*\.dll$', name, re.I) for name in imports), 'Dynamic MSVC runtime dependency')
+              # Match MiWork's targeted guard, not an exhaustive Windows API audit.
+              # Win10 system UCRT DLLs are not forbidden by that baseline.
+              require('SetProcessDpiAwarenessContext' not in symbols, 'Direct post-baseline Windows API import')
+              pathlib.Path('dist/pe-symbols.txt').write_text('\n'.join(symbols) + '\n')
+              pathlib.Path('dist/pe-imports.txt').write_text('\n'.join(imports) + '\n')
+          print('Architecture and static baseline checks passed:', target)
+      - name: Execute the release CLI corpus on the native runner
+        run: |
+          python -O tests/corpus/corpus.py --binary "target/$TARGET/release/$BINARY" --timeout 15 --report dist/corpus-native.json
+      - name: Package checked binary, checksum and provenance
+        shell: python
+        run: |
+          import hashlib, json, os, pathlib, platform, shutil, tarfile, zipfile
+          target = os.environ['TARGET']
+          name = 'fileforge-' + target
+          stage = pathlib.Path('dist') / name
+          stage.mkdir()
+          binary = pathlib.Path('target') / target / 'release' / os.environ['BINARY']
+          shutil.copy2(binary, stage / binary.name)
+          (stage / 'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest() + '  ' + binary.name + '\n')
+          metadata = dict(commit=os.environ['GITHUB_SHA'], target=target, runner=os.environ['BUILD_RUNNER'],
+                          runner_arch=os.environ['ACTUAL_ARCH'], runtime_platform=platform.platform(),
+                          rust_version=os.environ['RUST_VERSION'], native_workspace_tests=True, native_corpus=True,
+                          minimum_os_runtime_tested=False,
+                          baseline='Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28',
+                          caveat='Static baseline checks and modern-host tests do not prove minimum OS support. Linux additionally runs in glibc 2.28 userspace, with the host kernel.')
+          (stage / 'build-info.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          for report in pathlib.Path('dist').glob('*'):
+              if report.is_file():
+                  shutil.copy2(report, stage / report.name)
+          # An inner archive preserves executable permissions when Actions wraps it.
+          if target.endswith('windows-msvc'):
+              with zipfile.ZipFile('dist/' + name + '.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+                  for path in stage.iterdir():
+                      archive.write(path, name + '/' + path.name)
+          else:
+              with tarfile.open('dist/' + name + '.tar.gz', 'w:gz') as archive:
+                  archive.add(stage, arcname=name)
+      - name: Upload tested build archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: fileforge-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+          retention-days: 14

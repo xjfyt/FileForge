@@ -136,6 +136,7 @@ cargo test --workspace --locked
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)
+- [六目标原生产物与最低系统验证](docs/six-target-build.md)
 - [分阶段路线图](docs/roadmap.md)
 
 工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
