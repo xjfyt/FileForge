@@ -1,6 +1,6 @@
 //! Experimental, Linux-only atomic no-replace output publication.
 //!
-//! This is not wired to conversion or the CLI. See `docs/atomic-output.md` for
+//! Used by opt-in CLI conversion file output. See `docs/atomic-output.md` for
 //! the threat model, supported filesystem requirements, and durability limits.
 use std::fmt;
 use std::io::{self, Write};

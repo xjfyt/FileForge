@@ -967,3 +967,100 @@ fn xlsx_conversion_raw_and_json_budgets_never_emit_partial_content() {
     assert!(json(&out)["conversion"].is_null());
     assert_eq!(json(&out)["diagnostics"][0]["code"], "security_rejected");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn xlsx_file_outputs_preserve_metadata_warnings_and_reject_missing_caches() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fileforge_core::output::OutputRoot::open(dir.path()).unwrap();
+    match root.publish(std::path::Path::new("probe"), |_| Ok(())) {
+        Ok(()) => std::fs::remove_file(dir.path().join("probe")).unwrap(),
+        Err(fileforge_core::output::PublishError::NotPublished(e))
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied
+                    | std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            assert_ne!(
+                std::env::var("FILEFORGE_REQUIRE_ATOMIC_OUTPUT").as_deref(),
+                Ok("1"),
+                "native output support required: {e}"
+            );
+            eprintln!("SKIP native XLSX publication assertions: {e}");
+            return;
+        }
+        other => panic!("unexpected output probe result: {other:?}"),
+    }
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&fixture(
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>=PRIVATE_CELL</t></is></c></row>"#,
+        )),
+    )
+    .unwrap();
+    for target in ["csv", "tsv", "html"] {
+        let name = format!("out.{target}");
+        let args = [
+            "--json",
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            target,
+            "--value-policy",
+            "preserve",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            &name,
+        ];
+        let output = run(dir.path(), &args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report = json(&output);
+        assert_eq!(report["publication"]["state"], "published");
+        assert_eq!(report["conversion"]["sheet_name"], "雪");
+        assert_eq!(report["conversion"]["row_count"], 1);
+        assert_eq!(report["conversion"]["value_policy"], "preserve");
+        assert!(report["conversion"].get("content").is_none());
+        assert!(!report["warnings"].as_array().unwrap().is_empty());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE_CELL"));
+        assert!(std::fs::read_to_string(dir.path().join(&name))
+            .unwrap()
+            .contains("PRIVATE_CELL"));
+    }
+    std::fs::write(
+        dir.path().join("x"),
+        archive(&fixture(r#"<row r="1"><c r="A1"><f>1+1</f></c></row>"#)),
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "x",
+            "--format",
+            "xlsx",
+            "--sheet-index",
+            "1",
+            "--to",
+            "csv",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "missing.csv",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(json(&output)["publication"]["published"], false);
+    assert!(!dir.path().join("missing.csv").exists());
+}

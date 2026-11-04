@@ -1,7 +1,8 @@
 # Experimental atomic output publication
 
 `fileforge_core::output::OutputRoot` is a reusable **Linux-only library primitive**,
-not a conversion engine or CLI feature. `plan` still creates no output. Windows,
+used by opt-in `convert --output-root DIR --output LEAF`. It is not a conversion
+engine. Existing stdout conversion remains the default; `plan` still creates no output. Windows,
 macOS and other operating systems return `Unsupported`; there is no unsafe fallback.
 
 ## Contract and mechanism
@@ -103,3 +104,62 @@ The separate `atomic-output-linux` CI job runs this required command; an
 unsupported runner deliberately fails that gate. At least one CI environment
 must pass it without skips before claiming CI acceptance. Current local evidence is Linux 6.18/x86_64 on tmpfs with
 seven tests passing and no skips; no remote supported-kernel CI run has been verified.
+
+## Opt-in CLI file output
+
+```sh
+# The trusted output directory must already exist on a supported Linux backend.
+fileforge --root ./inputs --json convert table.csv --format csv --to html --output-root ./outputs --output table.html
+fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 1 --to csv --output-root ./outputs --output table.csv
+```
+
+Both output flags are required together and accepted only by `convert`. The feature
+covers the existing CSV/TSV→HTML and selected XLSX→CSV/TSV/HTML routes, not arbitrary
+format pairs. The input root and output root are separate, explicitly selected
+capabilities. Choose a trusted existing output directory; do not grant access to an
+untrusted tree. Neither missing directories nor nested leaf paths are created.
+Existing destinations, including the input itself, hardlinks, directories and
+symlinks, are never replaced. Windows/macOS refuse file publication; their existing
+stdout conversion remains available. Runtime availability is not implied by Linux
+compilation or capabilities discovery: the actual root/kernel/backend must work.
+
+The complete content must pass conversion and its original raw-output budget before
+publication. The adapter then serializes and bounds **all possible metadata-only
+completion reports** before opening the output directory. File mode's 32 MiB JSON
+budget covers metadata, not a duplicate copy of converted content. A malformed,
+unsupported or over-budget conversion never reaches the publisher. No stdout file
+content is mixed with the completion report.
+
+File-mode JSON retains the base report, warnings and conversion metadata (XLSX sheet,
+range, dimensions and value policy). It has no `html` or `conversion.content` field.
+It adds `publication` with `experimental`, `state`, `published`, `bytes_published`,
+file/directory sync results, no-overwrite policy and durability caveat. `outputs`
+contains the requested joined native path only when publication happened. That path
+is a logical request, not proof of the directory's current pathname if another
+actor renamed it. Native non-Unicode output identities use the existing tagged
+path encoding. `duration_ms` remains the conversion duration, not fsync elapsed time.
+
+- `not_published`: no new destination was created by this operation; `outputs=[]`.
+  Failed conversions retain their original exit code. Publication collisions/I/O
+  failures exit 1, invalid output paths exit 2, unsupported backend/platform exits 3.
+- `published`: exit 0, complete content linked, file/directory sync completed.
+  Tmpfs remains volatile; sync success is not a blanket persistence guarantee.
+- `published_not_durable`: exit 1 and top-level `status=failed`, **but the output was
+  published**. The output path remains in `outputs`; directory durability is
+  unconfirmed. Inspect the destination, do not blindly retry or remove it.
+
+For `not_published`, sync-completion flags are null because the adapter does not know
+which pre-publication step failed. Parser/argument/input-policy initialization errors
+may use the generic error envelope without `publication`; publication was not
+attempted in those cases. Human-readable file mode emits a metadata summary and
+warnings/diagnostics instead of the content. A completion-report write failure after
+publication exits 1 and explicitly tells stderr that the output **was published**;
+it does not remove the file. If even stderr cannot be delivered or the process dies,
+callers must reconcile the destination rather than assume no publication.
+
+CLI tests cover CSV/TSV-route HTML output, XLSX CSV/TSV/HTML with metadata and warnings,
+collisions (including input/hardlink), symlinks, malformed input, missing formula
+caches, native non-Unicode names, paired flags, unsupported OS refusal, injected
+publication states/budgets, and completion delivery failure via `/dev/full`.
+The mandatory Linux CI job includes these successful native publication cases;
+unsupported hosts cannot silently satisfy that gate.

@@ -50,11 +50,11 @@ HTML 输出独立 UTF-8 文档、静态 CSP 与保留空白的表格样式；转
 
 ## 输出与错误
 
-无 `--json` 时 stdout 仅包含转换内容，警告/失败诊断走 stderr；`--json` 返回基础报告加 `conversion`：
+未指定输出文件时，无 `--json` 的 stdout 仅包含转换内容，警告/失败诊断走 stderr；`--json` 返回基础报告加 `conversion`：
 
 - 成功：`{format, sheet_name, range, row_count, column_count, value_policy, content}`。
 - 核心转换失败：`conversion=null`，无部分内容。参数、策略初始化和 JSON 序列化预算失败可能使用顶层错误信封，不含 conversion。
-- `outputs=[]`，无输出路径、覆盖或文件保存选项。shell 重定向由调用方负责，可能在程序开始前截断目标，切勿将目标指向输入文件。
+- 默认 stdout 模式中 `outputs=[]`。可选成对 `--output-root DIR --output LEAF` 启用[实验性 Linux 原子不覆盖文件保存](atomic-output.md)，文件模式保留转换元数据和警告、不含 content，增加明确发布/同步状态。shell 重定向由调用方负责，可能在程序开始前截断目标，切勿将目标指向输入文件。
 
 退出 2 用于参数/选择/畸形 XLSX；退出 3 包括不支持特性、`xlsx_missing_formula_cache`、`xlsx_formula_injection_risk`、`xlsx_unrepresentable_html`；预算/路径拒绝退出 4，I/O 退出 1。CLI 缺少工作表选择在打开输入前参数拒绝；核心直接调用缺选择时为 `xlsx_sheet_required/3`。
 
