@@ -29,6 +29,15 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
 - `crates/fileforge-core/src/container.rs` 中的容器测试
 
+## 可选 SHA-256 检查
+
+```sh
+cargo test --locked -p fileforge-core hash
+cargo test --locked -p fileforge-cli --test hash
+```
+
+`crates/fileforge-core/src/hash.rs` 覆盖空输入/abc/跨缓冲区已知向量、实际读取预算加 1 字节停止、读取失败不返回部分摘要或底层敏感错误、默认关闭和安全路径拒绝。CLI 测试在 `crates/fileforge-cli/tests/hash.rs`，检查 JSON/文本字段、缺省省略、失败退出码、inspect 专用参数和能力声明。这些测试不证明并发修改时获得稳定快照；详见[哈希契约](architecture.md#可选完整输入-sha-256)。
+
 ## 表格提取检查
 
 CSV/TSV 核心与 CLI 测试位于 `crates/fileforge-core/src/delimited.rs` 和 `crates/fileforge-cli/tests/extract.rs`。XLSX 核心与 CLI 测试位于 `crates/fileforge-core/src/xlsx.rs` 和 `crates/fileforge-cli/tests/xlsx.rs`。
@@ -39,6 +48,19 @@ cargo test --locked -p fileforge-cli --test xlsx
 ```
 
 XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命名空间前缀、稀疏坐标、公式缓存缺失/空字符串、共享跟随格先于锚点、跨表独立共享组、稀疏数组成员、缺失/重复共享锚点与范围冲突、公式组预算、合并范围 1024/1025 边界与重叠/反向/越界拒绝、合并区域不物化且保留从属值、数字格式声明/继承标志保留与样式索引/自定义 ID/计数预算检查、非法关系和坐标、CRC/长度、压缩流结束与尾随字节、XML/输入/解压与文本扩张预算。CLI 检查能力列表、JSON/文本输出、失败退出码、无部分工作簿、路径拒绝和输入不变。具体语义与预算见[XLSX 契约](xlsx-extraction.md)。这些测试不是完整 OOXML 验证、真实 Excel 文件兼容性认证或所有预算边界的穷举；Windows 仍需原生执行。
+
+## DOCX 正文子集检查
+
+核心测试位于 `crates/fileforge-core/src/docx.rs`，CLI 测试位于 `crates/fileforge-cli/tests/docx.rs`。
+
+```sh
+cargo test --locked -p fileforge-core docx
+cargo test --locked -p fileforge-cli --test docx
+```
+
+合成包覆盖 stored/deflated、Unicode/XML 转义、段落/表格顺序、格内多段落、空白、Markdown/HTML 文字转义、不支持内容和关系、CRC、DTD、深度/文本/块数预算及无部分文档。仓库另含 python-docx 生成的简单标题、Unicode 段落和 2×2 表格样本，保留其默认样式/编号/辅助部件作为生产器烟测，生成配方见 fixture 目录 README。该样本不是复杂 Word 文件兼容性认证。CLI 测试覆盖显式格式、能力查询、JSON/非 JSON 报告、错误退出码和路径策略。
+
+成功仅保证[存储正文子集契约](docx-extraction.md)，不证明可见文字完整、隐藏文字已剔除、列表标签已生成、Markdown 空白显示保真或完整 OOXML 有效。尚未穷举所有预算边界，平台验证仍以最终 CI 为准。
 
 ## 最小人工验收
 

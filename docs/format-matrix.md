@@ -25,7 +25,7 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 显式 CSV/TSV 表格提取
 
-`formats` 的 `extraction_formats` 列出 `csv`、`tsv` 和 `xlsx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_xlsx_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
+`formats` 的 `extraction_formats` 列出 `csv`、`tsv`、`xlsx` 和 `docx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_xlsx_docx_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
 
 | 提取方言 | 输入与解析 | 返回内容 | 限制 |
 | --- | --- | --- | --- |
@@ -45,3 +45,9 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 合并范围保留在 `sheet.merged_ranges`（空时省略），每张工作表最多 1024 个；拒绝重叠、反向/越界范围或声明计数不一致。仅记录范围，不填充、删除或更改单元格，也不重现合并显示。
 
 `workbook.number_format_metadata` 只保留数字格式声明和 cellXfs 索引映射（每工作簿各 4096 条 cellXfs/基础记录、1024 个自定义格式），检查索引/引用，不解析继承、行列默认值或区域设置，不生成有效样式或显示值，原数值/日期不变。
+
+## 显式 DOCX 正文子集提取
+
+`extract --format docx` 返回 Transitional DOCX 已存储正文的结构块、文本和有限 Markdown，按 XML 顺序读取段落和简单矩形表格。不是可见文本或渲染：样式继承未解析，继承的隐藏文字可能被包含，生成的列表编号/项目符号可能缺失。Markdown 转义源文字并使用 HTML 表格，渲染时空白可能归一化。
+
+直接隐藏/编号、修订、字段、链接、图片/对象、页眉页脚、脚注尾注、合并/嵌套表格等超出子集，整个提取失败，不返回部分文档。4 MiB 输入、32 MiB 总解压、10000 段落/顶层块、10000 格和 16 MiB CLI 输出限制；没有完整 OPC/OOXML 验证、转换或写文件。详见[DOCX 提取契约](docx-extraction.md)。

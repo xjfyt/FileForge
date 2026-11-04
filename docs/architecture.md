@@ -5,7 +5,7 @@
 ```text
 crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
         |
-crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV 与 XLSX 子集提取、单文件报告、只读规划、批量调度
+crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DOCX 子集提取、单文件报告、只读规划、批量调度
 ```
 
 当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
@@ -35,6 +35,22 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
 
+## 可选完整输入 SHA-256
+
+`inspect <input> --sha256` 对安全打开的同一普通文件句柄执行额外哈希遍历，默认关闭。核心接口为 `inspect_with_options(..., InspectOptions { sha256: true })`；原 `inspect`、`plan` 和 `batch` 路径不启用哈希，CLI 的 `--sha256` 也不接受在 `batch`、`plan` 或 `extract` 上使用。
+
+先完成原有探测；成功后 seek 到偏移 0，用固定 64 KiB 缓冲区读取至 EOF。SHA-256 覆盖这次遍历实际观察到的全部原始文件字节，包括 ZIP 容器本身，不是解压内容、工作表数据、文件名或文件系统属性的哈希。ZIP 元数据检查失败会直接拒绝，不继续提供“只算哈希”的替代路径。
+
+- `Policy::max_bytes` / `--max-bytes` 同时用于初始文件大小准入与哈希实际内容预算，默认 67108864 字节，可由用户调整；没有独立固定哈希上限。
+- 即使文件在元数据检查后增长，哈希遍历最多消费预算加 1 字节：额外字节只用于发现超限，不发布部分摘要。恰好达到预算后仍检查 EOF；空文件可成功产生标准空输入摘要。
+- 这是**额外读取**：`input.bytes_probed` 保留原探测计数，成功哈希的 `input.bytes_hashed` 单独计数。成功时两者之和表示两阶段读取量；拒绝时不会公布部分哈希计数。非 ZIP 探测额外至多 `min(8192, max_bytes)` 字节，ZIP 探测额外至多 4 MiB（包括重复区间与 descriptor）。因此 `--max-bytes` 不是整个 inspect 操作的总 I/O 上限。
+- 成功时 `input.sha256` 为 64 个字符的小写十六进制字符串，`input.bytes_hashed` 为实际计入摘要的字节数，并附加 `hash_source_not_snapshot` 警告。未启用或哈希失败时这两个字段省略，而非 null；不会返回部分摘要。
+- 超预算为 `security_rejected/4`；哈希读失败为 `hash_read_failed/1`，不直接暴露底层读错误文案；打开或 seek 等 I/O 失败为 I/O 错误。先前探测证据可能仍保留在失败报告中，须以整体 status/exit_code 判断结果。
+
+**哈希不是原子快照、文件格式验证、恶意内容扫描或来源真实性证明。** 同一句柄能固定已打开对象，不能阻止内容并发改写；`size_bytes`、探测证据、摘要可能来自不同内容版本，`bytes_hashed` 也可能不同于最初大小。该实现不检测/消除这种变化，也不保证文件存在某一瞬间的完整版本正好等于遍历所得字节序列。没有硬超时或取消，慢文件系统仍可能阻塞。要比较可信基线，调用方还须确保输入稳定并验证基线来源。
+
+`capabilities.hashing` 报告 `algorithms=["sha256"]`、`opt_in=true`、`command="inspect --sha256"`、`max_input_bytes="policy_max_bytes"`、`default_max_input_bytes=67108864`、`stable_snapshot=false`。人类可读输出附加摘要、字节数和非快照提示。输出文件仍为空，不改写输入。
+
 ## CSV/TSV 提取流程
 
 `extract <input> --format csv|tsv` 经同一 `Policy::open` 打开普通文件，但不复用前缀探测或 ZIP 检查。`delimited` 模块检查元数据后读取至 EOF，最多读取 `min(max_bytes, 4 MiB) + 1` 字节以发现超限；只接受严格 UTF-8，消耗开头 UTF-8 BOM，并按指定方言解析引号和记录。格式不从扩展名或内容猜测。
@@ -49,6 +65,12 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 报告增加 `workbook` 而非 CSV/TSV 的 `table`。成功为 `engine=fileforge-xlsx-subset`、`evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`；公式文本与缓存值分开，共享/数组关系由可选 `formula_metadata` 和工作表 `array_formulas` 保留，不展开缺失格或翻译共享引用；可选 `merged_ranges` 仅保留合并边界，不填充/改写格；可选 `number_format_metadata` 保存数字格式声明并校验索引，不解析继承或显示值，`calculation_performed=false`，缓存新鲜度为 unknown。失败不返回部分工作簿。该路径不是完整 OOXML 验证，也没有进程隔离或硬超时，详细字段、预算与拒绝范围见[XLSX 契约](xlsx-extraction.md)。
 
+## DOCX 提取流程
+
+`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和关系工具，再由 `docx` 模块检查受限正文结构。输出 `document.blocks/text/markdown`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
+
+语义为 XML 顺序的已存储正文，不是可见文本：不解析样式继承，可能包含继承的隐藏文字，生成的列表标签可能缺失。只支持段落和简单矩形表格，复杂内容整体拒绝；Markdown 空白不保证显示保真。辅助 XML 仅检查有限语法/关系，不提供完整 OPC/OOXML 验证。非 JSON CLI 输出限制说明后附 JSON 报告，不是纯 Markdown 导出。仍在主进程执行，无隔离、硬超时或输出文件。详见[DOCX 契约](docx-extraction.md)。
+
 ## 批量流程
 
 `batch` 接收显式路径列表和工作线程数。输入数限制为 1–1024，请求线程数为 1–32，实际线程数为 `min(jobs, inputs.len())`。线程通过原子计数领取输入，结束后按输入索引排序。重复路径会被重复处理，不去重、不递归、不展开通配符（shell 自己的展开除外）。
@@ -59,7 +81,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `schema_version` 当前为字符串 `"1.0"`，属于发布前协议，尚不承诺稳定兼容。消费者应容忍新增字段，不应把 `duration_ms`、任务 ID 或平台相关错误文案写死在快照中。
 
-下表中的提取字段默认指 CSV/TSV；XLSX 采用上节专用值。
+下表中的提取字段默认指 CSV/TSV；XLSX/DOCX 采用上节专用值。
 
 | 单文件字段 | 当前语义 |
 | --- | --- |
@@ -68,6 +90,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 | `input.path` | 调用方提供的输入路径；有效 UTF-8 为字符串，Unix 非 UTF-8 使用无损编码对象，见下文 |
 | `input.size_bytes` | 读取到的文件大小，未获得时为 null |
 | `input.bytes_probed` | 探测累计读取量含 ZIP 重复区间：非 ZIP 最多 8192，ZIP 最多 4 MiB；提取为实际已读字节数（包括 I/O 失败前的数据），最多输入预算加 1 |
+| `input.sha256` / `input.bytes_hashed` | 仅可选 SHA-256 成功时出现；完整输入遍历的摘要与字节数，不包含探测读取量 |
 | `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
 | `input.evidence` | 探测非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers`；提取成功为 `explicit_dialect_full_utf8_parse` |
 | `outputs` | 空数组，当前不写输出 |

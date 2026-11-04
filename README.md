@@ -1,17 +1,20 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格与 XLSX 子集结构化提取；不是已完成的文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A：只读探测与转换规划骨架**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取与 DOCX 已存储正文子集提取；不是已完成的文件转换器。
 
 ## 当前能做什么
 
 - 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
+- 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 接受转换规划请求，明确返回 `unsupported`，不创建输出。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
+
+- 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本及有限 Markdown；不解析样式继承、可见性或列表标签，不支持的内容使整个提取失败。
 
 **尚未实现：** 任何格式转换、媒体解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
@@ -49,7 +52,8 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
 | `extract <input> --format xlsx` | 提取受限 XLSX 的已存储工作表数据 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
-| `inspect <input>` | 探测一个普通文件 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
+| `extract <input> --format docx` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
+| `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
 | `plan <input> --to <format>` | 探测并报告缺少转换引擎 | 目标字符串原样记录，不做格式枚举校验 |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
@@ -57,16 +61,24 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 
 | 退出码 | 含义 |
 | --- | --- |
-| `0` | 探测、表格提取或能力/格式查询成功；探测成功不表示文件有效 |
+| `0` | 探测、子集提取或能力/格式查询成功；探测成功不表示文件有效 |
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数、批量边界或提取语法错误 |
-| `3` | 输入探测成功，但没有转换引擎；或 CSV/TSV 输入不是有效 UTF-8、XLSX 特性不受支持 |
+| `3` | 输入探测成功，但没有转换引擎；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
 | `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 
-提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)和[XLSX 子集提取](docs/xlsx-extraction.md)。
+提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿/文档；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)、[XLSX 子集提取](docs/xlsx-extraction.md)和[DOCX 正文子集提取](docs/docx-extraction.md)。
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
+
+## 可选 SHA-256
+
+```sh
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt --sha256
+```
+
+仅 `inspect` 支持此开关；默认探测仍不读取全文。哈希成功时增加 `input.sha256`（小写十六进制）和 `input.bytes_hashed`；失败或未启用时省略。哈希遍历从头到 EOF，实际内容上限为 `--max-bytes`（默认 64 MiB），另最多读取 1 字节发现超限；原有探测读取量额外计入 I/O，不在此预算内。输入并发改写可能使大小、探测和哈希不同步。完整契约见[架构文档](docs/architecture.md#可选完整输入-sha-256)。
 
 ## 开发检查
 
@@ -84,6 +96,7 @@ cargo test --workspace --locked
 - [格式能力矩阵](docs/format-matrix.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
 - [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
+- [DOCX 存储正文、Markdown 与限制](docs/docx-extraction.md)
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)

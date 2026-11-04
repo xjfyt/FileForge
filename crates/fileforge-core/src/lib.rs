@@ -1,6 +1,8 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
 mod container;
 pub mod delimited;
+pub mod docx;
+mod hash;
 pub mod output;
 #[cfg(windows)]
 mod windows;
@@ -151,6 +153,10 @@ pub struct Input {
     pub path: PathBuf,
     pub size_bytes: Option<u64>,
     pub bytes_probed: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_hashed: Option<u64>,
     pub detected_format: Option<Format>,
     pub evidence: Option<&'static str>,
 }
@@ -182,6 +188,8 @@ impl Report {
                 path: path.to_owned(),
                 size_bytes: None,
                 bytes_probed: 0,
+                sha256: None,
+                bytes_hashed: None,
                 detected_format: None,
                 evidence: None,
             },
@@ -351,7 +359,17 @@ fn open_confined(_root: &Path, _relative: &Path) -> Result<File, Error> {
     ))
 }
 
+/// Full-input hashing is opt-in and bounded by `Policy::max_bytes`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InspectOptions {
+    pub sha256: bool,
+}
+
 pub fn inspect(policy: &Policy, path: &Path) -> Report {
+    inspect_with_options(policy, path, InspectOptions::default())
+}
+
+pub fn inspect_with_options(policy: &Policy, path: &Path, options: InspectOptions) -> Report {
     let start = Instant::now();
     let mut report = Report::new(path);
     let result = (|| -> Result<(), Error> {
@@ -381,6 +399,17 @@ pub fn inspect(policy: &Policy, path: &Path) -> Report {
             report.warnings.push(Diagnostic { code: "not_validated".into(), message: "Prefix detection only; file structure and full text encoding are not validated.".into() });
         }
         report.input.detected_format = Some(format);
+        if options.sha256 {
+            use std::io::{Seek, SeekFrom};
+            file.seek(SeekFrom::Start(0)).map_err(Error::io)?;
+            let (digest, bytes_hashed) = hash::sha256_bounded(&mut file, policy.max_bytes)?;
+            report.input.sha256 = Some(digest);
+            report.input.bytes_hashed = Some(bytes_hashed);
+            report.warnings.push(Diagnostic {
+                code: "hash_source_not_snapshot".into(),
+                message: "SHA-256 covers the bytes observed during the bounded hash read, not an atomic snapshot. Concurrent source changes may make detection, size metadata and digest inconsistent.".into(),
+            });
+        }
         Ok(())
     })();
     if let Err(e) = result {

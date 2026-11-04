@@ -8,6 +8,10 @@
 - **支持**：基线中有明确的有限实现；仅表示所列范围，不等于整个阶段验收通过。**部分**：只覆盖原要求的一部分。**未交付**：主 CLI/产品没有该能力。**阻塞**：推进或验收依赖尚缺的引擎、输出执行、安全或质量前提，并非声称存在外部权限故障。**未验证**：缺少对应范围的执行证据。
 - 后续验收须记录新提交 SHA、命令、平台、退出码、测试结果及可复核产物；本页不会随工作区或 HEAD 变化自动成为新版本验收报告。
 
+## 基线之后的实现提示（非新验收结论）
+
+当前工作区新增的 DOCX 已存储正文子集由[独立契约](docx-extraction.md)说明，不属于下文固定 SHA 的验收。它不是可见文本、完整 Office 提取或 AnyDoc 引擎集成，也不使 B 阶段整体完成；须在最终提交上另记测试与平台证据。
+
 ## A：CLI 骨架与协议 — 部分，未整体通过
 
 - [x] **支持：Rust workspace 与 fileforge binary、clap、help/version/capabilities/formats。** 证据：`Cargo.toml`、`crates/fileforge-cli/src/main.rs`、`crates/fileforge-cli/tests/cli.rs`。

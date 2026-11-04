@@ -174,23 +174,23 @@ fn ns(r: ResolveResult<'_>) -> Result<String, Error> {
     }
 }
 #[derive(Debug)]
-struct Node {
-    namespace: String,
-    name: String,
-    attrs: BTreeMap<(String, String), String>,
-    text: String,
-    children: Vec<Node>,
+pub(crate) struct Node {
+    pub(crate) namespace: String,
+    pub(crate) name: String,
+    pub(crate) attrs: BTreeMap<(String, String), String>,
+    pub(crate) text: String,
+    pub(crate) children: Vec<Node>,
 }
 impl Node {
-    fn attr(&self, name: &str) -> Option<&str> {
+    pub(crate) fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .get(&(String::new(), name.into()))
             .map(String::as_str)
     }
-    fn required(&self, name: &str) -> Result<&str, Error> {
+    pub(crate) fn required(&self, name: &str) -> Result<&str, Error> {
         self.attr(name).ok_or_else(invalid)
     }
-    fn is(&self, namespace: &str, name: &str) -> bool {
+    pub(crate) fn is(&self, namespace: &str, name: &str) -> bool {
         self.namespace == namespace && self.name == name
     }
     fn child(&self, name: &str) -> Result<Option<&Node>, Error> {
@@ -213,7 +213,7 @@ fn xml_bytes(retained: &mut usize, additional: usize) -> Result<(), Error> {
 fn xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
-fn xml(bytes: &[u8]) -> Result<Node, Error> {
+pub(crate) fn xml(bytes: &[u8]) -> Result<Node, Error> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| unsupported("Only UTF-8 XML is supported"))?;
     if text.chars().any(|c| !xml_char(c)) {
@@ -358,7 +358,7 @@ fn add_text(stack: &mut [Node], text: &str) -> Result<(), Error> {
     }
     Ok(())
 }
-fn structural(node: &Node) -> Result<(), Error> {
+pub(crate) fn structural(node: &Node) -> Result<(), Error> {
     if !node.text.trim().is_empty() {
         return Err(invalid());
     }
@@ -403,11 +403,11 @@ fn resolve(base: &str, target: &str) -> Result<String, Error> {
     }
     Ok(pieces.join("/"))
 }
-struct Relation {
-    kind: String,
-    target: String,
+pub(crate) struct Relation {
+    pub(crate) kind: String,
+    pub(crate) target: String,
 }
-fn relationships(
+pub(crate) fn relationships(
     node: &Node,
     base: &str,
     parts: &BTreeMap<String, Vec<u8>>,
@@ -450,7 +450,7 @@ fn relationships(
     }
     Ok(result)
 }
-fn content_types(node: &Node) -> Result<BTreeMap<String, String>, Error> {
+pub(crate) fn content_types(node: &Node) -> Result<BTreeMap<String, String>, Error> {
     if !node.is(TYPES, "Types") {
         return Err(invalid());
     }
@@ -483,7 +483,7 @@ fn content_types(node: &Node) -> Result<BTreeMap<String, String>, Error> {
     }
     Ok(result)
 }
-fn part_xml(parts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Node, Error> {
+pub(crate) fn part_xml(parts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Node, Error> {
     xml(parts.get(name).ok_or_else(invalid)?)
 }
 fn rich_text(node: &Node) -> Result<String, Error> {
@@ -842,7 +842,7 @@ fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
         }
     }
 }
-fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+pub(crate) fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     crate::container::inspect(&mut Cursor::new(bytes), bytes.len() as u64, &mut 0)?;
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
     let mut parts = BTreeMap::new();
