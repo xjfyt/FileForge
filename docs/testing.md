@@ -116,3 +116,9 @@ python -O tests/corpus/corpus.py --binary target/debug/fileforge --timeout 15 --
 语料说明与生成来源见[corpus README](../tests/corpus/README.md)；[CI](../.github/workflows/ci.yml)对 Linux/macOS/Windows 运行该 harness，Windows 使用 fileforge.exe。负对照检查 harness 本身，不以 Python assert 代替验收。单机通过不等于其他平台通过。
 
 实验性监督器另在 `experiments/extraction-supervisor` 中执行 `cargo fmt --check`、`cargo clippy --locked --all-targets -- -D warnings` 和 `cargo test --locked`；可信 fixture 生命周期测试与沙箱前置条件探测不代表已将不可信输入隔离接入主 CLI，具体限制见[实验说明](../experiments/extraction-supervisor/README.md)。
+
+## Windows NTFS 输出：原生验收待完成
+
+Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占共享、错误/panic 清理、冲突、junction 拒绝、UTF-16 名称、固定目录句柄、并发发布与未知状态。Windows 交叉编译不能验证这些运行时行为。新增 Windows 原生 CI 必须在 NTFS 上实际运行输出核心/CLI 测试；未获得日志前不得声明通过。
+
+确认链接的预期结果为 PublishedNotDurable（CLI 退出 1，但 published=true 且摘要保留），不是失败后自动重试。PublicationUnknown 必须保持 published/bytes_published=null、无摘要、无输出路径成功声明，并要求先核对目标。暂存有名称、delete-on-close、文件继承目录 ACL，测试不能偷换为 Linux 无名暂存或 0600 保证。详见[输出契约](atomic-output.md)。

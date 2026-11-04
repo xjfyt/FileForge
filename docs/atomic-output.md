@@ -1,11 +1,13 @@
 # Experimental atomic output publication
 
-`fileforge_core::output::OutputRoot` is a reusable **Linux-only library primitive**,
+`fileforge_core::output::OutputRoot` is a reusable **experimental Linux / Windows local-NTFS library primitive**,
 used by opt-in `convert --output-root DIR --output LEAF`. It is not a conversion
-engine. Existing stdout conversion remains the default; `plan` still creates no output. Windows,
+engine. Existing stdout conversion remains the default; `plan` still creates no output.
 macOS and other operating systems return `Unsupported`; there is no unsafe fallback.
+Windows implementation is present but native NTFS tests/CI are still pending.
+Cross-compilation is not runtime acceptance.
 
-## Contract and mechanism
+## Linux contract and mechanism
 
 - Open an existing root directory component-by-component using directory handles,
   `O_DIRECTORY`, `O_NOFOLLOW` and `O_CLOEXEC`. Reject `..` and NUL. Do not canonicalize
@@ -24,7 +26,7 @@ macOS and other operating systems return `Unsupported`; there is no unsafe fallb
 - After linking, `fsync` the root directory. Callback errors or unwinding panics
   before linking drop the unnamed inode; no named partial output is left behind.
 
-## Required platform support and fail-closed behavior
+## Linux required platform support and fail-closed behavior
 
 The root must report the filesystem magic of Linux ext-family, XFS, Btrfs or tmpfs.
 Network filesystems, FUSE, overlayfs and unknown filesystems are deliberately rejected;
@@ -43,13 +45,50 @@ unprivileged publication therefore fails there. Other environments may return
 `EPERM`/`ENOENT` at publication. Do not add privileges to work around failure. CI must
 exercise this behavior on its actual kernel; broader support remains unverified.
 
+## Windows local-NTFS mechanism and pending acceptance
+
+Windows opens the existing drive-letter root component-by-component using held
+handles, rejects UNC/reparse roots and ancestors, and validates local disk device
+characteristics plus the NTFS filesystem name. Mapped remote drives and other
+filesystems are refused; a drive letter alone is not evidence of locality.
+Destination names are single native UTF-16 leaves, with the existing Windows
+ADS/device-name/trailing-dot-or-space and ambiguous-path restrictions.
+
+Unlike Linux O_TMPFILE, staging **has a visible random name** in the trusted root:
+`.fileforge-<uuid>.tmp`. It is created exclusively with sharing disabled and
+delete-on-close. Publication and cleanup use the held file/directory handles,
+never reopen the staging pathname. Returning a callback error or unwinding closes
+the staging handle; no named final partial artifact is intentionally published.
+This is not an unnamed-staging guarantee or isolation from privileged/same-process
+actors. Windows files inherit the trusted directory ACL; there is no Unix 0600
+privacy promise or ACL-hardening step. Choose the root and its ACL accordingly.
+
+After content write, flush and file synchronization, FileLinkInformation creates a
+no-replace link from the held file to the requested leaf. Closing the staging
+handle removes the staging link, retaining the final link. A recognized collision
+or explicit rejection returns NotPublished. An unrecognized publication status
+returns PublicationUnknown rather than assuming that linking failed.
+
+**Every confirmed Windows link returns PublishedNotDurable**, even when all
+implemented steps succeeded: directory durability is not verified. Consequently
+the CLI returns exit 1/status failed with published=true, bytes/digest and an
+unconfirmed-durability receipt. This is not a reason to retry or delete the file.
+Do not present the Windows path as fully durable success. No elevation, alternate
+filesystem, copy or overwrite fallback is attempted.
+
+The implementation has native test cases, but these have not yet run on Windows.
+Native local-NTFS CI must establish link lifetime, delete-on-close cleanup,
+collisions, exclusive sharing, reparse refusal and failure-state behavior before
+claiming runtime support is validated.
+
 ## Error and durability semantics
 
 `PublishError::NotPublished` means this operation did not create the final name;
 another writer may still own that name. `PublishedNotDurable` means linking succeeded
-but directory sync failed: the complete output was published, and must **not** be
-blindly retried or removed. Removal would race with other writers. The API never
-claims rollback after publication. There is no multi-file transaction.
+but directory sync failed or was not verified (the Windows backend): the complete output was published, and must **not** be
+blindly retried or removed. Removal would race with other writers. `PublicationUnknown` means a final link may exist but its outcome could not be
+established. Reconcile the requested destination; do not retry or delete based on
+that result. The API never claims rollback after publication. There is no multi-file transaction.
 
 Success means the required sync syscalls succeeded, not proof against broken
 hardware, hostile filesystem implementations or catastrophic storage failures.
@@ -73,8 +112,8 @@ this API cannot protect data from a principal with those filesystem permissions.
 No nested output paths, permission preservation, executable output, overwrite,
 backup, cancellation, byte quota, timeout or decoder sandbox is provided. Callers
 must bound their output production and must not treat this primitive as extraction
-containment. Windows reparse-safe handle-relative no-replace publication needs a
-separately reviewed implementation and native tests before it can be enabled.
+containment. The Windows local-NTFS implementation still requires native tests before runtime
+support can be claimed; macOS and other platforms remain unsupported.
 
 ## Artifact SHA-256 receipts
 
@@ -89,7 +128,8 @@ The digest appears only for `published` and `published_not_durable`, including t
 human-readable file receipt. The latter still exits 1: a digest identifies the
 complete published bytes but does not confirm directory durability. Conversion,
 metadata-budget, collision, unsupported-backend and other pre-publication failures
-have no digest. A file-content write/flush/sync failure before linking likewise has
+have no digest. PublicationUnknown also omits the digest: prepared bytes do not
+prove what was published. A file-content write/flush/sync failure before linking likewise has
 none. A completion-report write failure **after** publication does not undo the
 file or change the publication outcome; reconcile the destination before retrying.
 
@@ -103,7 +143,7 @@ Native Linux tests cover complete publication and absence of staging names, 0600
 permissions, existing-file/directory/symlink collisions, invalid target names,
 symlink root rejection, callback failure and panic cleanup, root pathname replacement
 during writing, concurrent publishers (exactly one winner), and injected file-sync,
-link and post-publication directory-sync failures. Non-Linux builds test refusal.
+link and post-publication directory-sync failures. Windows has separate native tests pending execution; other platforms test refusal.
 These tests do not simulate power loss or validate every allowlisted filesystem.
 
 Reference: [open(2), O_TMPFILE](https://man7.org/linux/man-pages/man2/open.2.html),
@@ -129,7 +169,7 @@ seven tests passing and no skips; no remote supported-kernel CI run has been ver
 ## Opt-in CLI file output
 
 ```sh
-# The trusted output directory must already exist on a supported Linux backend.
+# The trusted output directory must exist on a supported backend; Windows runtime validation is pending.
 fileforge --root ./inputs --json convert table.csv --format csv --to html --output-root ./outputs --output table.html
 fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 1 --to csv --output-root ./outputs --output table.csv
 ```
@@ -140,9 +180,12 @@ format pairs. The input root and output root are separate, explicitly selected
 capabilities. Choose a trusted existing output directory; do not grant access to an
 untrusted tree. Neither missing directories nor nested leaf paths are created.
 Existing destinations, including the input itself, hardlinks, directories and
-symlinks, are never replaced. Windows/macOS refuse file publication; their existing
-stdout conversion remains available. Runtime availability is not implied by Linux
-compilation or capabilities discovery: the actual root/kernel/backend must work.
+symlinks, are never replaced. Windows local-NTFS publication is implemented but
+native validation is pending; macOS remains refused. Stdout conversion remains
+available. Runtime availability is not implied by compilation or capabilities
+discovery: the actual root/kernel/backend must work. Current CLI capability
+advertising remains Linux-only pending Windows native CI acceptance; it must not
+be read as a Windows validation result.
 
 The complete content must pass conversion and its original raw-output budget before
 publication. The adapter then serializes and bounds **all possible metadata-only
@@ -167,9 +210,15 @@ path encoding. `duration_ms` remains the conversion duration, not fsync elapsed 
   Tmpfs remains volatile; sync success is not a blanket persistence guarantee.
 - `published_not_durable`: exit 1 and top-level `status=failed`, **but the output was
   published**. The output path remains in `outputs`; directory durability is
-  unconfirmed. Inspect the destination, do not blindly retry or remove it.
+  unconfirmed. This is the normal confirmed Windows publication result. Inspect
+  the destination, do not blindly retry or remove it.
+- `publication_unknown`: exit 1/status failed; `published`, `bytes_published` and
+  sync-completion fields are null, `durability=unknown`, `outputs=[]` and no sha256.
+  `requested_destination` retains the requested native path for reconciliation.
+  Empty outputs here does not mean no file exists. Do not retry or delete it.
 
-For `not_published`, sync-completion flags are null because the adapter does not know
+Receipts identify `backend=linux_atomic_no_replace` or
+`windows_ntfs_atomic_no_replace`. For `not_published`, sync-completion flags are null because the adapter does not know
 which pre-publication step failed. Parser/argument/input-policy initialization errors
 may use the generic error envelope without `publication`; publication was not
 attempted in those cases. Human-readable file mode emits a metadata summary and

@@ -59,7 +59,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 - stdout JSON 转换成功：顶层 `output_sha256` 与 `html` 或 `conversion.content` 一起返回。校验时先解析 JSON，再对该内容字符串的 UTF-8 字节哈希，不对整份 JSON 或屏幕显示文本哈希。转换或 JSON 预算失败省略字段。
 - 原始 stdout：内容字节不增加摘要或额外换行；完整 write 和 flush 成功后，stderr 才输出 `Output SHA-256: <hex>`。内容写入/flush 失败不发送这条成功确认。stderr 自己失败时不能假定内容也未写出。
-- 实验性文件保存：`publication.sha256` 仅在 `published` 或 `published_not_durable` 回执中出现，文本回执也显示摘要；内容由同一预备 UTF-8 字节发布，不重新按路径打开文件计算。转换、预算、目标冲突、写入、文件同步或链接等未发布失败均无摘要。`published_not_durable` 虽退出 1，完整文件已发布，所以保留摘要；它不能消除目录同步失败的不确定性。
+- 实验性文件保存：`publication.sha256` 仅在 `published` 或 `published_not_durable` 回执中出现，文本回执也显示摘要；内容由同一预备 UTF-8 字节发布，不重新按路径打开文件计算。转换、预算、目标冲突、写入、文件同步或链接等未发布失败均无摘要。`published_not_durable` 虽退出 1，完整文件已发布，所以保留摘要；Windows 确认发布总返回此状态，因为未验证目录持久性。`publication_unknown` 省略摘要、published/bytes_published 为 null、outputs 为空，但不能推断目标不存在；核对前不能重试或删除。
 
 摘要是精确产物标识，不是签名、来源认证、格式有效性/安全性证明、源文件稳定快照或持久性保证；也不证明返回后目标仍未被他人修改。可与可信基线或随后读取的产物比较，但基线和读取身份需另行验证。
 

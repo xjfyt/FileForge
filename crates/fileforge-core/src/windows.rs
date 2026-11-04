@@ -25,7 +25,7 @@ use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, OBJ_CASE_INSENSITIVE
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-fn name_units(name: &OsStr) -> Result<Vec<u16>, Error> {
+pub(crate) fn name_units(name: &OsStr) -> Result<Vec<u16>, Error> {
     let units: Vec<u16> = name.encode_wide().collect();
     // Colon rejects alternate data streams. Reject ambiguous Win32 spellings
     // even though NT-relative opens do not apply ordinary DOS normalization.

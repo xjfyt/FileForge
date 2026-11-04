@@ -51,6 +51,18 @@ jobs:
           cargo test -p fileforge-cli --locked --test file_output -- --nocapture
           cargo test -p fileforge-cli --locked --test xlsx xlsx_file_outputs -- --nocapture
 
+  atomic-output-windows:
+    name: Experimental atomic output (native Windows NTFS)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Require no-replace publication and exclusive staging cleanup
+        run: cargo test -p fileforge-core --locked output::windows:: -- --nocapture
+
   extraction-supervisor-linux:
     name: Experimental extraction supervisor (trusted fixtures only)
     runs-on: ubuntu-latest

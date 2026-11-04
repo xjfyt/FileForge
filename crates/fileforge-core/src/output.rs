@@ -1,4 +1,4 @@
-//! Experimental, Linux-only atomic no-replace output publication.
+//! Experimental, handle-relative atomic no-replace output publication.
 //!
 //! Used by opt-in CLI conversion file output. See `docs/atomic-output.md` for
 //! the threat model, supported filesystem requirements, and durability limits.
@@ -10,7 +10,7 @@ use std::path::Path;
 /// directory, even if its original pathname is subsequently replaced.
 #[derive(Debug)]
 pub struct OutputRoot {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     directory: std::fs::File,
 }
 
@@ -20,10 +20,15 @@ pub struct OutputRoot {
 pub enum PublishError {
     NotPublished(io::Error),
     PublishedNotDurable(io::Error),
+    /// Publication may have happened. Reconcile before retrying; never remove it.
+    PublicationUnknown(io::Error),
 }
 impl fmt::Display for PublishError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PublicationUnknown(error) => {
+                write!(f, "output publication outcome unknown: {error}")
+            }
             Self::NotPublished(error) => write!(f, "output not published: {error}"),
             Self::PublishedNotDurable(error) => {
                 write!(
@@ -37,7 +42,9 @@ impl fmt::Display for PublishError {
 impl std::error::Error for PublishError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotPublished(error) | Self::PublishedNotDurable(error) => Some(error),
+            Self::NotPublished(error)
+            | Self::PublishedNotDurable(error)
+            | Self::PublicationUnknown(error) => Some(error),
         }
     }
 }
@@ -51,23 +58,31 @@ impl OutputRoot {
         {
             linux::open_root(path).map(|directory| Self { directory })
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            windows::open_root(path).map(|directory| Self { directory })
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = path;
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "atomic output publication is implemented only for Linux",
+                "atomic output publication is implemented only for Linux and Windows",
             ))
         }
     }
 
     /// Write privately, flush and fsync the data, then atomically create `name`
     /// without replacing any existing entry (including a dangling symlink).
-    /// Finally fsync the directory. The callback cannot access the staging file
-    /// handle. Callback errors/panics leave no named temporary file.
+    /// Linux finally fsyncs the directory. Windows reports PublishedNotDurable
+    /// after linking because directory durability is not confirmed. The callback
+    /// cannot access the staging handle. Callback errors/panics close staging.
+    /// Linux staging is unnamed; Windows staging is exclusively held and deleted
+    /// on close. An unknown publication outcome must be reconciled, not retried.
     ///
     /// Only a single normal leaf name is accepted; subdirectories, separators,
-    /// NUL, `.` and `..` are rejected. The new file has mode 0600, subject to umask.
+    /// NUL, `.` and `..` are rejected. Linux files have mode 0600, subject to umask;
+    /// Windows files inherit the trusted output directory's ACL.
     pub fn publish<F>(&self, name: &Path, write: F) -> Result<(), PublishError>
     where
         F: FnOnce(&mut dyn Write) -> io::Result<()>,
@@ -76,16 +91,23 @@ impl OutputRoot {
         {
             linux::publish(&self.directory, name, write)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        {
+            windows::publish(&self.directory, name, write)
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (name, write);
             Err(PublishError::NotPublished(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "atomic output publication is implemented only for Linux",
+                "atomic output publication is implemented only for Linux and Windows",
             )))
         }
     }
 }
+
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -442,7 +464,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(any(target_os = "linux", windows))))]
 mod unsupported_tests {
     use super::*;
     #[test]

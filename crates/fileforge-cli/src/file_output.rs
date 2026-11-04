@@ -11,16 +11,18 @@ enum Outcome {
     ConversionFailed,
     Published,
     PublishedNotDurable,
+    PublicationUnknown,
     Collision,
     InvalidTarget,
     Unsupported,
     IoError,
 }
 impl Outcome {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::ConversionFailed,
         Self::Published,
         Self::PublishedNotDurable,
+        Self::PublicationUnknown,
         Self::Collision,
         Self::InvalidTarget,
         Self::Unsupported,
@@ -32,7 +34,8 @@ impl Outcome {
     fn diagnostic(self) -> Option<(&'static str, &'static str, u8)> {
         match self {
             Self::ConversionFailed | Self::Published => None,
-            Self::PublishedNotDurable => Some(("output_published_not_durable", "The complete output was published, but directory sync failed. Durability is unconfirmed; do not blindly retry or delete the destination.", 1)),
+            Self::PublishedNotDurable => Some(("output_published_not_durable", "The complete output was published, but directory durability could not be confirmed. Durability is unconfirmed; do not blindly retry or delete the destination.", 1)),
+            Self::PublicationUnknown => Some(("output_publication_unknown", "Publication outcome is unknown; the complete destination may exist. Reconcile the destination before any further action. Do not retry or delete the destination based on this result.", 1)),
             Self::Collision => Some(("output_exists", "The destination already exists. It was not overwritten; no new output was published.", 1)),
             Self::InvalidTarget => Some(("invalid_output_path", "Output requires an existing root without parent traversal and a single normal leaf name without separators or NUL. No output was published.", 2)),
             Self::Unsupported => Some(("output_unsupported", "Experimental output publication is unavailable on this platform or filesystem. No fallback or output was created.", 3)),
@@ -44,6 +47,7 @@ fn classify(result: Result<(), PublishError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Published,
         Err(PublishError::PublishedNotDurable(_)) => Outcome::PublishedNotDurable,
+        Err(PublishError::PublicationUnknown(_)) => Outcome::PublicationUnknown,
         Err(PublishError::NotPublished(e)) => match e.kind() {
             io::ErrorKind::AlreadyExists => Outcome::Collision,
             io::ErrorKind::InvalidInput => Outcome::InvalidTarget,
@@ -58,15 +62,25 @@ pub(super) struct Completion {
     summary: String,
     exit_code: u8,
     published: bool,
+    publication_unknown: bool,
 }
 impl Completion {
     pub(super) fn emit(self, as_json: bool) -> io::Result<u8> {
+        self.emit_to(as_json, &mut io::stdout().lock())
+    }
+    fn emit_to(self, as_json: bool, output: &mut dyn Write) -> io::Result<u8> {
         let result = if as_json {
-            io::stdout().lock().write_all(&self.encoded)
+            output.write_all(&self.encoded)
         } else {
-            writeln!(io::stdout().lock(), "{}", self.summary)
+            writeln!(output, "{}", self.summary)
         };
+        let result = result.and_then(|()| output.flush());
         if let Err(error) = result {
+            if self.publication_unknown {
+                return Err(io::Error::other(format!(
+                    "Publication outcome remains unknown, and the completion report could not be written ({error}). Do not retry or delete the destination; reconcile it first. {}", self.summary
+                )));
+            }
             if self.published {
                 return Err(io::Error::other(format!(
                     "Output was published, but the completion report could not be written ({error}). Do not blindly retry; inspect the destination. {}", self.summary
@@ -127,8 +141,11 @@ where
     for outcome in Outcome::ALL {
         let mut value = base.clone();
         let published = outcome.published();
+        let unknown = matches!(outcome, Outcome::PublicationUnknown);
         let synced = matches!(outcome, Outcome::Published);
-        let state = if synced {
+        let state = if unknown {
+            "publication_unknown"
+        } else if synced {
             "published"
         } else if published {
             "published_not_durable"
@@ -137,13 +154,14 @@ where
         };
         value["publication"] = json!({
             "experimental": true,
-            "backend": "linux_atomic_no_replace",
+            "backend": if cfg!(windows) { "windows_ntfs_atomic_no_replace" } else { "linux_atomic_no_replace" },
             "state": state,
-            "published": published,
+            "published": if unknown { None } else { Some(published) },
+            "requested_destination": destinations[0],
             "file_sync_completed": if published { Some(true) } else { None },
             "directory_sync_completed": if published { Some(synced) } else { None },
-            "durability": if synced { "sync_completed_not_a_persistence_guarantee" } else if published { "unconfirmed" } else { "not_applicable" },
-            "bytes_published": if published { bytes } else { 0 },
+            "durability": if synced { "sync_completed_not_a_persistence_guarantee" } else if published { "unconfirmed" } else if unknown { "unknown" } else { "not_applicable" },
+            "bytes_published": if unknown { None } else { Some(if published { bytes } else { 0 }) },
             "overwrite": false,
             "destination_identity": "opened_directory_handle_not_current_pathname"
         });
@@ -163,7 +181,16 @@ where
                 .expect("Report diagnostics array")
                 .push(json!({"code":code,"message":message}));
         }
-        let mut summary = format!("Output: {state}. Bytes published: {}. Experimental Linux atomic no-replace publication. Sync success does not guarantee persistence on volatile storage.", if published { bytes } else { 0 });
+        let bytes_summary = if unknown {
+            "unknown".into()
+        } else {
+            (if published { bytes } else { 0 }).to_string()
+        };
+        let mut summary = format!("Output: {state}. Bytes published: {bytes_summary}. Experimental atomic no-replace publication. Sync success does not guarantee persistence on volatile storage.");
+        summary.push_str(&format!(
+            "\nRequested destination (path may have changed): {}",
+            destinations[0]
+        ));
         if published {
             if let Some(digest) = &digest {
                 summary.push_str(&format!("\nOutput SHA-256: {digest}"));
@@ -194,6 +221,7 @@ where
                 summary: "security_rejected: file completion metadata exceeds budget; no output published".into(),
                 exit_code: 4,
                 published: false,
+                publication_unknown: false,
             });
         };
         completions.push(Completion {
@@ -201,6 +229,7 @@ where
             summary,
             exit_code: value["exit_code"].as_u64().unwrap_or(1) as u8,
             published,
+            publication_unknown: unknown,
         });
     }
     let outcome = if conversion_ok {
@@ -305,6 +334,194 @@ mod tests {
             }
             assert!(!String::from_utf8_lossy(&completion.encoded).contains("PRIVATE_CONTENT"));
         }
+    }
+    #[test]
+    fn unknown_publication_never_claims_absence_or_digest() {
+        for as_json in [true, false] {
+            let completion = prepare_and_publish(
+                report(),
+                Some("PRIVATE_CONTENT"),
+                json!({"format":"html"}),
+                Path::new("root"),
+                Path::new("out"),
+                100,
+                100_000,
+                |_, _, _| {
+                    Err(PublishError::PublicationUnknown(io::Error::other(
+                        "injected",
+                    )))
+                },
+            )
+            .unwrap();
+            let value: Value = serde_json::from_slice(&completion.encoded).unwrap();
+            assert_eq!(value["publication"]["state"], "publication_unknown");
+            assert!(value["publication"]["published"].is_null());
+            assert!(value["publication"]["bytes_published"].is_null());
+            assert!(value["publication"]["file_sync_completed"].is_null());
+            assert!(value["publication"]["directory_sync_completed"].is_null());
+            assert_eq!(value["publication"]["durability"], "unknown");
+            assert!(value["publication"].get("sha256").is_none());
+            assert_eq!(
+                value["publication"]["requested_destination"],
+                serde_json::to_value(Path::new("root").join("out")).unwrap()
+            );
+            assert_eq!(
+                value["diagnostics"][0]["code"],
+                "output_publication_unknown"
+            );
+            assert_eq!(completion.exit_code, 1);
+            let mut output = Vec::new();
+            assert_eq!(completion.emit_to(as_json, &mut output).unwrap(), 1);
+            let output = String::from_utf8(output).unwrap();
+            assert!(!output.contains("not_published"));
+            assert!(!output.contains("No output was published"));
+            assert!(!output.contains("PRIVATE_CONTENT"));
+            assert!(!output.contains("SHA-256"));
+            assert!(output.contains("Do not retry or delete"));
+        }
+    }
+    #[test]
+    fn unknown_publication_report_write_failure_preserves_uncertainty() {
+        struct Failing;
+        impl Write for Failing {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("broken pipe"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for as_json in [true, false] {
+            let completion = prepare_and_publish(
+                report(),
+                Some("content"),
+                Value::Null,
+                Path::new("root"),
+                Path::new("out"),
+                100,
+                100_000,
+                |_, _, _| {
+                    Err(PublishError::PublicationUnknown(io::Error::other(
+                        "injected",
+                    )))
+                },
+            )
+            .unwrap();
+            let message = completion
+                .emit_to(as_json, &mut Failing)
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("outcome remains unknown"));
+            assert!(message.contains("Do not retry or delete"));
+            assert!(!message.contains("No output was published"));
+        }
+    }
+    #[test]
+    fn partial_and_flush_report_errors_retain_publication_state() {
+        struct Failing {
+            partial: bool,
+            written: usize,
+        }
+        impl Write for Failing {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.partial && self.written > 0 {
+                    return Err(io::Error::other("partial write failed"));
+                }
+                let n = if self.partial {
+                    bytes.len().min(1)
+                } else {
+                    bytes.len()
+                };
+                self.written += n;
+                Ok(n)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+        for as_json in [true, false] {
+            for partial in [true, false] {
+                for unknown in [true, false] {
+                    let completion = prepare_and_publish(
+                        report(),
+                        Some("content"),
+                        Value::Null,
+                        Path::new("root"),
+                        Path::new("out"),
+                        100,
+                        100_000,
+                        |_, _, _| {
+                            if unknown {
+                                Err(PublishError::PublicationUnknown(io::Error::other(
+                                    "injected",
+                                )))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
+                    .unwrap();
+                    let mut output = Failing {
+                        partial,
+                        written: 0,
+                    };
+                    let message = completion
+                        .emit_to(as_json, &mut output)
+                        .unwrap_err()
+                        .to_string();
+                    assert!(output.written > 0);
+                    assert!(message.contains(if partial {
+                        "partial write failed"
+                    } else {
+                        "flush failed"
+                    }));
+                    assert!(message.contains(if unknown {
+                        "outcome remains unknown"
+                    } else {
+                        "Output was published"
+                    }));
+                    assert!(message.contains(if unknown {
+                        "Do not retry or delete"
+                    } else {
+                        "Do not blindly retry"
+                    }));
+                    assert!(!message.contains("No output was published"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn unconfirmed_directory_durability_does_not_claim_sync_failed() {
+        let completion = prepare_and_publish(
+            report(),
+            Some("content"),
+            Value::Null,
+            Path::new("root"),
+            Path::new("out"),
+            100,
+            100_000,
+            |_, _, _| {
+                Err(PublishError::PublishedNotDurable(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "directory durability not confirmed",
+                )))
+            },
+        )
+        .unwrap();
+        let value: Value = serde_json::from_slice(&completion.encoded).unwrap();
+        assert_eq!(completion.exit_code, 1);
+        assert_eq!(value["publication"]["published"], true);
+        assert_eq!(value["publication"]["bytes_published"], 7);
+        assert_eq!(
+            value["publication"]["sha256"],
+            fileforge_core::sha256_bytes(b"content")
+        );
+        assert_eq!(value["publication"]["file_sync_completed"], true);
+        assert_eq!(value["publication"]["directory_sync_completed"], false);
+        assert!(completion
+            .summary
+            .contains("durability could not be confirmed"));
+        assert!(!completion.summary.contains("sync failed"));
     }
     #[test]
     fn budgets_and_failed_conversion_never_invoke_publisher() {
