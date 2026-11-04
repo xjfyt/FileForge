@@ -10,7 +10,7 @@
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 接受转换规划请求，明确返回 `unsupported`，不创建输出。
 
-**尚未实现：** 任何格式转换、解码、解压、结构验证、ZIP 子类型识别、输出文件、超时和取消。实际文件探测只在 Unix 上可用；其他平台拒绝探测。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
+**尚未实现：** 任何格式转换、解码、解压、结构验证、ZIP 子类型识别、输出文件、超时和取消。文件探测已有 Unix 与 Windows 实现；Windows 原生测试和 CI 验收仍待确认，其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 ## 快速开始
 
@@ -57,7 +57,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ex
 | `4` | 安全策略拒绝；或 batch 全部为安全拒绝 |
 | `5` | batch 部分成功、部分失败 |
 
-批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或 Unix 原始字节编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
+批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
 
 ## 开发检查
 
@@ -67,7 +67,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-[测试指南](docs/testing.md)列出覆盖范围和待补充项。[CI 配置](.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。配置存在不等于远端 CI 已通过，也不等于 Windows 可探测文件。
+[测试指南](docs/testing.md)列出覆盖范围和待补充项。[CI 配置](.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。配置存在不等于远端 CI 已通过；Windows 安全打开实现仍须在最终提交上通过原生 CI 才能宣称已验证。
 
 ## 文档导航
 

@@ -21,6 +21,18 @@ fn truthful_capabilities() {
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
     assert_eq!(json(&result)["conversions"], serde_json::json!([]));
+    assert_eq!(
+        json(&result)["inspection_available"],
+        cfg!(any(unix, windows))
+    );
+    assert_eq!(
+        json(&result)["security"]["descriptor_relative_no_follow"],
+        cfg!(unix)
+    );
+    assert_eq!(
+        json(&result)["security"]["handle_relative_no_follow"],
+        cfg!(windows)
+    );
     let formats = json(&run(&["formats", "--json"]));
     assert_eq!(formats["conversion_output"], serde_json::json!([]));
     assert_eq!(formats["validation"], serde_json::json!([]));
@@ -39,7 +51,7 @@ fn arguments_are_json_and_exit_two() {
         assert!(result.stderr.is_empty());
     }
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn inspect_content_and_report_schema() {
     let dir = tempfile::tempdir().unwrap();
@@ -85,7 +97,7 @@ fn inspect_content_and_report_schema() {
     assert_eq!(json(&plan)["requested_target"], "png");
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn security_and_partial_batch_exit_codes() {
     let dir = tempfile::tempdir().unwrap();

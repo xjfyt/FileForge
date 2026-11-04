@@ -1,6 +1,11 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
+#[cfg(windows)]
+mod windows;
+
 use serde::Serialize;
-use std::fs::{self, File};
+#[cfg(any(not(windows), test))]
+use std::fs;
+use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -209,7 +214,7 @@ impl Error {
 pub struct Policy {
     root: PathBuf,
     max_bytes: u64,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     root_handle: std::sync::Arc<File>,
 }
 impl Policy {
@@ -217,7 +222,11 @@ impl Policy {
         if max_bytes == 0 {
             return Err(Error::security("max_bytes must be positive"));
         }
+        #[cfg(windows)]
+        let (root, root_handle) = windows::open_root(root)?;
+        #[cfg(not(windows))]
         let root = fs::canonicalize(root).map_err(Error::io)?;
+        #[cfg(not(windows))]
         if !root.is_dir() {
             return Err(Error::security("root must be a directory"));
         }
@@ -235,7 +244,7 @@ impl Policy {
         Ok(Self {
             root,
             max_bytes,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             root_handle,
         })
     }
@@ -265,14 +274,22 @@ impl Policy {
         Ok(rel)
     }
     /// Unix uses descriptor-relative, no-follow opens for every component.
-    /// Other platforms fail closed until an equivalent implementation exists.
+    /// Windows uses handle-relative, no-follow opens for every component.
+    /// Windows absolute inputs must match the stored root lexical spelling,
+    /// including case and normal/verbatim drive prefix; prefer relative inputs.
+    /// No filesystem case folding or absolute-path canonicalization is attempted.
+    /// Unsupported platforms fail closed.
     pub fn open(&self, input: &Path) -> Result<File, Error> {
         let relative = self.relative(input)?;
         #[cfg(unix)]
         {
             open_confined(&self.root_handle, &relative)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            windows::open_confined(&self.root_handle, &relative)
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             open_confined(&self.root, &relative)
         }
@@ -317,10 +334,10 @@ fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
     }
     Ok(current)
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn open_confined(_root: &Path, _relative: &Path) -> Result<File, Error> {
     Err(Error::security(
-        "secure file inspection is currently supported only on Unix",
+        "secure file inspection is unsupported on this platform",
     ))
 }
 
@@ -510,7 +527,7 @@ mod tests {
         let policy = Policy::new(dir.path(), 1024).unwrap();
         assert_eq!(inspect(&policy, Path::new("../secret")).exit_code, 4);
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn regular_inspection_and_budget() {
         let dir = tempfile::tempdir().unwrap();
@@ -537,7 +554,7 @@ mod tests {
             assert_eq!(inspect(&policy, Path::new(path)).exit_code, 4);
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn bounded_batch_preserves_order_and_partial_status() {
         let dir = tempfile::tempdir().unwrap();
@@ -567,7 +584,7 @@ mod tests {
             Some(Format::Pdf)
         );
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn probe_is_bounded_and_outside_absolute_path_is_rejected() {
         let dir = tempfile::tempdir().unwrap();
