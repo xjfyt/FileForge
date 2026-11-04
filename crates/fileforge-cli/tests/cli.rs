@@ -174,6 +174,21 @@ mod native_paths {
         );
     }
     #[test]
+    fn output_paths_use_the_same_lossless_encoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = fileforge_core::Policy::new(dir.path(), 1024).unwrap();
+        let mut report = fileforge_core::inspect(&policy, Path::new("missing"));
+        report
+            .outputs
+            .push(std::path::PathBuf::from(OsString::from_vec(
+                b"output-\xff".to_vec(),
+            )));
+        report.outputs.push(std::path::PathBuf::from("normal"));
+        let value = serde_json::to_value(&report).unwrap();
+        assert_eq!(value["outputs"][0], encoded(b"output-\xff"));
+        assert_eq!(value["outputs"][1], "normal");
+    }
+    #[test]
     fn mixed_batch_retains_every_result_and_exact_path() {
         let dir = tempfile::tempdir().unwrap();
         let first = OsString::from_vec(b"name-\xff".to_vec());
