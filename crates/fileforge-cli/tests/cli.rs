@@ -122,6 +122,40 @@ mod native_paths {
     fn encoded(bytes: &[u8]) -> serde_json::Value {
         serde_json::json!({"encoding":"unix_bytes_hex", "value":bytes.iter().map(|b|format!("{b:02x}")).collect::<String>()})
     }
+    // Some macOS filesystems reject non-Unicode names at creation time.
+    // Only that known platform limitation is accepted; all unrelated errors fail.
+    fn fixture_result(
+        result: std::io::Result<()>,
+        allow_unicode_rejection: bool,
+    ) -> std::io::Result<bool> {
+        match result {
+            Ok(()) => Ok(true),
+            Err(error)
+                if allow_unicode_rejection
+                    && matches!(
+                        error.raw_os_error(),
+                        Some(libc::EILSEQ) | Some(libc::EINVAL)
+                    ) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn native_fixture_created(result: std::io::Result<()>) -> bool {
+        fixture_result(result, cfg!(target_os = "macos")).expect("native path fixture creation")
+    }
+    #[test]
+    fn fixture_policy_does_not_hide_unrelated_errors() {
+        for code in [libc::EILSEQ, libc::EINVAL] {
+            assert!(!fixture_result(Err(std::io::Error::from_raw_os_error(code)), true).unwrap());
+            assert!(fixture_result(Err(std::io::Error::from_raw_os_error(code)), false).is_err());
+        }
+        assert!(
+            fixture_result(Err(std::io::Error::from_raw_os_error(libc::EACCES)), true).is_err()
+        );
+        assert!(fixture_result(Ok(()), true).unwrap());
+    }
     fn assert_report(output: &Output, bytes: &[u8], code: i32) {
         assert_eq!(output.status.code(), Some(code));
         assert!(
@@ -138,12 +172,16 @@ mod native_paths {
         let dir = tempfile::tempdir().unwrap();
         let bytes = b"file-\xff\xfe.pdf";
         let name = OsString::from_vec(bytes.to_vec());
-        std::fs::write(dir.path().join(&name), b"%PDF-1.7").unwrap();
+        let created = native_fixture_created(std::fs::write(dir.path().join(&name), b"%PDF-1.7"));
         let inspected = run_native(dir.path(), "inspect", &[&name], &[]);
-        assert_report(&inspected, bytes, 0);
-        assert_eq!(json(&inspected)["input"]["detected_format"], "pdf");
+        assert_report(&inspected, bytes, if created { 0 } else { 1 });
+        if created {
+            assert_eq!(json(&inspected)["input"]["detected_format"], "pdf");
+        } else {
+            assert_eq!(json(&inspected)["diagnostics"][0]["code"], "io_error");
+        }
         let planned = run_native(dir.path(), "plan", &[&name], &["--to", "png"]);
-        assert_report(&planned, bytes, 3);
+        assert_report(&planned, bytes, if created { 3 } else { 1 });
     }
     #[test]
     fn missing_and_security_rejected_native_paths_keep_reports() {
@@ -166,11 +204,14 @@ mod native_paths {
         }
         let link_bytes = b"link-\xff";
         let link = OsString::from_vec(link_bytes.to_vec());
-        std::os::unix::fs::symlink("missing", dir.path().join(&link)).unwrap();
+        let created = native_fixture_created(std::os::unix::fs::symlink(
+            "missing",
+            dir.path().join(&link),
+        ));
         assert_report(
             &run_native(dir.path(), "inspect", &[&link], &[]),
             link_bytes,
-            4,
+            if created { 4 } else { 1 },
         );
     }
     #[test]
@@ -195,8 +236,10 @@ mod native_paths {
         let second = OsString::from_vec(b"name-\xfe".to_vec());
         // These names have equal lossy displays but are different filesystem identities.
         assert_eq!(first.to_string_lossy(), second.to_string_lossy());
-        std::fs::write(dir.path().join(&first), b"%PDF-1.7").unwrap();
-        std::fs::write(dir.path().join(&second), b"GIF89a").unwrap();
+        let first_created =
+            native_fixture_created(std::fs::write(dir.path().join(&first), b"%PDF-1.7"));
+        let second_created =
+            native_fixture_created(std::fs::write(dir.path().join(&second), b"GIF89a"));
         std::fs::write(dir.path().join("normal"), b"hello").unwrap();
         let missing = OsString::from_vec(b"missing-\xff".to_vec());
         let traversal = OsString::from_vec(b"../escape-\xff".to_vec());
@@ -212,8 +255,16 @@ mod native_paths {
         let reports = batch["reports"].as_array().unwrap();
         assert_eq!(reports.len(), 5);
         for (index, bytes, code) in [
-            (0, b"name-\xff".as_slice(), 0),
-            (2, b"name-\xfe".as_slice(), 0),
+            (
+                0,
+                b"name-\xff".as_slice(),
+                if first_created { 0 } else { 1 },
+            ),
+            (
+                2,
+                b"name-\xfe".as_slice(),
+                if second_created { 0 } else { 1 },
+            ),
             (3, b"missing-\xff".as_slice(), 1),
             (4, b"../escape-\xff".as_slice(), 4),
         ] {
@@ -221,7 +272,15 @@ mod native_paths {
             assert_eq!(reports[index]["exit_code"], code);
         }
         assert_eq!(reports[1]["input"]["path"], "normal");
-        assert_eq!(reports[0]["input"]["detected_format"], "pdf");
-        assert_eq!(reports[2]["input"]["detected_format"], "gif");
+        if first_created {
+            assert_eq!(reports[0]["input"]["detected_format"], "pdf");
+        } else {
+            assert_eq!(reports[0]["diagnostics"][0]["code"], "io_error");
+        }
+        if second_created {
+            assert_eq!(reports[2]["input"]["detected_format"], "gif");
+        } else {
+            assert_eq!(reports[2]["diagnostics"][0]["code"], "io_error");
+        }
     }
 }
