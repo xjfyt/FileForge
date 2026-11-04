@@ -81,8 +81,15 @@ jobs:
           image="quay.io/pypa/manylinux_2_28_${CONTAINER_ARCH}:latest"
           docker pull "$image"
           docker image inspect "$image" --format '{{json .RepoDigests}}' > dist/build-container.json
+          # Container overlayfs is intentionally unsupported for atomic output.
+          # Use a bounded supported tmpfs for test fixtures and rustup scratch.
+          # exec is needed by rustup bootstrap; toolchains/builds stay off tmpfs.
           docker run --rm -v "$PWD:/work" -w /work \
+            --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
+            -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
             -e TARGET -e RUST_VERSION "$image" bash -euo pipefail -c '
+              test "$(stat -f -c %T "$TMPDIR")" = tmpfs
+              stat -f -c "filesystem=%T block_size=%S blocks=%b" "$TMPDIR" > dist/test-filesystem.txt
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
               sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION-$TARGET"
               source "$HOME/.cargo/env"

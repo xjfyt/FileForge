@@ -2,7 +2,9 @@
 """Validate workflow YAML syntax and FileForge's required CI structure.
 
 Requires PyYAML==6.0.3. This is not a full GitHub Actions schema validator:
-expressions, action inputs, and runner execution still require native CI.
+Only runner context in job-level env is checked semantically; other expressions,
+action inputs, and runner execution still require native CI. All scanned workflows
+currently must declare the three repository-required triggers.
 BaseLoader deliberately preserves `on` as text (YAML 1.1 boolean coercion would
 otherwise silently rename this GitHub Actions key). No YAML objects execute.
 """
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -35,6 +38,31 @@ class UniqueKeyLoader(yaml.BaseLoader):
                 )
             mapping[key] = self.construct_object(value_node, deep=deep)
         return mapping
+
+
+
+# GitHub context availability: runner is unavailable in jobs.<job_id>.env,
+# but allowed in jobs.<job_id>.steps.env and steps.run.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability
+EXPRESSION = re.compile(r"\$\{\{((?:'(?:[^']|'')*'|(?!\}\}).)*?)\}\}", re.S)
+EXPRESSION_TOKEN = re.compile(r"'(?:[^']|'')*'|[A-Za-z_][A-Za-z_0-9-]*|[^\s]")
+
+
+def uses_runner_context(value: str) -> bool:
+    """Recognize runner references, not quoted strings or another object's key.
+
+    This deliberately does not validate expression syntax or all context rules.
+    Single-quoted expression literals (including doubled-quote escapes) remain
+    whole tokens, so text such as 'runner.arch' or '}}' cannot confuse the check.
+    """
+    for expression in EXPRESSION.finditer(value):
+        previous = None
+        for match in EXPRESSION_TOKEN.finditer(expression[1]):
+            token = match[0]
+            if token.lower() == "runner" and previous != ".":
+                return True
+            previous = token
+    return False
 
 
 def validate(name: str, text: str) -> list[str]:
@@ -63,6 +91,12 @@ def validate(name: str, text: str) -> list[str]:
         if not isinstance(job, dict):
             errors.append(f"{label} must be a mapping")
             continue
+        job_env = job.get("env", {})
+        env_values = job_env.items() if isinstance(job_env, dict) else [(None, job_env)]
+        for env_name, value in env_values:
+            if isinstance(value, str) and uses_runner_context(value):
+                env_label = "env" if env_name is None else f"env {env_name!r}"
+                errors.append(f"{label} {env_label}: runner context is not available in job-level env; move it to step-level env")
         if "uses" in job:  # Reusable workflow jobs do not declare steps/runs-on.
             continue
         if not job.get("runs-on"):

@@ -71,6 +71,52 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("docs-integrity.yml", bad.stderr)
             self.assertIn("invalid YAML", bad.stderr)
 
+    def test_runner_context_in_job_env_rejected(self):
+        expressions = [
+            "${{ runner.arch }}", "prefix-${{runner.os}}",
+            "${{ runner['arch'] }}", "${{ toJSON(runner) }}",
+            "${{ matrix.arch || runner.arch }}", "${{ RUNNER.arch }}",
+            "${{ format('}}', runner.arch) }}",
+            "${{ 'runner.arch' }}-${{ runner.arch }}",
+        ]
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                text = VALID.replace("    steps:\n", f"    env:\n      ARCH: {expression}\n    steps:\n")
+                self.assertEqual(MODULE.validate("ci.yml", text), [
+                    "ci.yml: job 'test' env 'ARCH': runner context is not available in job-level env; move it to step-level env"
+                ])
+
+    def test_literal_runner_names_and_allowed_job_contexts_pass(self):
+        expressions = [
+            "runner.arch", "${{ 'runner.arch' }}",
+            "${{ format('runner.arch: {0}', matrix.arch) }}",
+            "${{ 'it''s runner.arch' }}", "${{ matrix.runner }}",
+            "${{ matrix . runner }}", "${{ matrix['runner'] }}",
+            "${{ matrix.arch }}", "${{ github.sha }}",
+        ]
+        for expression in expressions:
+            with self.subTest(expression=expression):
+                # A block scalar keeps colons in expression string literals valid YAML.
+                text = VALID.replace("    steps:\n", f"    env:\n      ARCH: |\n        {expression}\n    steps:\n")
+                self.assertEqual(MODULE.validate("ci.yml", text), [])
+
+    def test_runner_context_allowed_in_step_env_and_run(self):
+        text = VALID.replace("      - run: python -O script.py", "      - run: echo ${{ runner.arch }}\n        env:\n          ARCH: ${{ runner.arch }}")
+        self.assertEqual(MODULE.validate("ci.yml", text), [])
+
+    def test_runner_context_job_env_optimized_cli_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / ".github" / "workflows"
+            directory.mkdir(parents=True)
+            for name in MODULE.REQUIRED_FILES:
+                (directory / name).write_text(VALID, encoding="utf-8")
+            invalid = VALID.replace("    steps:\n", "    env:\n      ARCH: ${{ runner.arch }}\n    steps:\n")
+            (directory / "ci.yml").write_text(invalid, encoding="utf-8")
+            result = subprocess.run([sys.executable, "-O", str(SCRIPT), "--root", str(root)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("runner context is not available in job-level env", result.stderr)
+
     def test_required_workflow_missing(self):
         with tempfile.TemporaryDirectory() as temporary:
             errors, count = MODULE.check(Path(temporary))
