@@ -1,6 +1,8 @@
 # 路线图与原始 Milestone 验收
 
-当前仓库已提供[FileForge Agent Skill](../skills/fileforge/SKILL.md)，指导现有 CLI 子集，不附带 FileForge 二进制；需另行构建或安装可执行文件。Skill 的可选 Python 样例验证器仅用于开发检查，不是运行时依赖。这一文档入口不代表 MCP 服务、PDF 转换、渲染或 OCR 已交付，也不使原始 D 阶段整体完成。
+当前仓库已提供[FileForge Agent Skill](../skills/fileforge/SKILL.md)，指导现有 CLI 子集，不附带 FileForge 二进制；需另行构建或安装可执行文件。Skill 的可选 Python 样例验证器仅用于开发检查，不是运行时依赖。这一文档入口本身不提供 MCP 服务、PDF 转换、渲染或 OCR，也不使原始 D 阶段整体完成。
+
+2026-11-04 工作区新增[实验性只读 MCP stdio](mcp-stdio.md)：默认关闭的 mcp feature，显式 root，三个只读工具（capabilities/inspect/plan），不开放提取/转换/文件发布，不联网或启动子进程。单 worker、有限消息/会话预算；取消不终止已开始的读取。最终提交及跨平台原生 CI 待验收，不能将历史“缺少 MCP”的基线或此次有限适配器混同为完整 D 阶段完成。
 
 <a id="编号纠偏2026-11-04"></a>
 

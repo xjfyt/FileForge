@@ -1,0 +1,141 @@
+# Experimental read-only MCP stdio
+
+The optional `mcp` CLI feature exposes only three tools. It does not expose all
+CLI functionality and does not mark milestone D complete.
+
+```sh
+cargo build -p fileforge-cli --features mcp --locked
+./target/debug/fileforge --root /absolute/trusted/directory serve mcp
+```
+
+The launch root must be explicit (`--root .` is allowed when intentional). The
+client launches this executable and communicates through stdin/stdout; there is
+no listening socket, network request, child process, auto-download or hosted
+fallback in this adapter. This is not an OS network sandbox. The normal CLI build
+has this feature disabled. `--json` is rejected in MCP mode; the protocol already
+defines its own JSON framing.
+
+## 一、Protocol and tools
+
+The tested protocol is `2025-11-25` with initialize / initialized lifecycle. A
+pre-initialize ping is permitted; modern initialize-free discovery is not. Tools
+are static and no prompts, resources, sampling, elicitation or task extension are
+advertised. The server sends no application-originated requests or notifications.
+Every stdout line is a single JSON-RPC message; errors from launching the server
+belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
+`isError: true`; malformed tool arguments and unknown tools use protocol errors.
+
+- `fileforge_capabilities({})`: reports this MCP subset, limits and caveats. It is
+  not a claim that all ordinary CLI capabilities are exposed over MCP.
+- `fileforge_inspect({"input":"relative/file", "sha256":false})`: prefix and
+  bounded ZIP metadata inspection, optionally complete-input SHA-256. Detection
+  is not decoding, XML/relationship validation, or an Office-subtype guarantee.
+- `fileforge_plan({"input":"relative/file", "target":"pdf"})`: inspection and
+  the current unsupported-route report. A target label is not a supported route;
+  this tool never executes a conversion or creates an output.
+
+Successful and failed tool reports use `structuredContent` plus matching JSON
+text content for older clients. Extraction, conversion, file publication, batch,
+verify, render, OCR and media processing are not exposed. Tool annotations are
+hints only and do not enforce client consent.
+
+## 二、Authorization and bounds
+
+The immutable server Policy is created from the launch root. Tool arguments,
+client roots and roots-changed notifications cannot replace or expand it.
+Unknown tool argument fields, including apparent root/output overrides, are
+rejected. The root follows core Policy semantics: Unix root canonicalization is
+not a promise to reject symlinks in the launch-root spelling. Input opens remain
+handle-relative and reject symlink/reparse traversal and special files.
+
+MCP input paths are UTF-8 strings of 1–4096 bytes. Absolute paths, parent
+traversal, colons, backslashes and empty/root-only paths are rejected. Percent
+escapes are literal filename bytes, never URL-decoded. Native non-Unicode tagged
+paths are unsupported as inputs. Repeated separators and embedded `.` components
+may normalize under platform Path semantics; this does not authorize traversal.
+Windows still follows the core drive-root/reparse/ADS restrictions. No stable
+snapshot or defense against privileged or same-user interference is claimed.
+
+Fixed adapter limits:
+
+- Input file admission: launch `--max-bytes`, 1 byte–64 MiB. Existing core ZIP and
+  inspection budgets remain independently enforced.
+- Incoming UTF-8 JSON-RPC line: 64 KiB including newline. Request IDs: 256 bytes
+  in their display representation. Oversized IDs close the session.
+- Serialized core report: 128 KiB; exceeding this returns a tool limit error,
+  never a truncated success. Entire outgoing JSON-RPC message including newline:
+  1 MiB, counted before SDK encoding. No content is silently truncated.
+- One active filesystem worker and no work queue: additional file requests return
+  a `busy` tool error. Capabilities and protocol messages remain responsive.
+- **256 admitted messages per session**, including initialize, initialized,
+  ping, requests and notifications. Receipt of message 257 closes the session;
+  restart the process for more work. Clients should reconnect before exhausting
+  this explicitly experimental quota. This bounds SDK request/notification task
+  creation and accumulated response work, including cancelled requests and slow
+  consumers. It is not a rate limit or an OS-wide memory/CPU sandbox.
+
+The SDK internally discards malformed JSON syntax and oversized lines; these do
+not enter the admitted-message count. A well-formed invalid protocol message can
+produce the SDK's small Invalid Request response. Repeated hostile input can
+still consume CPU, and an indefinitely idle or slow peer can keep the process
+alive. No wall-clock deadline or robust hostile-client service claim is made.
+
+## 三、Cancellation and shutdown
+
+Synchronous core operations run on a blocking worker so the protocol loop can
+receive cancellation. The SDK suppresses responses for cancelled in-flight
+requests. Core work is not interruptible: cancellation does not guarantee that
+file reads/hash work stop. The worker owns its semaphore permit until actual
+completion, even if the request is cancelled or the connection ends. A new file
+operation cannot bypass the single-worker limit by cancelling an old one.
+
+EOF ends the protocol session. Runtime teardown waits for already-started
+bounded file operations. Tokio stdio itself uses blocking I/O internally; this
+adapter promises neither forced thread termination nor hard shutdown deadlines.
+If a client never closes stdin, the service can continue waiting. There is no
+file-publication rollback question because these tools never write files.
+
+## 四、Dependencies and verification
+
+The adapter pins the official Rust SDK `rmcp = 3.8.0` with default features off,
+`server` and `transport-async-rw`; Tokio is pinned to `1.54.1`, using runtime,
+stdio, synchronization and time features. `transport-io` is intentionally not
+selected because upstream enables Tokio networking for optimized Linux pipes.
+The committed Cargo.lock pins transitive versions. SDK Rust floor is 1.88;
+FileForge's verified build toolchain remains Rust 1.98.1, not an independently
+established minimum compiler version.
+
+Upstream metadata licenses RMCP as Apache-2.0. Its shipped LICENSE includes the
+licensing-transition notice and retained MIT contributions. Preserve applicable
+third-party licenses/notices when distributing. Dependency license metadata is
+not a complete legal or security audit; full release SBOM/advisory acceptance is
+still required.
+
+Protocol tests use actual newline-delimited byte streams through the SDK and
+cover handshake, pre-init ping, list/call, schema rejection, tool errors, path
+security, malformed/oversized recovery, output JSON purity, lifetime quota, EOF,
+busy responses and deterministic cancellation with a test-only blocked worker.
+The current working-tree adapter has no final-commit cross-platform CI acceptance recorded here. Earlier CLI/platform CI does not validate this optional feature. Compilation alone does not prove native OS behavior. Run both the default and
+feature-enabled suites on each promised OS/architecture before release.
+
+```sh
+cargo test -p fileforge-mcp --locked --target-dir target/check-all-features
+cargo test -p fileforge-cli --features mcp --locked --target-dir target/check-all-features
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+```
+
+Do not run default and MCP-enabled builds/tests concurrently in the same target
+directory. CLI integration tests launch Cargo's shared binary path; a different
+feature build can replace it while tests run. Use a separate target directory
+for each feature/toolchain combination, as shown in the [test guide](testing.md).
+Keep the feature assertions strict: a mismatched executable is a failed check,
+not a reason to skip the protocol tests.
+
+Primary references:
+
+- [Pinned RMCP manifest](https://github.com/modelcontextprotocol/rust-sdk/blob/rmcp-v3.8.0/crates/rmcp/Cargo.toml)
+- [Pinned RMCP transport](https://github.com/modelcontextprotocol/rust-sdk/blob/rmcp-v3.8.0/crates/rmcp/src/transport/async_rw.rs)
+- [Pinned RMCP license](https://github.com/modelcontextprotocol/rust-sdk/blob/rmcp-v3.8.0/LICENSE)
+- [MCP stdio specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+- [MCP cancellation specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)

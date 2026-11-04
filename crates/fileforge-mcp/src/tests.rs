@@ -1,0 +1,348 @@
+use super::*;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
+
+struct Client {
+    reader: BufReader<ReadHalf<DuplexStream>>,
+    writer: WriteHalf<DuplexStream>,
+    task: tokio::task::JoinHandle<Result<(), String>>,
+}
+impl Client {
+    fn new(server: Server) -> Self {
+        let (client, transport) = tokio::io::duplex(2 * MAX_FRAME_BYTES);
+        let (read, write) = tokio::io::split(transport);
+        let task = tokio::spawn(serve_io(server, read, write));
+        let (read, writer) = tokio::io::split(client);
+        Self {
+            reader: BufReader::new(read),
+            writer,
+            task,
+        }
+    }
+    async fn send(&mut self, value: Value) {
+        let mut bytes = serde_json::to_vec(&value).unwrap();
+        bytes.push(b'\n');
+        self.writer.write_all(&bytes).await.unwrap();
+    }
+    async fn response(&mut self) -> Value {
+        let mut line = String::new();
+        let n = tokio::time::timeout(Duration::from_secs(3), self.reader.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0, "unexpected EOF");
+        assert!(n <= MAX_RESPONSE_BYTES);
+        // Any banner, raw content or diagnostic on the output stream fails here.
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["jsonrpc"], "2.0");
+        value
+    }
+    async fn initialize(&mut self) {
+        self.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"protocol-test","version":"1"}}})).await;
+        let value = self.response().await;
+        assert_eq!(value["result"]["protocolVersion"], "2025-11-25");
+        assert!(value["result"]["capabilities"]["tools"].is_object());
+        assert!(value["result"]["capabilities"].get("resources").is_none());
+        self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await;
+    }
+    async fn call(&mut self, name: &str, args: Value) -> Value {
+        self.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await;
+        self.response().await
+    }
+    async fn finish(mut self) {
+        self.writer.shutdown().await.unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), self.task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(result.is_ok(), "{result:?}");
+        let mut tail = String::new();
+        assert_eq!(self.reader.read_line(&mut tail).await.unwrap(), 0);
+    }
+}
+fn run(f: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+fn server(root: &Path) -> Server {
+    Server::new(root, DEFAULT_MAX_BYTES).unwrap()
+}
+
+#[test]
+fn protocol_initialize_list_call_errors_and_eof() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample.txt"), b"hello").unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc":"2.0","id":"list","method":"tools/list"}))
+            .await;
+        let list = client.response().await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        for tool in tools {
+            assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        }
+        let caps = client.call("fileforge_capabilities", json!({})).await;
+        let caps = &caps["result"]["structuredContent"];
+        assert_eq!(caps["max_session_messages"], 256);
+        assert_eq!(caps["extraction"], false);
+        let inspect = client
+            .call(
+                "fileforge_inspect",
+                json!({"input":"sample.txt","sha256":true}),
+            )
+            .await;
+        assert_eq!(inspect["result"]["isError"], false);
+        assert_eq!(
+            inspect["result"]["structuredContent"]["input"]["sha256"],
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+        let text = inspect["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            inspect["result"]["structuredContent"]
+        );
+        let plan = client
+            .call(
+                "fileforge_plan",
+                json!({"input":"sample.txt","target":"pdf"}),
+            )
+            .await;
+        assert_eq!(plan["result"]["structuredContent"]["status"], "unsupported");
+        assert_eq!(plan["result"]["isError"], true);
+        let unknown = client.call("shell", json!({})).await;
+        assert_eq!(unknown["error"]["code"], -32602);
+        let extra = client
+            .call(
+                "fileforge_inspect",
+                json!({"input":"sample.txt","root":"/"}),
+            )
+            .await;
+        assert_eq!(extra["error"]["code"], -32602);
+        let missing = client.call("fileforge_inspect", json!({})).await;
+        assert_eq!(missing["error"]["code"], -32602);
+        assert_eq!(
+            std::fs::read(root.path().join("sample.txt")).unwrap(),
+            b"hello"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn security_relative_paths_and_links() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"private").unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for input in [
+            "../secret",
+            "/etc/passwd",
+            "C:\\secret",
+            "https://example.com/file",
+            "a/../secret",
+            "\\\\host\\share",
+            "",
+            "./",
+        ] {
+            let value = client
+                .call("fileforge_inspect", json!({"input":input}))
+                .await;
+            assert_eq!(value["error"]["code"], -32602, "{input}");
+        }
+        let value = client
+            .call(
+                "fileforge_inspect",
+                json!({"input":"a".repeat(MAX_PATH_BYTES+1)}),
+            )
+            .await;
+        assert_eq!(value["error"]["code"], -32602);
+        let value = client
+            .call(
+                "fileforge_inspect",
+                json!({"input":{"encoding":"unix_bytes_hex","value":"ff"}}),
+            )
+            .await;
+        assert_eq!(value["error"]["code"], -32602);
+        // No URI decoding: this remains a filename, not parent traversal.
+        let value = client
+            .call("fileforge_inspect", json!({"input":"%2e%2e/secret"}))
+            .await;
+        assert_eq!(value["result"]["isError"], true);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("link"))
+                .unwrap();
+            let value = client
+                .call("fileforge_inspect", json!({"input":"link"}))
+                .await;
+            assert_eq!(value["result"]["isError"], true);
+            assert!(!value.to_string().contains("private"));
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn malformed_and_oversized_frames_are_discarded() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        client.writer.write_all(b"not json\n\n").await.unwrap();
+        let mut huge = vec![b'x'; MAX_FRAME_BYTES + 1];
+        huge.push(b'\n');
+        client.writer.write_all(&huge).await.unwrap();
+        client
+            .send(json!({"jsonrpc":"2.0","id":7,"method":"ping"}))
+            .await;
+        let reply = client.response().await;
+        assert_eq!(reply["id"], 7);
+        assert!(reply["result"].is_object());
+        client.finish().await;
+    });
+}
+
+#[test]
+fn session_quota_is_enforced_after_last_admitted_response() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for n in 2..MAX_SESSION_MESSAGES {
+            client
+                .send(json!({"jsonrpc":"2.0","id":n,"method":"ping"}))
+                .await;
+            assert_eq!(client.response().await["id"], n);
+        }
+        client
+            .send(json!({"jsonrpc":"2.0","id":999,"method":"ping"}))
+            .await;
+        let mut line = String::new();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), client.reader.read_line(&mut line))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        assert!(client.task.await.unwrap().is_ok());
+    });
+}
+
+#[test]
+fn first_message_requires_initialize() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client
+            .send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}))
+            .await;
+        let mut line = String::new();
+        assert_eq!(client.reader.read_line(&mut line).await.unwrap(), 0);
+        assert!(client.task.await.unwrap().is_err());
+    });
+}
+
+#[test]
+fn busy_is_bounded_and_cancellation_does_not_release_worker_permit() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let server = server(root.path());
+        let permit = server.worker.clone().try_acquire_owned().unwrap();
+        let mut client = Client::new(server.clone());
+        client.initialize().await;
+        let value = client
+            .call("fileforge_inspect", json!({"input":"sample"}))
+            .await;
+        assert_eq!(value["result"]["structuredContent"]["code"], "busy");
+        client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})).await;
+        let value = client
+            .call("fileforge_inspect", json!({"input":"sample"}))
+            .await;
+        assert_eq!(value["result"]["structuredContent"]["code"], "busy");
+        drop(permit);
+        let value = client
+            .call("fileforge_inspect", json!({"input":"sample"}))
+            .await;
+        assert_ne!(value["result"]["structuredContent"]["code"], "busy");
+        client.finish().await;
+    });
+}
+
+#[test]
+fn serialized_budget_and_policy_caps() {
+    assert!(
+        serde_json::to_writer(CappedCounter { used: 0, cap: 2 }, &json!({"large":"value"}))
+            .is_err()
+    );
+    let root = tempfile::tempdir().unwrap();
+    assert!(Server::new(root.path(), 0).is_err());
+    assert!(Server::new(root.path(), DEFAULT_MAX_BYTES + 1).is_err());
+}
+
+#[test]
+fn pre_initialize_ping_is_supported() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client
+            .send(json!({"jsonrpc":"2.0","id":9,"method":"ping"}))
+            .await;
+        assert_eq!(client.response().await["id"], 9);
+        client.initialize().await;
+        client.finish().await;
+    });
+}
+
+#[test]
+fn cancelled_running_job_retains_permit_and_emits_no_response() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample"), b"hello").unwrap();
+        let mut server = server(root.path());
+        let (release, rx) = std::sync::mpsc::channel();
+        let gate = Arc::new(TestGate {
+            started: tokio::sync::Notify::new(),
+            release: std::sync::Mutex::new(rx),
+        });
+        server.gate = Some(gate.clone());
+        let worker = server.worker.clone();
+        let mut client = Client::new(server);
+        client.initialize().await;
+        client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"fileforge_inspect","arguments":{"input":"sample"}}})).await;
+        tokio::time::timeout(Duration::from_secs(3), gate.started.notified())
+            .await
+            .unwrap();
+        client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":50}})).await;
+        let busy = client
+            .call("fileforge_inspect", json!({"input":"sample"}))
+            .await;
+        assert_eq!(busy["result"]["structuredContent"]["code"], "busy");
+        assert_eq!(worker.available_permits(), 0);
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while worker.available_permits() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        client
+            .send(json!({"jsonrpc":"2.0","id":51,"method":"ping"}))
+            .await;
+        assert_eq!(client.response().await["id"], 51);
+        // EOF and empty tail also prove no late response for cancelled id 50.
+        client.finish().await;
+    });
+}

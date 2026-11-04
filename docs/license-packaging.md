@@ -1,0 +1,119 @@
+# Binary notice collection and distribution gate
+
+The workspace declares `MIT OR Apache-2.0`. That Cargo field is not a substitute
+for an approved project license grant, original third-party notices, or a review
+of native runtime redistribution requirements. Build/test success is likewise
+not distribution approval.
+
+## Current status
+
+Binary archive publication is **blocked pending review**. Compiling and testing
+remain useful and can run before this gate. Do not call the generated notice
+bundle complete or distribution-ready, and do not use a “CI only” label to bypass
+the gate. Artifact access is still access to a copy of a binary.
+
+`licenses/distribution-review.json` records the outstanding decisions:
+
+- Project license texts and attribution must be approved and their exact SHA-256
+  values pinned. Do not invent a copyright owner from a repository account name.
+- Source-embedded notices and other bundled code need a complete review. Named
+  license files alone are not proof of coverage. Four concrete inline notices
+  already found are preserved: futures-channel's Dmitry Vyukov queue license,
+  schemars' copied regex utility MIT notice, serde_json's Alexander Huszagh
+  attribution, and chrono's John Nagle attribution.
+- Each target needs a native-runtime review, including the statically linked
+  Windows CRT and compiler/runtime components. Copying Rust's notice report
+  does not prove coverage of everything a native linker includes.
+
+These are review limits, not a claim that a dependency violates its license.
+No MiWork-specific licensing rule has been established. MiWork's platform
+baseline is separate from this notice-coverage work.
+
+## Reproducible collector
+
+Use Python 3.11+ in the build environment containing the fetched Cargo registry
+and the Rust toolchain used to build the binary:
+
+```sh
+python scripts/package_licenses.py \
+  --target x86_64-unknown-linux-gnu --flavor default --output dist/licenses
+```
+
+The output directory must not already exist. A nonzero status prohibits archive
+packaging/upload; inspect `dist/licenses/license-audit.json` for blockers.
+A setup failure may occur before a report is written and also prohibits upload.
+There is deliberately no `--ignore-errors`, `--force`, or implicit approval mode.
+
+The collector:
+
+1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
+   `fileforge-cli/mcp` for the MCP flavor. It collects the target-filtered
+   workspace graph conservatively, including build/test dependencies. Thus the
+   default notice bundle also contains MCP notices; this is intentional
+   over-inclusion, not a claim that every listed crate is linked into the CLI.
+2. Matches every resolved registry dependency against the committed inventory,
+   declared license, source, version and lockfile checksum. Unknown packages,
+   absent texts and changed metadata fail closed.
+3. Hash-verifies the original `.crate` archive against Cargo.lock and copies
+   reviewed notice bytes from that archive without extracting or executing code.
+   It also verifies each notice's separately pinned SHA-256. Inline notices use
+   pinned whole-source hashes plus explicitly reviewed line ranges.
+4. Writes `THIRD-PARTY-NOTICES.txt`, retaining original license text, copyright
+   lines, package/version, provenance and archive checksum. It preserves both
+   Apache/MIT texts when supplied, the Unicode notice, nested spin license, and
+   rmcp's complete Apache/MIT transition statement. It does not shorten rmcp's
+   license to the Cargo `Apache-2.0` label.
+5. Copies the installed Rust toolchain's `COPYRIGHT-library.html` and referenced
+   `licenses/` directory, recording their hashes and `rustc -vV`. These inputs
+   are from the selected toolchain, not regenerated license approximations.
+6. Copies approved hash-pinned project texts, then applies the unresolved-review
+   gate. It records the graph, Cargo.lock hash, toolchain and status in JSON.
+
+All copied bytes are deterministic for the same lockfile, target, feature flavor,
+source archives, policy and toolchain. Archive timestamps/reproducible executable
+builds are outside this script's scope. Include the **whole output directory**,
+including Rust HTML/text files, in any later authorized archive. ZIP packaging
+must recurse; copying only top-level files loses Rust's notices.
+
+## Inventory evidence and maintenance
+
+The initial inventory covers 109 registry archives, all SHA-256 verified against
+the workspace Cargo.lock. Target-filtered checks for both flavors resolved 85
+third-party packages on Linux/macOS and 84 on Windows. These are metadata checks
+on a Linux host, not native compilation or native runtime licensing validation.
+The unfiltered lock also includes r-efi without a standalone license file; it is
+not resolved for any of the six configured target graphs. If it becomes resolved,
+the collector will refuse to package it until its original notices are reviewed.
+
+For each dependency update, obtain the official locked registry archive through
+Cargo, verify its lockfile checksum, inspect the manifest and source/bundled
+assets for notices, and update `licenses/cargo-inventory.json` only after reviewing
+the exact original bytes. Preserve complete texts rather than substituting a
+standard license template for a package's own copyright grant. A filename search
+is a starting point, not a completeness audit. Recheck all six targets and both
+flavors, including inline license ranges.
+
+The `experiments/anydoc-rust` dependency graph and Adobe bcmap assets are **not**
+part of the current CLI workspace dependency graph or packaged binary assets.
+Their Adobe notice must be retained if those assets are later included; this
+collector does not approve adding them to an archive. Any extra packaged assets
+require a separate reviewed inventory and license decision first.
+
+Only clear a distribution-review blocker after recording the evidence for its
+resolution here (or in a linked review document), not merely to make CI green.
+After project approval, pin both exact approved project-license files. Native
+runtime decisions are target-specific; approval on Linux is not Windows/macOS
+approval.
+
+## Tests
+
+```sh
+python scripts/test_package_licenses.py
+```
+
+The offline synthetic tests cover original-byte preservation and rejection of
+pending review, archive/notice tampering, unknown dependencies, missing project
+or Rust notices, missing target review and stale output. Real metadata checks
+also run separately against all twelve target/flavor combinations. Expected
+failure while the review policy is unresolved is a successful safety test, not
+a completed distribution review.

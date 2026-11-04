@@ -218,3 +218,9 @@ JSON 增加原生路径表示的 `against` 与 `verification`。完整比较后�
 文件未加锁、未原子快照化。固定句柄只能固定对象，不能阻止内容改写；读取期间的字节可能并不对应任何一个瞬时完整版本。匹配只能说明两次观察得到的生成/候选字节相同，不证明文件此后不变，也不证明打开时或结束时的完整文件一致。无硬超时或取消保证，慢文件系统仍可能阻塞。
 
 CLI `verify` 必须提供 `--format`、`--to`、`--against`。CSV/TSV 仅接受 `--to html`，不可使用 XLSX 选择/值策略选项；XLSX 必须使用 `--sheet NAME` 或 `--sheet-index N`，可加 `--range` 和 `--value-policy reject-formula-like|preserve`。不接受 convert 的文件发布参数。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。
+
+## 十六、可选只读 MCP 适配器
+
+`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。三个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan；后者只做检查和未支持路线报告，不调用转换/输出执行。
+
+协议通过 stdin/stdout 的 JSON-RPC 行传输，无监听端口、网络请求、写文件或子进程。一个阻塞文件 worker 且无队列，忙时拒绝新文件工作；取消不终止同步核心操作，worker 实际结束前保留许可。64 KiB 输入行、128 KiB 核心报告、1 MiB 输出消息、每会话 256 条已接纳消息，另有核心文件/ZIP 预算；不截断成功，不提供硬超时/强制关闭或恶意客户端服务保障。详见[MCP 契约](mcp-stdio.md)。默认/启用 feature 两套测试与最终原生 CI 必须分别验证。

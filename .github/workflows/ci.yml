@@ -20,6 +20,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  mcp-quality:
+    name: Opt-in MCP lint (Rust 1.98.1)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust tools
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --component clippy
+          rustup default 1.98.1
+      - name: Lint feature-enabled CLI and adapter
+        run: cargo clippy -p fileforge-cli -p fileforge-mcp --features fileforge-cli/mcp --all-targets --locked -- -D warnings
+
   test:
     strategy:
       fail-fast: false

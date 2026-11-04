@@ -8,18 +8,24 @@ on:
 permissions:
   contents: read
 
-# Build-only artifacts, not a release, installer, signature or deployment.
+# Binary archives/uploads are paused; only license audit diagnostics are uploaded.
+# After review, any enabled artifacts are not releases, installers or deployments.
 # MiWork baseline: Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28.
 # Windows/macOS hosted tests run on the listed modern OS, NOT the minimum OS.
 jobs:
   build:
-    name: Native ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    name: Native ${{ matrix.platform.target }} (${{ matrix.flavor.name }})
+    runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include:
+        flavor:
+          - name: default
+            artifact_prefix: fileforge
+          - name: mcp
+            artifact_prefix: fileforge-mcp
+        platform:
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             arch: X64
@@ -54,10 +60,14 @@ jobs:
             binary: fileforge.exe
     env:
       RUST_VERSION: 1.98.1
-      TARGET: ${{ matrix.target }}
-      BINARY: ${{ matrix.binary }}
-      EXPECTED_ARCH: ${{ matrix.arch }}
-      BUILD_RUNNER: ${{ matrix.runner }}
+      # Keep binary distribution paused until the owner decision and review are complete.
+      DISTRIBUTION_ENABLED: "false"
+      BUILD_FLAVOR: ${{ matrix.flavor.name }}
+      ARTIFACT_PREFIX: ${{ matrix.flavor.artifact_prefix }}
+      TARGET: ${{ matrix.platform.target }}
+      BINARY: ${{ matrix.platform.binary }}
+      EXPECTED_ARCH: ${{ matrix.platform.arch }}
+      BUILD_RUNNER: ${{ matrix.platform.runner }}
       MACOSX_DEPLOYMENT_TARGET: "12.0"
       PYTHONUTF8: "1"
     defaults:
@@ -68,7 +78,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-          architecture: ${{ matrix.python_arch }}
+          architecture: ${{ matrix.platform.python_arch }}
       - name: Require the native runner architecture
         run: |
           test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
@@ -76,7 +86,7 @@ jobs:
       - name: Build and test with the glibc 2.28 userspace (native Linux)
         if: runner.os == 'Linux'
         env:
-          CONTAINER_ARCH: ${{ matrix.container_arch }}
+          CONTAINER_ARCH: ${{ matrix.platform.container_arch }}
         run: |
           image="quay.io/pypa/manylinux_2_28_${CONTAINER_ARCH}:latest"
           docker pull "$image"
@@ -87,7 +97,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
             -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
-            -e TARGET -e RUST_VERSION "$image" bash -euo pipefail -c '
+            -e TARGET -e RUST_VERSION -e BUILD_FLAVOR "$image" bash -euo pipefail -c '
               test "$(stat -f -c %T "$TMPDIR")" = tmpfs
               stat -f -c "filesystem=%T block_size=%S blocks=%b" "$TMPDIR" > dist/test-filesystem.txt
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -95,13 +105,21 @@ jobs:
               source "$HOME/.cargo/env"
               rustc -vV > dist/rustc.txt
               getconf GNU_LIBC_VERSION > dist/build-libc.txt
-              cargo build --workspace --release --locked --target "$TARGET"
-              cargo test --workspace --release --locked --target "$TARGET"
+              feature_args=()
+              if [[ "$BUILD_FLAVOR" == "mcp" ]]; then
+                feature_args=(--features fileforge-cli/mcp)
+              fi
+              cargo fetch --locked --target "$TARGET"
+              cargo build --workspace "${feature_args[@]}" --release --locked --offline --target "$TARGET"
+              cargo test --workspace "${feature_args[@]}" --release --locked --offline --target "$TARGET"
               /opt/python/cp312-cp312/bin/python -O tests/corpus/corpus.py \
                 --binary "target/$TARGET/release/fileforge" --timeout 15 --report dist/corpus-glibc228.json
               readelf --version-info "target/$TARGET/release/fileforge" > dist/elf-versions.txt
               readelf -d "target/$TARGET/release/fileforge" > dist/elf-dynamic.txt
               readelf -l "target/$TARGET/release/fileforge" > dist/elf-program-headers.txt
+              license_status=0
+              /opt/python/cp312-cp312/bin/python scripts/package_licenses.py --target "$TARGET" --flavor "$BUILD_FLAVOR" --output dist/licenses || license_status=$?
+              printf "%s\n" "$license_status" > dist/license-status.txt
             '
           # The container runs as root; subsequent artifact staging uses the runner user.
           sudo chown -R "$(id -u):$(id -g)" dist target
@@ -117,8 +135,13 @@ jobs:
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
           fi
-          cargo build --workspace --release --locked --target "$TARGET"
-          cargo test --workspace --release --locked --target "$TARGET"
+          feature_args=()
+          if [[ "$BUILD_FLAVOR" == "mcp" ]]; then
+            feature_args=(--features fileforge-cli/mcp)
+          fi
+          cargo fetch --locked --target "$TARGET"
+          cargo build --workspace "${feature_args[@]}" --release --locked --offline --target "$TARGET"
+          cargo test --workspace "${feature_args[@]}" --release --locked --offline --target "$TARGET"
       - name: Audit actual executable architecture and baseline metadata
         shell: python
         run: |
@@ -208,20 +231,62 @@ jobs:
       - name: Execute the release CLI corpus on the native runner
         run: |
           python -O tests/corpus/corpus.py --binary "target/$TARGET/release/$BINARY" --timeout 15 --report dist/corpus-native.json
+      - name: Collect license diagnostics (Windows and macOS)
+        if: runner.os != 'Linux'
+        run: |
+          license_status=0
+          python scripts/package_licenses.py --target "$TARGET" --flavor "$BUILD_FLAVOR" --output dist/licenses || license_status=$?
+          printf "%s\n" "$license_status" > dist/license-status.txt
+      - name: Report binary distribution status
+        if: always()
+        shell: python
+        run: |
+          import json, os, pathlib
+          report_path = pathlib.Path('dist/licenses/license-audit.json')
+          report = json.loads(report_path.read_text()) if report_path.is_file() else {}
+          paused = os.environ['DISTRIBUTION_ENABLED'] != 'true'
+          lines = ['Binary archive/upload: PAUSED pending owner license decision and redistribution review.' if paused else 'Binary distribution requested; packaging still requires successful license verification.']
+          lines += ['License review: ' + ('cleared' if report.get('distribution_allowed') is True else 'blocked or unavailable')]
+          lines += ['- ' + item for item in report.get('blockers', [])]
+          text = '\n'.join(lines) + '\n'
+          print(text)
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write(text)
+      - name: Preserve license audit diagnostics only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: license-audit-${{ matrix.flavor.name }}-${{ matrix.platform.target }}
+          path: dist/licenses/license-audit.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package checked binary, checksum and provenance
+        if: env.DISTRIBUTION_ENABLED == 'true'
         shell: python
         run: |
           import hashlib, json, os, pathlib, platform, shutil, tarfile, zipfile
+          if os.environ['DISTRIBUTION_ENABLED'] != 'true':
+              raise SystemExit('Binary distribution is paused')
           target = os.environ['TARGET']
-          name = 'fileforge-' + target
+          audit = json.loads(pathlib.Path('dist/licenses/license-audit.json').read_text())
+          if (pathlib.Path('dist/license-status.txt').read_text().strip() != '0'
+                  or audit.get('distribution_allowed') is not True or audit.get('blockers')
+                  or audit.get('target') != target or audit.get('flavor') != os.environ['BUILD_FLAVOR']
+                  or audit.get('cargo_lock_sha256') != hashlib.sha256(pathlib.Path('Cargo.lock').read_bytes()).hexdigest()):
+              raise SystemExit('License verification does not permit binary distribution')
+          name = os.environ['ARTIFACT_PREFIX'] + '-' + target
           stage = pathlib.Path('dist') / name
           stage.mkdir()
           binary = pathlib.Path('target') / target / 'release' / os.environ['BINARY']
           shutil.copy2(binary, stage / binary.name)
+          shutil.copytree('dist/licenses', stage / 'licenses')
           (stage / 'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest() + '  ' + binary.name + '\n')
           metadata = dict(commit=os.environ['GITHUB_SHA'], target=target, runner=os.environ['BUILD_RUNNER'],
                           runner_arch=os.environ['RUNNER_ARCH'], runtime_platform=platform.platform(),
                           rust_version=os.environ['RUST_VERSION'], native_workspace_tests=True, native_corpus=True,
+                          artifact_flavor=os.environ['BUILD_FLAVOR'],
+                          artifact_features=['mcp'] if os.environ['BUILD_FLAVOR'] == 'mcp' else [],
+                          mcp_feature_native_tests=os.environ['BUILD_FLAVOR'] == 'mcp',
                           minimum_os_runtime_tested=False,
                           baseline='Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28',
                           caveat='Static baseline checks and modern-host tests do not prove minimum OS support. Linux additionally runs in glibc 2.28 userspace, with the host kernel.')
@@ -232,15 +297,17 @@ jobs:
           # An inner archive preserves executable permissions when Actions wraps it.
           if target.endswith('windows-msvc'):
               with zipfile.ZipFile('dist/' + name + '.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-                  for path in stage.iterdir():
-                      archive.write(path, name + '/' + path.name)
+                  for path in stage.rglob('*'):
+                      if path.is_file():
+                          archive.write(path, name + '/' + path.relative_to(stage).as_posix())
           else:
               with tarfile.open('dist/' + name + '.tar.gz', 'w:gz') as archive:
                   archive.add(stage, arcname=name)
       - name: Upload tested build archive
+        if: env.DISTRIBUTION_ENABLED == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: fileforge-${{ matrix.target }}
+          name: ${{ matrix.flavor.artifact_prefix }}-${{ matrix.platform.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip

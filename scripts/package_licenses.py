@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Collect exact, locked source notices; refuse distribution with incomplete review.
+
+No network, dependency execution, license guessing, or automatic review approval.
+Python 3.11+ and the already fetched Cargo/Rust toolchain are required.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = {
+    'x86_64-unknown-linux-gnu', 'aarch64-unknown-linux-gnu',
+    'x86_64-apple-darwin', 'aarch64-apple-darwin',
+    'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
+}
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(*args: str) -> str:
+    return subprocess.check_output(args, cwd=ROOT, text=True, encoding='utf-8')
+
+
+def collect(target: str, flavor: str, output: Path) -> list[str]:
+    if output.exists():
+        raise ValueError(f'Refusing stale or pre-existing output directory: {output}')
+    output.mkdir(parents=True)
+    errors: list[str] = []
+    inventory = json.loads((ROOT / 'licenses/cargo-inventory.json').read_text())
+    policy = json.loads((ROOT / 'licenses/distribution-review.json').read_text())
+    locked = tomllib.loads((ROOT / 'Cargo.lock').read_text())
+    checks = {(p['name'], p['version']): p.get('checksum') for p in locked['package']}
+    reviewed = {(p['name'], p['version']): p for p in inventory['packages']}
+    args = ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
+            '--filter-platform', target]
+    if flavor == 'mcp':
+        args += ['--features', 'fileforge-cli/mcp']
+    metadata = json.loads(run(*args))
+    resolved = {node['id'] for node in metadata['resolve']['nodes']}
+    packages = sorted((p for p in metadata['packages'] if p['id'] in resolved),
+                      key=lambda p: (p['name'], p['version']))
+    notices = [b'FileForge third-party notices\n\n'
+               b'Conservative target-filtered workspace coverage includes build and test dependencies.\n'
+               b'License declarations are descriptive; original license texts below govern.\n'
+               b'This document alone is NOT distribution approval; see license-audit.json.\n']
+    report_packages = []
+    for p in packages:
+        if p['id'] in metadata['workspace_members']:
+            continue
+        key = p['name'], p['version']
+        record = reviewed.get(key)
+        if not record or not record['files']:
+            errors.append(f'Missing source license inventory: {key}')
+            continue
+        if (p['license'], p['source'], checks.get(key)) != (
+                record['license'], record['source'], record['archive_sha256']):
+            errors.append(f'License/source/lock changed: {key}')
+            continue
+        directory = Path(p['manifest_path']).parent
+        archive = (directory.parent.parent.parent / 'cache' / directory.parent.name /
+                   (directory.name + '.crate'))
+        if not archive.is_file() or sha(archive.read_bytes()) != record['archive_sha256']:
+            errors.append(f'Missing or checksum-mismatched registry archive: {key}')
+            continue
+        # Verify original bytes against the locked crate, not just mutable extracted cache.
+        with tarfile.open(archive) as source:
+            entries = [(path, digest, None) for path, digest in record['files'].items()]
+            entries += [(path, detail['sha256'], detail['lines'])
+                        for path, detail in record.get('inline_notices', {}).items()]
+            for relative, expected, lines in sorted(entries, key=lambda entry: entry[0]):
+                member = source.getmember(directory.name + '/' + relative)
+                if not member.isfile():
+                    raise ValueError(f'Non-regular notice in crate: {key} {relative}')
+                content = source.extractfile(member).read()
+                if sha(content) != expected:
+                    errors.append(f'Notice checksum mismatch: {key} {relative}')
+                    continue
+                content.decode('utf-8')  # Reject ambiguous encoding; preserve original bytes.
+                if lines is not None:
+                    start, end = lines
+                    source_lines = content.splitlines(keepends=True)
+                    if not (1 <= start <= end <= len(source_lines)):
+                        raise ValueError(f'Invalid reviewed notice lines: {key} {relative}')
+                    content = b''.join(source_lines[start - 1:end])
+                header = (f'\n\n===== {p["name"]} {p["version"]}: {relative} =====\n'
+                          f'Declared license: {p["license"]}\n'
+                          f'Source: https://crates.io/crates/{p["name"]}/{p["version"]}\n'
+                          f'Crate SHA-256: {record["archive_sha256"]}\n\n')
+                notices += [header.encode(), content]
+        report_packages.append(record)
+    (output / 'THIRD-PARTY-NOTICES.txt').write_bytes(b''.join(notices))
+
+    # Rust provides its own standard-library copyright report and referenced licenses.
+    sysroot = Path(run('rustc', '--print', 'sysroot').strip())
+    rust_docs = sysroot / 'share/doc/rust'
+    rust_files = [rust_docs / 'COPYRIGHT-library.html', *sorted((rust_docs / 'licenses').glob('*'))]
+    rust_inventory = {}
+    if len(rust_files) < 2 or not rust_files[0].is_file():
+        errors.append('Missing Rust standard-library copyright report or license texts')
+    else:
+        for path in rust_files:
+            if not path.is_file():
+                continue
+            relative = path.relative_to(rust_docs)
+            dest = output / 'rust' / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = path.read_bytes()
+            dest.write_bytes(data)
+            rust_inventory[relative.as_posix()] = sha(data)
+    for name in ('LICENSE-MIT', 'LICENSE-APACHE'):
+        path = ROOT / name
+        expected = policy['project_license_sha256'].get(name)
+        if not expected or not path.is_file() or sha(path.read_bytes()) != expected:
+            errors.append(f'Project license text has not been approved and pinned: {name}')
+        else:
+            (output / name).write_bytes(path.read_bytes())
+    errors.extend(policy['unresolved_common'])
+    errors.extend(policy['unresolved_targets'].get(target, ['Target distribution review missing']))
+    report = dict(schema=1, target=target, flavor=flavor,
+                  cargo_lock_sha256=sha((ROOT / 'Cargo.lock').read_bytes()),
+                  rustc=run('rustc', '-vV').strip(), rust_files=rust_inventory,
+                  packages=report_packages, distribution_allowed=not errors, blockers=errors)
+    (output / 'license-audit.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--target', required=True, choices=sorted(TARGETS))
+    parser.add_argument('--flavor', required=True, choices=['default', 'mcp'])
+    parser.add_argument('--output', required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        errors = collect(args.target, args.flavor, args.output)
+    except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        print(f'License packaging blocked: {error}', file=sys.stderr)
+        return 1
+    if errors:
+        print('License packaging blocked:\n- ' + '\n- '.join(errors), file=sys.stderr)
+        return 1
+    print(f'License packaging verified: {args.output}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

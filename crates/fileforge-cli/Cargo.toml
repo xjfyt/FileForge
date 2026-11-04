@@ -8,7 +8,12 @@ license.workspace = true
 name = "fileforge"
 path = "src/main.rs"
 
+[features]
+default = []
+mcp = ["dep:fileforge-mcp"]
+
 [dependencies]
+fileforge-mcp = { path = "../fileforge-mcp", optional = true }
 fileforge-core = { path = "../fileforge-core" }
 serde.workspace = true
 serde_json.workspace = true

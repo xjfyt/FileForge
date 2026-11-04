@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/fileforge-core", "crates/fileforge-cli"]
+members = ["crates/fileforge-core", "crates/fileforge-cli", "crates/fileforge-mcp"]
+default-members = ["crates/fileforge-core", "crates/fileforge-cli"]
 resolver = "2"
 
 [workspace.package]

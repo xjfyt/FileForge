@@ -1,0 +1,367 @@
+//! Experimental read-only MCP stdio adapter. No network or child-process code.
+//! Launch authorization is immutable; client roots and arguments cannot expand it.
+use fileforge_core::{inspect_with_options, plan, InspectOptions, Policy, DEFAULT_MAX_BYTES};
+use rmcp::{
+    model::*,
+    service::{RequestContext, RxJsonRpcMessage, TxJsonRpcMessage},
+    transport::{async_rw::AsyncRwTransport, Transport},
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    borrow::Cow,
+    future::Future,
+    io,
+    io::Write,
+    path::{Component, Path},
+    sync::Arc,
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::Semaphore,
+};
+
+pub const MAX_FRAME_BYTES: usize = 64 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_REPORT_BYTES: usize = 128 * 1024;
+pub const MAX_SESSION_MESSAGES: usize = 256;
+const MAX_PATH_BYTES: usize = 4096;
+const MAX_TARGET_BYTES: usize = 128;
+
+/// Starts stdio service. Caller must require an explicitly supplied launch root.
+/// Blocking file operations are bounded but not interruptible; shutdown waits for
+/// already started operations. No subscriber is installed, so SDK tracing is off.
+pub fn serve(root: &Path, max_bytes: u64) -> Result<(), String> {
+    let server = Server::new(root, max_bytes)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| format!("MCP runtime: {e}"))?;
+    runtime.block_on(serve_io(server, tokio::io::stdin(), tokio::io::stdout()))
+}
+
+/// Immutable launch policy, shared only with the single active blocking worker.
+#[derive(Clone)]
+pub struct Server {
+    policy: Policy,
+    worker: Arc<Semaphore>,
+    max_bytes: u64,
+    #[cfg(test)]
+    gate: Option<Arc<TestGate>>,
+}
+impl Server {
+    pub fn new(root: &Path, max_bytes: u64) -> Result<Self, String> {
+        if !(1..=DEFAULT_MAX_BYTES).contains(&max_bytes) {
+            return Err(format!("MCP max-bytes must be 1..={DEFAULT_MAX_BYTES}"));
+        }
+        let policy =
+            Policy::new(root, max_bytes).map_err(|e| format!("{}: {}", e.code, e.message))?;
+        Ok(Self {
+            policy,
+            worker: Arc::new(Semaphore::new(1)),
+            max_bytes,
+            #[cfg(test)]
+            gate: None,
+        })
+    }
+    fn capabilities(&self) -> Value {
+        json!({"schema_version":"1.0", "experimental":true,
+            "transport":"stdio", "protocol_versions":["2025-11-25"],
+            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan"],
+            "read_only":true, "network_access_implemented":false, "network_sandbox":false,
+            "child_processes":false, "root_source":"explicit_launch_argument",
+            "paths":"relative_utf8_only", "max_path_bytes":MAX_PATH_BYTES,
+            "max_input_bytes":self.max_bytes,"max_frame_bytes":MAX_FRAME_BYTES,
+            "max_response_bytes":MAX_RESPONSE_BYTES,"max_report_bytes":MAX_REPORT_BYTES,
+            "max_session_messages":MAX_SESSION_MESSAGES,"session_limit_action":"close_and_restart",
+            "session_limit_counts":"all admitted messages including handshake and notifications",
+            "max_active_file_operations":1,"queue":"none_busy_error",
+            "cancellation":"SDK suppresses cancelled responses; bounded synchronous work continues and retains permit until completion",
+            "stable_snapshot":false, "inspection":"prefix and bounded ZIP metadata, not validation",
+            "planning":"inspection plus unsupported route report; never executes conversion",
+            "extraction":false,"conversion":false,"publication":false,
+            "malformed_frames":"SDK discards malformed JSON and oversized lines; not counted in admitted-message quota"})
+    }
+}
+
+/// Generic byte-stream entry point used by the protocol tests. Runtime callers
+/// expose stdio only; this function does not create listeners or connections.
+pub async fn serve_io<R, W>(server: Server, read: R, write: W) -> Result<(), String>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let inner = AsyncRwTransport::new_server(read, write).with_max_line_length(MAX_FRAME_BYTES);
+    let service = server
+        .serve(BoundedTransport {
+            inner,
+            admitted: 0,
+            initialize_seen: false,
+        })
+        .await
+        .map_err(|e| format!("MCP initialization: {e}"))?;
+    service
+        .waiting()
+        .await
+        .map_err(|e| format!("MCP service: {e}"))?;
+    Ok(())
+}
+
+// A lifetime quota bounds SDK task creation even for notifications, duplicate
+// IDs, cancelled requests whose responses are dropped, and slow stdout readers.
+// Backpressure alone in the handler would not bound those detached SDK tasks.
+struct BoundedTransport<T> {
+    inner: T,
+    admitted: usize,
+    initialize_seen: bool,
+}
+impl<T> Transport<RoleServer> for BoundedTransport<T>
+where
+    T: Transport<RoleServer, Error = io::Error> + 'static,
+{
+    type Error = io::Error;
+    fn send(
+        &mut self,
+        item: TxJsonRpcMessage<RoleServer>,
+    ) -> impl Future<Output = io::Result<()>> + Send + 'static {
+        let size_ok = serde_json::to_writer(
+            CappedCounter {
+                used: 1,
+                cap: MAX_RESPONSE_BYTES,
+            },
+            &item,
+        )
+        .is_ok();
+        let send = self.inner.send(item);
+        async move {
+            if !size_ok {
+                return Err(io::Error::other("MCP response limit exceeded"));
+            }
+            send.await
+        }
+    }
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
+        let message = self.inner.receive().await?;
+        if self.admitted >= MAX_SESSION_MESSAGES {
+            return None;
+        }
+        if !self.initialize_seen {
+            match &message {
+                JsonRpcMessage::Request(r)
+                    if matches!(r.request, ClientRequest::InitializeRequest(_)) =>
+                {
+                    self.initialize_seen = true
+                }
+                JsonRpcMessage::Request(r)
+                    if matches!(r.request, ClientRequest::PingRequest(_)) => {}
+                _ => return None,
+            }
+        }
+        if matches!(&message, JsonRpcMessage::Request(r) if r.id.to_string().len() > 256) {
+            return None;
+        }
+        self.admitted += 1;
+        Some(message)
+    }
+    async fn close(&mut self) -> io::Result<()> {
+        self.inner.close().await
+    }
+}
+struct CappedCounter {
+    used: usize,
+    cap: usize,
+}
+impl Write for CappedCounter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.used = self
+            .used
+            .checked_add(bytes.len())
+            .filter(|n| *n <= self.cap)
+            .ok_or_else(|| io::Error::other("serialized size limit exceeded"))?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn invalid(message: impl Into<String>) -> ErrorData {
+    ErrorData::invalid_params(message.into(), None)
+}
+fn result(value: Value, error: bool) -> CallToolResponse {
+    let result = if error {
+        CallToolResult::structured_error(value)
+    } else {
+        CallToolResult::structured(value)
+    };
+    result.into()
+}
+fn failure(code: &str, message: &str) -> CallToolResponse {
+    result(
+        json!({"status":"error","code":code,"message":message}),
+        true,
+    )
+}
+fn arguments<T: serde::de::DeserializeOwned>(
+    request: CallToolRequestParams,
+) -> Result<T, ErrorData> {
+    serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
+        .map_err(|_| invalid("Arguments do not match the tool schema"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectArgs {
+    input: String,
+    #[serde(default)]
+    sha256: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanArgs {
+    input: String,
+    target: String,
+}
+fn input_path(input: &str) -> Result<(), ErrorData> {
+    // Also reject foreign-platform prefixes and separators, so a configuration
+    // cannot gain a different meaning when moved between Windows and Unix.
+    if input.is_empty()
+        || input.len() > MAX_PATH_BYTES
+        || input.contains(['\0', ':', '\\'])
+        || !Path::new(input)
+            .components()
+            .all(|p| matches!(p, Component::Normal(_)))
+    {
+        return Err(invalid("input must be a nonempty relative UTF-8 path without traversal, prefixes or backslashes (maximum 4096 bytes)"));
+    }
+    Ok(())
+}
+fn tools() -> Vec<Tool> {
+    let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES,"description":"Relative UTF-8 path under immutable launch root; 4096-byte runtime limit; no traversal, URL, backslash or prefix"});
+    [("fileforge_capabilities","Report this experimental MCP subset and resource limits.",json!({"type":"object","properties":{},"additionalProperties":false})),
+     ("fileforge_inspect","Inspect prefix and bounded ZIP metadata. Not document validation, decoding or a stable snapshot.",json!({"type":"object","properties":{"input":path.clone(),"sha256":{"type":"boolean","default":false}},"required":["input"],"additionalProperties":false})),
+     ("fileforge_plan","Read-only inspection and unsupported conversion-route report. Never creates output or executes conversion.",json!({"type":"object","properties":{"input":path,"target":{"type":"string","minLength":1,"maxLength":MAX_TARGET_BYTES,"description":"Requested target label only, not a supported conversion promise"}},"required":["input","target"],"additionalProperties":false}))]
+    .into_iter().map(|(name,description,schema)| {
+        let mut tool=Tool::new(name,description,schema.as_object().expect("static schema object").clone());
+        let mut annotations=ToolAnnotations::default();
+        annotations.read_only_hint=Some(true); annotations.destructive_hint=Some(false); annotations.open_world_hint=Some(false);
+        tool.annotations=Some(annotations); tool
+    }).collect()
+}
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("fileforge", env!("CARGO_PKG_VERSION")))
+            .with_protocol_version(ProtocolVersion::V_2025_11_25)
+    }
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Owned(vec![ProtocolVersion::V_2025_11_25])
+    }
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        if request.is_some_and(|p| p.cursor.is_some()) {
+            return Err(invalid("No pagination cursor is supported"));
+        }
+        Ok(ListToolsResult::with_all_items(tools()))
+    }
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        enum Operation {
+            Inspect(String, bool),
+            Plan(String, String),
+        }
+        let operation = match request.name.as_ref() {
+            "fileforge_capabilities" => {
+                let _: Empty = arguments(request)?;
+                return Ok(result(self.capabilities(), false));
+            }
+            "fileforge_inspect" => {
+                let args: InspectArgs = arguments(request)?;
+                input_path(&args.input)?;
+                Operation::Inspect(args.input, args.sha256)
+            }
+            "fileforge_plan" => {
+                let args: PlanArgs = arguments(request)?;
+                input_path(&args.input)?;
+                if args.target.is_empty()
+                    || args.target.len() > MAX_TARGET_BYTES
+                    || args.target.chars().any(char::is_control)
+                {
+                    return Err(invalid(
+                        "target must be 1..=128 bytes without control characters",
+                    ));
+                }
+                Operation::Plan(args.input, args.target)
+            }
+            _ => return Err(invalid("Unknown tool")),
+        };
+        if context.ct.is_cancelled() {
+            return Ok(failure("cancelled", "Request cancelled before starting"));
+        }
+        let permit = match self.worker.clone().try_acquire_owned() {
+            Ok(p) => p,
+            Err(_) => {
+                return Ok(failure(
+                    "busy",
+                    "One file operation is already running; retry after it completes",
+                ))
+            }
+        };
+        let policy = self.policy.clone();
+        #[cfg(test)]
+        let gate = self.gate.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.started.notify_one();
+                let _ = gate.release.lock().unwrap().recv();
+            }
+            let report = match operation {
+                Operation::Inspect(path, sha256) => {
+                    inspect_with_options(&policy, Path::new(&path), InspectOptions { sha256 })
+                }
+                Operation::Plan(path, target) => plan(&policy, Path::new(&path), &target),
+            };
+            if serde_json::to_writer(
+                CappedCounter {
+                    used: 0,
+                    cap: MAX_REPORT_BYTES,
+                },
+                &report,
+            )
+            .is_err()
+            {
+                return failure(
+                    "report_limit",
+                    "Report exceeds the MCP subset output budget; no output was emitted",
+                );
+            }
+            let error = report.exit_code != 0;
+            match serde_json::to_value(report) {
+                Ok(value) => result(value, error),
+                Err(_) => failure("serialization_error", "Unable to serialize report"),
+            }
+        });
+        Ok(match job.await {
+            Ok(response) => response,
+            Err(_) => failure("worker_error", "File operation failed"),
+        })
+    }
+}
+
+#[cfg(test)]
+struct TestGate {
+    started: tokio::sync::Notify,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+#[cfg(test)]
+mod tests;

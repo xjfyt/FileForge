@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "project_license_sha256": {},
+  "unresolved_common": [
+    "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review."
+  ],
+  "unresolved_targets": {
+    "x86_64-unknown-linux-gnu": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ],
+    "aarch64-unknown-linux-gnu": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ],
+    "x86_64-apple-darwin": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ],
+    "aarch64-apple-darwin": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ],
+    "x86_64-pc-windows-msvc": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ],
+    "aarch64-pc-windows-msvc": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ]
+  }
+}

@@ -7,6 +7,7 @@
 ## 一、当前能做什么
 
 - 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
+- PDF 探测附带可选[头部版本证据](docs/pdf-inspection.md)，仅检查既有前缀前 9 字节，不提取正文、不渲染、不验证文档或扫描安全性。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
 - 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
@@ -139,8 +140,9 @@ cargo test --workspace --locked
 - [六目标原生产物与最低系统验证](docs/six-target-build.md)
 - [分阶段路线图](docs/roadmap.md)
 - [FileForge Agent Skill：当前 CLI 子集用法](skills/fileforge/SKILL.md)
+- [实验性只读 MCP stdio](docs/mcp-stdio.md)
 
-仓库提供的 Agent Skill 只指导当前 CLI 子集用法，不附带 FileForge 二进制；需自行构建或使用已安装的可执行文件。可选 Python 样例验证器仅供开发检查，正常使用不依赖 Python。该 Skill 不代表 MCP 服务、PDF 转换、渲染或 OCR 已实现。
+仓库提供的 Agent Skill 只指导当前 CLI 子集用法，不附带 FileForge 二进制；需自行构建或使用已安装的可执行文件。可选 Python 样例验证器仅供开发检查，正常使用不依赖 Python。该 Skill 本身不提供 MCP 服务、PDF 转换、渲染或 OCR。
 
 工作区许可证元数据为 `MIT OR Apache-2.0`。发布前仍需核对仓库许可证正文、依赖及未来引擎的许可证与分发义务。
 
@@ -154,3 +156,9 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ```
 
 候选必须已经存在于同一根目录下，且不能与源文件是同一文件或硬链接别名。XLSX 的工作表、范围与 `--value-policy` 必须匹配原转换选项；未指定范围会使用该路线默认范围。只读、不写产物；支持路线、源预算、公式缓存和损失限制与 convert 一致。核对的是当前版本重新生成的精确内容字节，不是 JSON 报告或摘要字符串，也不是任意合法 HTML/CSV 的语义等价。相等退出 0、不等退出 6，错误另行返回；两文件未加锁或做稳定快照。详见[核对契约](docs/architecture.md#十五确定性转换产物核对)。
+
+## 九、实验性只读 MCP stdio
+
+可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，用 `fileforge --root /absolute/trusted/directory serve mcp` 启动；必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
+
+仅提供 fileforge_capabilities、fileforge_inspect、fileforge_plan 三个只读工具，不暴露提取、转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。完整边界见[MCP 契约](docs/mcp-stdio.md)。此新 feature 的最终跨平台原生 CI 尚待验收，不能继承先前 CLI 通过结论。

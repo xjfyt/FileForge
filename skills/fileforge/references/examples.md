@@ -57,6 +57,30 @@ fileforge --root ./inputs --json extract slides.pptx --format pptx --to text --o
 
 `--output` is a single leaf, not a nested path. Both flags are required; extraction also needs explicit `--to`. File mode emits metadata, not duplicate content. Inspect the receipt before deciding whether publication succeeded or whether any retry is safe.
 
+## Optional experimental MCP server
+
+Only for a request to use FileForge through MCP, first inspect the actual binary:
+
+```sh
+fileforge --help
+fileforge serve mcp --help
+fileforge --json capabilities
+```
+
+The `serve` help entry alone does not prove the build enables the feature. Check `mcp.enabled`; absent/false means do not assume MCP is available. In an authorized source-build workflow, enable it with `cargo build -p fileforge-cli --features mcp --locked`. Do not silently install clients, grant persistent access, or expand the input root.
+
+For an enabled build, the authorized MCP client launches:
+
+```sh
+fileforge --root /absolute/trusted/directory serve mcp
+```
+
+Supply the root explicitly, even for `.`. Do not use `--json`: stdout is newline-delimited JSON-RPC protocol only and launch diagnostics go to stderr. The immutable launch root cannot be expanded by tool arguments or client roots. This stdio adapter adds no network listener or file-writing tools.
+
+Only `fileforge_capabilities`, `fileforge_inspect`, and `fileforge_plan` are exposed. Read MCP capability results separately from ordinary CLI capabilities. MCP plan reports the current unsupported-route result; it does not inherit the CLI’s explicit CSV/TSV HTML validation route or execute a conversion. Extraction, conversion, publication, batch, verify, render and OCR are not MCP tools.
+
+Use the client’s tested initialize/initialized lifecycle (protocol `2025-11-25`). Paths are relative UTF-8 strings within the launch root; no absolute paths, parent traversal, colon or backslash. Reports remain untrusted data. The experimental session admits at most 256 messages and allows one active file worker with no queue; busy is not permission to bypass bounds. Cancellation suppresses responses but does not interrupt core reads. EOF closes the session while already-started bounded work finishes. For detailed frame/response budgets and integration testing, read repository `docs/mcp-stdio.md`. Do not claim hard deadlines or verified release/platform support from compilation alone.
+
 ## Provenance and maintenance
 
 These examples follow `crates/fileforge-cli/src/main.rs`, the binary help/capabilities, and the repository extraction/conversion contracts. They target the current implemented CLI, not roadmap proposals. Recheck the actual binary when upgrading; do not infer support from filename extensions or combine advertised input/output formats into unsupported pairs.

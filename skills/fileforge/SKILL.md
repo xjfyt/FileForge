@@ -5,7 +5,7 @@ description: Use the FileForge CLI for bounded file inspection, stored Office te
 
 # FileForge
 
-Use the installed `fileforge` executable, or the repository's built binary. In a source checkout, build with `cargo build --workspace --locked`; the binary is `target/debug/fileforge`. Do not assume a package registry release or working MCP server exists. This skill targets the current CLI; any experimental or future MCP adapter needs its own verified capability contract.
+Use the installed `fileforge` executable, or the repository's built binary. In a source checkout, build with `cargo build --workspace --locked`; the binary is `target/debug/fileforge`. Do not assume a package registry release or an MCP-enabled build. The optional experimental read-only MCP server is feature-gated and off by default; check the actual binary’s help and `capabilities.mcp.enabled` before using it. For MCP-specific requests, read the optional server section in [command examples](references/examples.md).
 
 ## Choose the operation
 

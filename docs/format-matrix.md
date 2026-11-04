@@ -8,7 +8,7 @@
 | `jpeg` | `FF D8 FF` | 无 | 无 / 无 | 不解析标记、EXIF、色彩 |
 | `gif` | `GIF87a` 或 `GIF89a` | 无 | 无 / 无 | 不检查帧、动画 |
 | `webp` | 开头 RIFF，偏移 8 为 WEBP | 无 | 无 / 无 | 不验证容器长度 |
-| `pdf` | 开头 `%PDF-` | 无 | 无 / 无 | 不检查版本、页数、加密或脚本 |
+| `pdf` | 开头 `%PDF-`，附带有限头部版本声明证据 | 无 | 无 / 无 | [头部证据](pdf-inspection.md)不是有效版本或文档验证；不读取正文、页数、加密或脚本 |
 | `zip` | ZIP 前缀触发有界目录/本地头/标准 descriptor 检查，未找到完整 OOXML 家族标记 | 有限元数据检查，非完整验证 | 无 / 无 | 不解压，不验证 CRC |
 | `ooxml_word` | 包标记及 `word/document.xml` 条目 | 同上 | 无 / 无 | Word 家族候选，不能区分 DOCX/DOCM/模板 |
 | `ooxml_spreadsheet` | 包标记及 `xl/workbook.xml` 条目 | 同上 | 无 / 无 | 工作簿家族候选，不能区分 XLSX/XLSM/模板 |
@@ -95,3 +95,7 @@ DOCX `extract --to text|md` 可输出上述已存储正文的选定表示：raw/
 PPTX `extract --to text` 输出精确的局部存储文本及生成页/图片标记：raw/JSON stdout 或实验性不覆盖文件发布，提供精确 UTF-8 摘要。仅 text（非 md），内容限 8 MiB、报告限 16 MiB；省略结构化 slide/block/picture 元数据，不补全母版文字或图片内容，不代表可见文字/渲染保真。见[PPTX 输出合同](pptx-extraction.md)。
 
 PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重复、空白、前导零与越界；按源顺序保留原 slide/picture 索引，不补缺口页。完整源解析和预算先执行，最终 JSON 预算才针对筛选结果；未选页错误仍整体失败，不是隐私或访问边界。
+
+## 八、实验性 MCP 暴露范围
+
+可选、默认关闭的 mcp feature 仅把 fileforge_capabilities、fileforge_inspect、fileforge_plan 暴露为 stdio 工具。MCP inspect 与本表探测范围相同，不验证完整格式；MCP plan 不执行转换，标签不表示支持路线。extract/convert/verify/文件发布/媒体/PDF 渲染均未通过 MCP 暴露；不能把 CLI 能力矩阵直接当成 MCP 工具矩阵。显式启动 root、协议/并发/会话预算和取消限制见[MCP 契约](mcp-stdio.md)，最终跨平台验收仍待补证。

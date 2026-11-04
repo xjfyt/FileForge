@@ -7,6 +7,7 @@ pub mod pptx;
 pub use hash::sha256_bytes;
 pub mod html;
 pub mod output;
+pub mod pdf;
 pub mod verify;
 #[cfg(windows)]
 mod windows;
@@ -163,6 +164,8 @@ pub struct Input {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes_hashed: Option<u64>,
     pub detected_format: Option<Format>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_header: Option<pdf::HeaderEvidence>,
     pub evidence: Option<&'static str>,
 }
 #[derive(Debug, Serialize)]
@@ -196,6 +199,7 @@ impl Report {
                 sha256: None,
                 bytes_hashed: None,
                 detected_format: None,
+                pdf_header: None,
                 evidence: None,
             },
             outputs: vec![],
@@ -402,6 +406,13 @@ pub fn inspect_with_options(policy: &Policy, path: &Path, options: InspectOption
             });
         } else {
             report.warnings.push(Diagnostic { code: "not_validated".into(), message: "Prefix detection only; file structure and full text encoding are not validated.".into() });
+        }
+        if format == Format::Pdf {
+            report.input.pdf_header = pdf::header_evidence(&bytes);
+            report.warnings.push(Diagnostic {
+                code: "pdf_header_only".into(),
+                message: "PDF header evidence only, not document validation or effective version. Objects, pages, text, encryption, signatures and active content are not inspected; a recognized header does not establish safety or readability.".into(),
+            });
         }
         report.input.detected_format = Some(format);
         if options.sha256 {
