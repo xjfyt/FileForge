@@ -23,3 +23,22 @@ The dedicated `extraction-supervisor-linux` job in [Rust CI](../../.github/workf
 Tests cover strict fail-closed, malformed/oversized requests, malformed/truncated/non-UTF8/extra responses, success, crash, stdout/stderr flood, blocked input, deadline, cancellation, environment removal, direct-child reaping and permit reuse/concurrency. They do not validate the missing security boundaries above. The production release gates in ADR-0002 remain open.
 
 The integration runner has an independent five-second watchdog with bounded nonblocking output capture and process-group kill/reap for the test host. A deliberately stuck host verifies that watchdog. This test-only group cleanup is not a production containment guarantee. The real worker implementation is also exercised through the supervisor using the original generated `sample.pdf` fixture (`MARKER_PDF_731`) and malformed DOCX bytes; the PDF comes from `../anydoc-rust/create_fixtures.py`. `Error::Cleanup` explicitly means termination/reaping could not be confirmed; the drop guard is best effort and does not prove cleanup succeeded.
+
+## Allocation-free PDF page-response contract (not wired to a parser)
+
+`pdf_response` adds a pure, borrowed-slice protocol validator. It does not parse PDF, spawn a worker, read files or allocate output buffers; neither `Supervisor::run` nor the existing worker uses it yet. Strict mode still returns `SandboxUnavailable` before worker admission. The existing trusted-fixture mode is not expanded by this addition.
+
+Version `PFX1` consists of the four-byte magic, four little-endian u32 fields (`declared_total_pages`, `first`, `last`, `record_count`), then records: u32 page number, u8 kind, u32 payload length, payload. Pages use one-based numbering. Kinds are explicit blank declaration (0, empty), nonempty UTF-8 text (1), needs OCR (2, empty), decoding failure (3, empty) or budget failure (4, empty). Unknown kinds, unexpected payloads, empty text records and trailing data are rejected. A genuinely blank page must be distinguished by the future parser from undecodable or skipped content; the validator cannot infer that distinction itself.
+
+The validator enforces requested all-pages/range consistency against the response's **declared** page count, contiguous unique records, a document-page ceiling, wire-byte ceiling, per-page and cumulative text-byte ceilings, and strict UTF-8. Truncation or any explicit page failure rejects the entire response. Header-declared counts never drive memory preallocation; impossible minimum record sizes are checked before traversal. Successful results borrow their text from the immutable input and expose a page iterator, not an allocated concatenated Markdown string or a publication permit. Whitespace-only text is allowed and does not prove meaningful extraction. Later JSON/HTML escaping and output serialization need their own expansion budgets.
+
+These checks establish only **protocol consistency**, not the truth of page counts, blank declarations, completeness or fidelity. A buggy parser that silently skips a page then reports it as blank could still produce a conforming response. `pdf-inspector`'s error-to-empty-page behavior must be repaired or replaced before a production worker may use this contract; checking nonempty final text is insufficient. The decoded response cannot authenticate an untrusted worker or substitute for isolation.
+
+The slice already exists at validation time: `wire_bytes` is an admission check, not a limit on prior transport buffering. A future IPC reader must bound buffers before allocation/read, enforce a deadline and cancellation, and require stream EOF at the correct frame boundary. No current transport behavior is changed. The module contains no allocations; the tests allocate only self-authored response bytes. Tests cover malicious lengths/counts, every truncation point, duplicate/out-of-order/missing pages, false range declarations, exact/over-limit budgets, malformed UTF-8, explicit failures and a deterministic 4,096-input byte corpus. This is not a completed fuzz campaign or cross-platform runtime certification.
+
+Focused checks that do not execute the PDF parser or integration runner:
+
+```sh
+cargo test --manifest-path experiments/extraction-supervisor/Cargo.toml --locked --offline --lib pdf_response
+cargo test --manifest-path experiments/extraction-supervisor/Cargo.toml --locked --offline --lib strict_fails_closed
+```

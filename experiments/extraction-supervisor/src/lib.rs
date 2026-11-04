@@ -462,3 +462,6 @@ mod tests {
         }
     }
 }
+
+/// Allocation-free experimental PDF worker response contract.
+pub mod pdf_response;
