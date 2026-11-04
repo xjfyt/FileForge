@@ -227,6 +227,31 @@ mod linux {
         sync_dir(directory).map_err(PublishedNotDurable)
     }
     fn link(staging: &File, directory: &File, name: &CStr) -> io::Result<()> {
+        link_with_primary(staging, directory, name, link_empty_path)
+    }
+    fn link_with_primary<F>(
+        staging: &File,
+        directory: &File,
+        name: &CStr,
+        primary: F,
+    ) -> io::Result<()>
+    where
+        F: FnOnce(&File, &File, &CStr) -> io::Result<()>,
+    {
+        match primary(staging, directory, name) {
+            Ok(()) => Ok(()),
+            // Linux rejects AT_EMPTY_PATH before linking when the capability is
+            // absent. Only these definite no-link failures permit another route.
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::EPERM)) => {
+                let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+                let proc_root = open_at(libc::AT_FDCWD, c"/proc", flags, 0)?;
+                let source = ProcFdSource::open(&proc_root, staging)?;
+                source.link_into(directory, name)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn link_empty_path(staging: &File, directory: &File, name: &CStr) -> io::Result<()> {
         // SAFETY: both fds remain owned/live; strings are NUL-terminated. The
         // source is the held unnamed inode, not an attacker-replaceable name.
         // linkat creates the destination atomically and never overwrites it.
@@ -245,9 +270,263 @@ mod linux {
         Ok(())
     }
 
+    fn require_procfs(directory: &File) -> io::Result<()> {
+        let mut status = std::mem::MaybeUninit::<libc::statfs>::uninit();
+        // SAFETY: the descriptor is live; status is writable statfs storage.
+        if unsafe { libc::fstatfs(directory.as_raw_fd(), status.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful fstatfs initialized status.
+        if unsafe { status.assume_init() }.f_type as u32 != 0x9fa0 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "output fallback requires a verified procfs directory",
+            ));
+        }
+        Ok(())
+    }
+
+    /// A current-process procfs fd directory and verified live inode reference.
+    /// No user-supplied paths or readlink-produced filesystem targets are used.
+    struct ProcFdSource<'a> {
+        directory: File,
+        number: CString,
+        // Keep both the source descriptor number and identity proof live through
+        // linkat. Procfs fd entries cannot be renamed/replaced by filesystem peers.
+        _staging: &'a File,
+        _verified_source: File,
+    }
+    impl<'a> ProcFdSource<'a> {
+        fn open(proc_root: &File, staging: &'a File) -> io::Result<Self> {
+            require_procfs(proc_root)?;
+            let mut target = [0u8; 64];
+            // SAFETY: proc_root is live; self is NUL-terminated and target is
+            // writable for the given length. readlinkat does not append NUL.
+            let size = unsafe {
+                libc::readlinkat(
+                    proc_root.as_raw_fd(),
+                    c"self".as_ptr(),
+                    target.as_mut_ptr().cast(),
+                    target.len(),
+                )
+            };
+            if size < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: getpid has no preconditions and does not mutate memory.
+            let pid = unsafe { libc::getpid() };
+            let pid =
+                checked_self_pid(&target[..size as usize], size as usize == target.len(), pid)?;
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let process = open_at(proc_root.as_raw_fd(), &pid, flags, 0)?;
+            require_procfs(&process)?;
+            let directory = open_at(process.as_raw_fd(), c"fd", flags, 0)?;
+            require_procfs(&directory)?;
+            let number =
+                CString::new(staging.as_raw_fd().to_string()).expect("decimal fd has no NUL");
+            let verified_source = verify_source(&directory, &number, staging)?;
+            Ok(Self {
+                directory,
+                number,
+                _staging: staging,
+                _verified_source: verified_source,
+            })
+        }
+        fn link_into(&self, directory: &File, name: &CStr) -> io::Result<()> {
+            // SAFETY: all descriptors remain live/owned, names are NUL-terminated.
+            // Following the kernel's numeric procfd entry resolves the held inode,
+            // not its former path. The destination remains handle-relative and
+            // linkat still fails on every preexisting destination entry.
+            if unsafe {
+                libc::linkat(
+                    self.directory.as_raw_fd(),
+                    self.number.as_ptr(),
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::AT_SYMLINK_FOLLOW,
+                )
+            } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+    }
+    fn checked_self_pid(target: &[u8], truncated: bool, pid: libc::pid_t) -> io::Result<CString> {
+        let expected = pid.to_string();
+        if truncated || target != expected.as_bytes() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "procfs self does not identify this process in its PID namespace",
+            ));
+        }
+        Ok(CString::new(expected).expect("decimal PID has no NUL"))
+    }
+    fn verify_source(directory: &File, number: &CStr, staging: &File) -> io::Result<File> {
+        use std::os::unix::fs::MetadataExt;
+        // This is the one intentional magic-link traversal: its parent is a
+        // verified pinned current-process procfd directory, never caller input.
+        let source = open_at(
+            directory.as_raw_fd(),
+            number,
+            libc::O_PATH | libc::O_CLOEXEC,
+            0,
+        )?;
+        let expected = staging.metadata()?;
+        let actual = source.metadata()?;
+        if !expected.is_file()
+            || expected.nlink() != 0
+            || !actual.is_file()
+            || actual.dev() != expected.dev()
+            || actual.ino() != expected.ino()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "procfd source does not match the held unnamed staging inode",
+            ));
+        }
+        Ok(source)
+    }
+
     #[cfg(test)]
     mod fault_tests {
         use super::*;
+        fn force_procfd(staging: &File, directory: &File, name: &CStr) -> io::Result<()> {
+            link_with_primary(staging, directory, name, |_, _, _| {
+                Err(io::Error::from_raw_os_error(libc::ENOENT))
+            })
+        }
+        #[test]
+        fn procfd_fallback_publishes_complete_inode_without_overwrite() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = open_root(dir.path()).unwrap();
+            publish_with_ops(
+                &root,
+                Path::new("result"),
+                |w| w.write_all(b"complete"),
+                File::sync_all,
+                force_procfd,
+                File::sync_all,
+            )
+            .unwrap();
+            assert_eq!(
+                std::fs::read(dir.path().join("result")).unwrap(),
+                b"complete"
+            );
+            for name in ["result", "symlink"] {
+                if name == "symlink" {
+                    std::os::unix::fs::symlink("absent", dir.path().join(name)).unwrap();
+                }
+                let result = publish_with_ops(
+                    &root,
+                    Path::new(name),
+                    |w| w.write_all(b"other"),
+                    File::sync_all,
+                    force_procfd,
+                    File::sync_all,
+                );
+                assert!(
+                    matches!(result, Err(PublishError::NotPublished(e)) if e.kind() == io::ErrorKind::AlreadyExists)
+                );
+            }
+            assert_eq!(
+                std::fs::read(dir.path().join("result")).unwrap(),
+                b"complete"
+            );
+            assert!(!dir.path().join("absent").exists());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+        #[test]
+        fn procfd_fallback_rejects_fake_procfs_and_mismatched_descriptor() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = open_root(dir.path()).unwrap();
+            let staging = open_at(
+                root.as_raw_fd(),
+                c".",
+                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600,
+            )
+            .unwrap();
+            assert!(
+                matches!(ProcFdSource::open(&root, &staging), Err(e) if e.kind() == io::ErrorKind::Unsupported)
+            );
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let proc_root = open_at(libc::AT_FDCWD, c"/proc", flags, 0).unwrap();
+            let source = ProcFdSource::open(&proc_root, &staging).unwrap();
+            let other = open_at(
+                root.as_raw_fd(),
+                c".",
+                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600,
+            )
+            .unwrap();
+            let other_number = CString::new(other.as_raw_fd().to_string()).unwrap();
+            assert!(
+                matches!(verify_source(&source.directory, &other_number, &staging), Err(e) if e.kind() == io::ErrorKind::InvalidData)
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+        #[test]
+        fn procfd_self_identity_requires_exact_complete_pid() {
+            for (target, truncated) in [
+                (b"".as_slice(), false),
+                (b"124", false),
+                (b"0123", false),
+                (b"../123", false),
+                (b"123/other", false),
+                (b"123", true),
+            ] {
+                assert!(checked_self_pid(target, truncated, 123).is_err());
+            }
+            assert_eq!(
+                checked_self_pid(b"123", false, 123).unwrap().as_bytes(),
+                b"123"
+            );
+        }
+        #[test]
+        fn capability_eperm_uses_verified_procfd_fallback() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = open_root(dir.path()).unwrap();
+            let staging = open_at(
+                root.as_raw_fd(),
+                c".",
+                libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                0o600,
+            )
+            .unwrap();
+            staging.sync_all().unwrap();
+            link_with_primary(&staging, &root, c"result", |_, _, _| {
+                Err(io::Error::from_raw_os_error(libc::EPERM))
+            })
+            .unwrap();
+            root.sync_all().unwrap();
+            assert_eq!(std::fs::read(dir.path().join("result")).unwrap(), b"");
+        }
+        #[test]
+        fn unexpected_primary_link_errors_never_fall_back() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = open_root(dir.path()).unwrap();
+            for errno in [
+                libc::EIO,
+                libc::EINTR,
+                libc::EEXIST,
+                libc::EINVAL,
+                libc::EOPNOTSUPP,
+            ] {
+                let staging = open_at(
+                    root.as_raw_fd(),
+                    c".",
+                    libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+                    0o600,
+                )
+                .unwrap();
+                let result = link_with_primary(&staging, &root, c"result", |_, _, _| {
+                    Err(io::Error::from_raw_os_error(errno))
+                });
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(errno));
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
+        }
         #[test]
         fn injected_sync_and_link_errors_have_correct_publication_state() {
             for stage in 0..3 {

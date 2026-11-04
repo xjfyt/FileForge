@@ -24,7 +24,8 @@ directory durability remains unconfirmed.
   There is no temporary directory entry that another process can swap. The caller
   receives only a borrowed `Write` interface, not the descriptor or a path.
 - On callback success, flush the writer and `fsync` the inode. Publish the held
-  inode with `linkat(AT_EMPTY_PATH)`. The atomic link operation fails if **any**
+  inode with `linkat(AT_EMPTY_PATH)`, or the verified procfd route described below
+  when the capability check rejects that flag. The atomic link operation fails if **any**
   destination entry already exists, including directories and dangling symlinks.
   There is no overwrite flag and no check-then-rename race.
 - After linking, `fsync` the root directory. Callback errors or unwinding panics
@@ -38,18 +39,42 @@ The root must report the filesystem magic of Linux ext-family, XFS, Btrfs or tmp
 Network filesystems, FUSE, overlayfs and unknown filesystems are deliberately rejected;
 filesystem operations with ambiguous remote completion cannot support this API's
 pre-publication error contract. This allowlist is necessary but not sufficient:
-the kernel, filesystem and security policy must also support `O_TMPFILE`, linking
-its inode with `AT_EMPTY_PATH`, and file/directory `fsync`. Unsupported operations
-return errors; there is no named-temp, procfs, copy or overwriting rename fallback.
+the kernel, filesystem and security policy must also support `O_TMPFILE`, a secure
+inode-linking route, and file/directory `fsync`. Unsupported operations return errors;
+there is no named temporary-file, copy or overwriting rename fallback.
 
-The Linux `linkat` documentation describes `CAP_DAC_READ_SEARCH` requirements for
-`AT_EMPTY_PATH`. The current native test environment permits linking an owned
-`O_TMPFILE` inode without effective capabilities, but this is **not a portability
-guarantee** for all Linux kernels/security policies. Linux 6.8 unconditionally checks this capability for `AT_EMPTY_PATH`
+The primary route is `linkat(AT_EMPTY_PATH)`. Linux 6.8 checks
+`CAP_DAC_READ_SEARCH` for this flag
 ([kernel implementation](https://github.com/torvalds/linux/blob/v6.8/fs/namei.c#L4379-L4381));
-unprivileged publication therefore fails there. Other environments may return
-`EPERM`/`ENOENT` at publication. Do not add privileges to work around failure. CI must
-exercise this behavior on its actual kernel; broader support remains unverified.
+unprivileged attempts can fail with `ENOENT`/`EPERM`. Only these definite no-link
+errors enable the following procfd route. Other errors, including `EIO`, `EINTR`,
+`EEXIST`, `EINVAL` and `EOPNOTSUPP`, never cause a second publication attempt. No
+privilege escalation is used, and successful publication is never retried.
+
+The fallback opens `/proc` with directory/no-follow/close-on-exec flags and checks
+`PROC_SUPER_MAGIC`. A bounded `readlinkat` of its kernel `self` entry must return
+exactly the current numeric PID, with no truncation. It then opens that numeric PID
+and `fd` directories relative to pinned handles, with no-follow flags and procfs
+checks at each step. Namespace mismatches, absent procfs and ordinary lookalike
+directories fail closed. Only the final kernel-generated numeric descriptor entry
+is intentionally followed: an `O_PATH` handle must identify the same regular,
+still-unnamed inode (device and inode number) as the owned staging file.
+
+All handles remain live while `linkat(pinned_proc_fd_dir, numeric_fd, output_root,
+leaf, AT_SYMLINK_FOLLOW)` publishes the inode. No `/proc` pathname is resolved again
+at publication, no readlink target is treated as an ordinary source filename, and
+no mutable temporary filename is introduced. Genuine current-process procfd entries
+cannot be replaced by other filesystem writers. Privileged mount manipulation,
+hostile code closing/reusing descriptors inside this process, and hostile same-UID
+procfd/ptrace peers remain outside the threat model. The destination retains atomic
+no-replace semantics. See the documented procfd alternative in
+[link(2)](https://man7.org/linux/man-pages/man2/link.2.html).
+
+Native tests forcibly exercise both capability-error fallback branches even when
+`AT_EMPTY_PATH` works locally. They check complete output, existing-file/dangling-link
+collisions, non-procfs roots, wrong/truncated PID identity, mismatched source inodes,
+and refusal to retry other primary errors. Mandatory Linux CI remains strict; these
+tests do not establish support until the corresponding target CI run succeeds.
 
 <a id="windows-local-ntfs-mechanism-and-verified-ci-scope"></a>
 
