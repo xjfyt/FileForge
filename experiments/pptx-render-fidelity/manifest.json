@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "scope": "original synthetic fixture; reference is LibreOffice comparison, not PowerPoint gold",
+  "cases": [
+    {
+      "id": "inherited_layout",
+      "source": "fixtures/inherited_layout.pptx",
+      "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+      "pages": [
+        {
+          "size_points": [
+            720,
+            540
+          ],
+          "required_text": [
+            "FileForge POC",
+            "MARKER_PPTX_731",
+            "English and 中文测试"
+          ]
+        }
+      ],
+      "reference": {
+        "path": "references/inherited_layout.libreoffice.pdf",
+        "sha256": "5083898c7d395a67025567297a694e81910e0e80d81d456a6777e2f81d00d805",
+        "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+        "kind": "libreoffice_comparison",
+        "application": "LibreOffice Impress",
+        "version_evidence": "PDF Producer metadata retained; exact generating binary was not recorded for this older baseline",
+        "origin": "Copied unchanged from existing original synthetic FileForge POC baseline; see docs/poc-results.md",
+        "captured_date": "2026-11-04",
+        "font_policy": "Ambient installed fonts; not a pinned font bundle",
+        "animation_state": "static_export"
+      },
+      "reference_status": "comparison_only",
+      "manual_checks": [
+        "CJK glyph shapes, inherited title/body positions and spacing were visually checked in earlier POC, not full compatibility validation."
+      ],
+      "animation_first_frame": false
+    }
+  ]
+}

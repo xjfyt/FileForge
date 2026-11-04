@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "scope": "original synthetic fixtures only; no rendering performed",
+  "cases": [
+    {
+      "id": "mixed_cjk",
+      "source": "mixed_cjk.pptx",
+      "source_sha256": "276c05900fb69b3708ef173742d1eb8571f317e7682a11b5b969f8a59a16dee4",
+      "pages": [
+        {
+          "size_points": [
+            720,
+            540
+          ],
+          "required_text": [
+            "CJK_MIX_001",
+            "中文排版測試",
+            "English 123",
+            "第二段"
+          ]
+        }
+      ],
+      "reference": null,
+      "reference_status": "not_captured",
+      "manual_checks": [
+        "Verify every CJK glyph visually, font substitution and line breaks; extracted Unicode alone is insufficient."
+      ],
+      "animation_first_frame": false
+    },
+    {
+      "id": "image_crop",
+      "source": "image_crop.pptx",
+      "source_sha256": "09296feec17d525b633c41ec6321c9fa767c6d4b65a53f4d337a354b108e6e3b",
+      "pages": [
+        {
+          "size_points": [
+            720,
+            540
+          ],
+          "required_text": [
+            "CROP_CENTER_GREEN"
+          ]
+        }
+      ],
+      "reference": null,
+      "reference_status": "not_captured",
+      "manual_checks": [
+        "Expected picture interior is green only, not red/blue side bands; compare crop, stretch, boundary and position."
+      ],
+      "animation_first_frame": false
+    },
+    {
+      "id": "table_layout",
+      "source": "table_layout.pptx",
+      "source_sha256": "788af1a3f64dbb6c1a5bf957213362591b89a45ba4536ec2296173c665bcdf4c",
+      "pages": [
+        {
+          "size_points": [
+            720,
+            540
+          ],
+          "required_text": [
+            "TABLE_LAYOUT_001",
+            "项目",
+            "苹果",
+            "42",
+            "49",
+            "TABLE_END_001"
+          ]
+        }
+      ],
+      "reference": null,
+      "reference_status": "not_captured",
+      "manual_checks": [
+        "Check row/column alignment, cell clipping, borders, fills and Chinese glyphs; string retention does not prove table layout."
+      ],
+      "animation_first_frame": false
+    },
+    {
+      "id": "animation_first_frame",
+      "source": "animation_first_frame.pptx",
+      "source_sha256": "51c9d82ca32c65f35d7425f278f65b7627004d0e257079bc434443d780ead50e",
+      "pages": [
+        {
+          "size_points": [
+            720,
+            540
+          ],
+          "required_text": [
+            "ANIMATION_FIRST_FRAME_001"
+          ]
+        }
+      ],
+      "reference": null,
+      "reference_status": "not_captured",
+      "manual_checks": [
+        "Validate timing in actual PowerPoint slideshow; capture before first click with application/build/font provenance.",
+        "Ordinary PDF print/export is not proof of first animation frame. No baseline currently exists."
+      ],
+      "animation_first_frame": true
+    }
+  ]
+}

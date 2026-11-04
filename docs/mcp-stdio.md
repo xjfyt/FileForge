@@ -115,8 +115,23 @@ Protocol tests use actual newline-delimited byte streams through the SDK and
 cover handshake, pre-init ping, list/call, schema rejection, tool errors, path
 security, malformed/oversized recovery, output JSON purity, lifetime quota, EOF,
 busy responses and deterministic cancellation with a test-only blocked worker.
-The current working-tree adapter has no final-commit cross-platform CI acceptance recorded here. Earlier CLI/platform CI does not validate this optional feature. Compilation alone does not prove native OS behavior. Run both the default and
+Historical checkpoint: the adapter is committed in `7fa6a23f63d6e0c5e17caa8beebc124f76c86cf8`. As of 2026-11-04 07:33 UTC, its remote CI is still running; final-commit cross-platform acceptance is pending. Earlier CLI/platform CI does not validate this optional feature. Compilation alone does not prove native OS behavior. Run both the default and
 feature-enabled suites on each promised OS/architecture before release.
+
+CI update, 2026-11-04 07:39 UTC: for exactly
+`7fa6a23f63d6e0c5e17caa8beebc124f76c86cf8`,
+[Rust CI 41792911190](https://github.com/xjfyt/FileForge/actions/runs/41792911190)
+passed 12/12 jobs,
+[six-target default/MCP CI 41792911258](https://github.com/xjfyt/FileForge/actions/runs/41792911258)
+passed 12/12 jobs, and
+[documentation CI 41792911282](https://github.com/xjfyt/FileForge/actions/runs/41792911282)
+passed. These are evidence for that SHA and those runners/tests only, not
+minimum-OS runtime certification or complete milestone D acceptance. Windows 10,
+macOS 12.0 and target glibc 2.28 systems/kernels still require actual runtime
+validation. Binary distribution remains paused under the
+[license gate](license-packaging.md). This documentation update is not yet
+committed; its eventual new commit must await its own CI rather than inherit
+these results.
 
 ```sh
 cargo test -p fileforge-mcp --locked --target-dir target/check-all-features

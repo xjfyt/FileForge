@@ -1,0 +1,26 @@
+{
+  "scope": "Original synthetic artifacts copied unchanged from prior FileForge POC. No new renderer executed.",
+  "artifacts": [
+    {
+      "path": "fixtures/inherited_layout.pptx",
+      "sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+      "bytes": 28298
+    },
+    {
+      "path": "references/inherited_layout.known_bad.pdf",
+      "sha256": "e7a53d1b30d2211c63c35b1e8bbd0ac401238e4c367fbd31248916f59a508b24",
+      "bytes": 1980
+    },
+    {
+      "path": "references/inherited_layout.libreoffice.pdf",
+      "sha256": "5083898c7d395a67025567297a694e81910e0e80d81d456a6777e2f81d00d805",
+      "bytes": 25654
+    }
+  ],
+  "reference_engine": "PDF Producer: LibreOfficeDev 26.8.0.0.alpha0 (X86_64); Creator: Impress",
+  "reference_binary_commit": "not_recorded_for_this_baseline",
+  "known_bad_engine": "libreoffice-pure 0.5.8 with lo_core 0.5.5 and lo_impress 0.5.3 (prior locked registry POC)",
+  "source_evidence": "docs/poc-results.md section Fixtures and validation and libreoffice-pure results",
+  "reference_classification": "LibreOffice comparison only, not PowerPoint authority; ambient fonts unpinned",
+  "visual_review": "Existing preview of reference shows separated title/body and readable CJK; known-bad preview overlaps at upper left and omits CJK/body. This is one fixture only."
+}

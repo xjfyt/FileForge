@@ -1,0 +1,155 @@
+{
+  "date": "2026-11-04",
+  "scope": "Existing trusted original synthetic artifacts only; no renderer executed",
+  "tools": {
+    "python": "3.12.14",
+    "python_pptx": "1.0.2",
+    "pymupdf": "1.26.6",
+    "pillow": "13.0.0"
+  },
+  "unit_tests": {
+    "command": "python3 -m unittest discover -s experiments/pptx-render-fidelity -v",
+    "passed": 24,
+    "failed": 0,
+    "optimized_command": "python3 -O -m unittest discover -s experiments/pptx-render-fidelity -q",
+    "optimized_passed": 24
+  },
+  "reference_control": {
+    "schema_version": 1,
+    "case": "inherited_layout",
+    "status": "regression_pass",
+    "fidelity_certified": false,
+    "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+    "candidate_sha256": "5083898c7d395a67025567297a694e81910e0e80d81d456a6777e2f81d00d805",
+    "candidate_source_binding": "operator-declared hash, not cryptographic proof of conversion",
+    "reference": {
+      "path": "references/inherited_layout.libreoffice.pdf",
+      "sha256": "5083898c7d395a67025567297a694e81910e0e80d81d456a6777e2f81d00d805",
+      "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+      "kind": "libreoffice_comparison",
+      "application": "LibreOffice Impress",
+      "version_evidence": "PDF Producer metadata retained; exact generating binary was not recorded for this older baseline",
+      "origin": "Copied unchanged from existing original synthetic FileForge POC baseline; see docs/poc-results.md",
+      "captured_date": "2026-11-04",
+      "font_policy": "Ambient installed fonts; not a pinned font bundle",
+      "animation_state": "static_export"
+    },
+    "failures": [],
+    "pending": [],
+    "manual_checks": [
+      "CJK glyph shapes, inherited title/body positions and spacing were visually checked in earlier POC, not full compatibility validation."
+    ],
+    "pages": [
+      {
+        "size_points": [
+          720.0,
+          540.0
+        ],
+        "text": "FileForge POC\n• MARKER_PPTX_731\n• English and 中文测试\n"
+      }
+    ],
+    "observer": {
+      "pymupdf": "1.26.6",
+      "dpi": 96
+    },
+    "candidate_metadata": {
+      "format": "PDF 1.7",
+      "title": "",
+      "author": "",
+      "subject": "",
+      "keywords": "",
+      "creator": "Impress",
+      "producer": "LibreOfficeDev 26.8.0.0.alpha0 (X86_64)",
+      "creationDate": "D:20261103181544-08'00'",
+      "modDate": "",
+      "trapped": "",
+      "encryption": null
+    },
+    "pixel_metrics": [
+      {
+        "page": 1,
+        "comparable": true,
+        "mean_absolute_rgb_fraction": 0.0,
+        "changed_pixel_fraction": 0.0
+      }
+    ],
+    "thresholds": {
+      "mean_absolute_rgb_fraction": 0.02,
+      "changed_pixel_fraction": 0.05
+    },
+    "limits": "Synthetic-fixture regression only, not production compatibility or parser sandbox"
+  },
+  "known_bad_regression": {
+    "schema_version": 1,
+    "case": "inherited_layout",
+    "status": "fail",
+    "fidelity_certified": false,
+    "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+    "candidate_sha256": "e7a53d1b30d2211c63c35b1e8bbd0ac401238e4c367fbd31248916f59a508b24",
+    "candidate_source_binding": "operator-declared hash, not cryptographic proof of conversion",
+    "reference": {
+      "path": "references/inherited_layout.libreoffice.pdf",
+      "sha256": "5083898c7d395a67025567297a694e81910e0e80d81d456a6777e2f81d00d805",
+      "source_sha256": "0690d9693c198466abf0892546595467470ae6297145473b6f9ed2c6b31a6f8a",
+      "kind": "libreoffice_comparison",
+      "application": "LibreOffice Impress",
+      "version_evidence": "PDF Producer metadata retained; exact generating binary was not recorded for this older baseline",
+      "origin": "Copied unchanged from existing original synthetic FileForge POC baseline; see docs/poc-results.md",
+      "captured_date": "2026-11-04",
+      "font_policy": "Ambient installed fonts; not a pinned font bundle",
+      "animation_state": "static_export"
+    },
+    "failures": [
+      "page_1:geometry",
+      "page_1:missing_text:English and 中文测试",
+      "page_1:pixel_regression"
+    ],
+    "pending": [],
+    "manual_checks": [
+      "CJK glyph shapes, inherited title/body positions and spacing were visually checked in earlier POC, not full compatibility validation."
+    ],
+    "pages": [
+      {
+        "size_points": [
+          793.7000122070312,
+          446.4599914550781
+        ],
+        "text": "FileForge POC\nMARKER_PPTX_731\n"
+      }
+    ],
+    "observer": {
+      "pymupdf": "1.26.6",
+      "dpi": 96
+    },
+    "candidate_metadata": {
+      "format": "PDF 1.4",
+      "title": "",
+      "author": "",
+      "subject": "",
+      "keywords": "",
+      "creator": "",
+      "producer": "",
+      "creationDate": "",
+      "modDate": "",
+      "trapped": "",
+      "encryption": null
+    },
+    "pixel_metrics": [
+      {
+        "page": 1,
+        "comparable": false,
+        "reason": "pixel_dimensions_differ"
+      }
+    ],
+    "thresholds": {
+      "mean_absolute_rgb_fraction": 0.02,
+      "changed_pixel_fraction": 0.05
+    },
+    "limits": "Synthetic-fixture regression only, not production compatibility or parser sandbox"
+  },
+  "new_fixture_rendering": "not_run",
+  "animation_playback_validation": "not_run",
+  "production_backend_integrated": false,
+  "png_transparency_regression": "RGBA normalization and white alpha compositing verified for palette tRNS index/table, RGB tRNS, grayscale tRNS and partial RGBA",
+  "observation_budget_regression": "Exact-limit/one-over checks for page count, page pixels, aggregate pixels and UTF-8 extracted text; evaluator rejects budget failure. Limits lowered against trusted tiny baseline; aggregate test wraps the same real decoded page twice, not a malicious-document containment test."
+}
