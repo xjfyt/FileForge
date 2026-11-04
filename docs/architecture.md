@@ -153,4 +153,4 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 ## macOS 实验性 APFS 输出
 
-可选文件输出新增本地 APFS 后端，原生 CI 待验收；不把已有 Windows/Linux 运行记录当作 macOS 证据。要求挂载启用所有权检查，根目录属于有效用户、不可组/全局写入且无扩展 ACL 条目。通过私有具名目录及 payload 暂存，持有目录描述符并原子链接不覆盖；同 UID/特权对手和并发权限修改不在威胁模型内。清理尽力执行，异常终止可留下暂存残留。确认链接返回 PublishedNotDurable，未知结果返回 PublicationUnknown，不能盲目重试/删除。详见[原子输出契约](atomic-output.md)。
+可选文件输出提供实验性本地 APFS 后端；[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项及 macOS workspace/corpus 作业已通过，该提交整次 Rust CI 已完成并成功。该证据仅覆盖此提交和运行环境，不代表所有 APFS 配置或后续提交。要求挂载启用所有权检查，根目录属于有效用户、不可组/全局写入且无扩展 ACL 条目。通过私有具名目录及 payload 暂存，持有目录描述符并原子链接不覆盖；同 UID/特权对手和并发权限修改不在威胁模型内。清理尽力执行，异常终止可留下暂存残留。确认链接返回 PublishedNotDurable，未知结果返回 PublicationUnknown，不能盲目重试/删除。详见[原子输出契约](atomic-output.md)。

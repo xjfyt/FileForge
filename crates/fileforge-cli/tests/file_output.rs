@@ -352,11 +352,11 @@ fn capabilities_distinguish_implementation_from_runtime_support() {
     assert_eq!(report["file_publication"]["experimental"], true);
     assert_eq!(
         report["file_publication"]["current_platform_implemented"],
-        cfg!(any(target_os = "linux", windows))
+        cfg!(any(target_os = "linux", target_os = "macos", windows))
     );
     assert_eq!(
         report["file_publication"]["implemented_platforms"],
-        serde_json::json!(["linux", "windows"])
+        serde_json::json!(["linux", "windows", "macos"])
     );
     assert_eq!(
         report["file_publication"]["filesystem_allowlist"]["windows"],
@@ -378,7 +378,7 @@ fn capabilities_distinguish_implementation_from_runtime_support() {
     for conversion in report["conversions"].as_array().unwrap() {
         assert_eq!(
             conversion["optional_file_destination"],
-            "experimental_linux_or_windows_ntfs_atomic_no_replace"
+            "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"
         );
     }
     assert_eq!(report["file_publication"]["overwrite"], false);
@@ -507,4 +507,54 @@ fn macos_cli_rejects_untrusted_roots_and_collisions_without_publication() {
     assert_eq!(std::fs::read(root.join("existing")).unwrap(), b"old");
     assert!(!root.join("missing").exists());
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 5);
+}
+
+#[test]
+fn macos_publication_capability_discloses_root_and_durability_limits() {
+    let out = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .args(["--json", "capabilities"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let report = value(&out);
+    let publication = &report["file_publication"];
+    assert_eq!(
+        publication["filesystem_allowlist"]["macos"],
+        serde_json::json!(["local_apfs_ownership_enforced"])
+    );
+    assert_eq!(publication["macos_successful_publication_exit_code"], 1);
+    assert_eq!(
+        publication["durability"]["macos"],
+        "file_sync_then_published_not_durable_directory_crash_durability_unconfirmed"
+    );
+    let requirements = &publication["macos_root_requirements"];
+    assert_eq!(requirements["effective_user_owned"], true);
+    for field in [
+        "group_other_writable",
+        "extended_acl_entries",
+        "symlink_components",
+        "mount_ignores_ownership",
+    ] {
+        assert_eq!(requirements[field], false);
+    }
+    assert_eq!(
+        requirements["same_uid_privileged_actors_and_permission_changes"],
+        "outside_threat_model"
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("capabilities")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    for phrase in [
+        "macOS local APFS",
+        "effective-user-owned root",
+        "no group/other write permission",
+        "no extended ACL entries",
+        "mount that enforces ownership",
+        "outside its threat model",
+        "cleanup is best effort with no crash janitor",
+    ] {
+        assert!(text.contains(phrase), "{phrase}");
+    }
 }

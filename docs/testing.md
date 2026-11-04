@@ -123,6 +123,6 @@ Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占�
 
 确认链接的预期结果为 PublishedNotDurable（CLI 退出 1，但 published=true 且摘要保留），不是失败后自动重试。PublicationUnknown 必须保持 published/bytes_published=null、无摘要、无输出路径成功声明，并要求先核对目标。暂存有名称、delete-on-close、文件继承目录 ACL，测试不能偷换为 Linux 无名暂存或 0600 保证。详见[输出契约](atomic-output.md)。
 
-## macOS APFS 输出：原生 CI 待验收
+## macOS APFS 输出：已验证的原生作业范围
 
-新增 `atomic-output-macos` 原生作业运行 `cargo test -p fileforge-core --locked output::macos:: -- --nocapture`。源码测试包含本地 APFS/所有权挂载标志、根目录权限与扩展 ACL 拒绝、缺失/空 ACL 接受、私有暂存与错误/panic 清理、冲突不覆盖、固定根句柄、并发发布、非 UTF-8 名称及注入同步/链接结果。CLI 文件输出也必须在 macOS 原生执行；当前尚无该实现的原生通过记录，交叉编译和 Linux 测试不能替代。确认发布应返回 `published_not_durable`（退出 1，完整 bytes/hash），未知结果应为 null 发布字段且无摘要、不能重试。测试不证明断电持久性、同 UID 对抗安全或所有 APFS 配置兼容性。
+新增 `atomic-output-macos` 原生作业运行 `cargo test -p fileforge-core --locked output::macos:: -- --nocapture`。源码测试包含本地 APFS/所有权挂载标志、根目录权限与扩展 ACL 拒绝、缺失/空 ACL 接受、私有暂存与错误/panic 清理、冲突不覆盖、固定根句柄、并发发布、非 UTF-8 名称及注入同步/链接结果。[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项作业与 macOS workspace/corpus 作业已通过，包括原生 CLI 测试；该提交整次 Rust CI 已完成并成功，[文档完整性运行](https://github.com/xjfyt/FileForge/actions/runs/41780372159)也成功。当前尚未提交的能力声明/测试扩展不属于这些运行的验证范围。该证据仅对应此提交和运行环境，后续提交仍需复验，交叉编译和 Linux 测试不能替代。确认发布应返回 `published_not_durable`（退出 1，完整 bytes/hash），未知结果应为 null 发布字段且无摘要、不能重试。测试不证明断电持久性、同 UID 对抗安全或所有 APFS 配置兼容性。

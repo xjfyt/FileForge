@@ -3,7 +3,7 @@
 `fileforge_core::output::OutputRoot` is a reusable **experimental Linux / Windows local-NTFS / macOS local-APFS library primitive**,
 used by opt-in `convert --output-root DIR --output LEAF`. It is not a conversion
 engine. Existing stdout conversion remains the default; `plan` still creates no output.
-Other operating systems return `Unsupported`; there is no unsafe fallback. The macOS implementation is pending native CI acceptance; compilation is not runtime validation.
+Other operating systems return `Unsupported`; there is no unsafe fallback. The macOS APFS-specific and macOS workspace/corpus jobs passed at `4cf17fc` in [4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093); the complete Rust CI run succeeded, as did the [documentation integrity run](https://github.com/xjfyt/FileForge/actions/runs/41780372159). These results do not validate subsequent uncommitted capability/test changes. Compilation alone is not runtime validation.
 Native local-NTFS core and CLI publication tests passed for commit `c31e4d1` in
 [CI run 41779028928](https://github.com/xjfyt/FileForge/actions/runs/41779028928). This validates that tested runner, not every
 Windows version or NTFS configuration. The backend remains experimental;
@@ -84,7 +84,7 @@ delete-on-close cleanup, collisions, exclusive sharing, reparse refusal and
 failure-state behavior. This does not establish power-loss durability, network
 filesystem support, arbitrary NTFS configurations or future-commit results.
 
-## macOS local-APFS mechanism (native CI pending)
+## macOS local-APFS mechanism and native verification scope
 
 The root must be an existing, effective-user-owned directory on **local APFS with
 ownership enforcement enabled**. Remote filesystems, other filesystem types and
@@ -151,7 +151,7 @@ this API cannot protect data from a principal with those filesystem permissions.
 No nested output paths, permission preservation, executable output, overwrite,
 backup, cancellation, byte quota, timeout or decoder sandbox is provided. Callers
 must bound their output production and must not treat this primitive as extraction
-containment. Windows local-NTFS has the scoped native evidence cited above; macOS local-APFS native CI acceptance remains pending. Other platforms remain unsupported.
+containment. Windows local-NTFS has the scoped native evidence cited above; macOS local-APFS has passed the APFS-specific and macOS workspace/corpus jobs for `4cf17fc`, with the complete Rust CI run successful for that commit. Other platforms remain unsupported.
 
 ## Artifact SHA-256 receipts
 
@@ -181,7 +181,7 @@ Native Linux tests cover complete publication and absence of staging names, 0600
 permissions, existing-file/directory/symlink collisions, invalid target names,
 symlink root rejection, callback failure and panic cleanup, root pathname replacement
 during writing, concurrent publishers (exactly one winner), and injected file-sync,
-link and post-publication directory-sync failures. Windows native core/CLI tests passed for the cited c31e4d1 run. macOS APFS source tests cover private staging, cleanup, collisions, held-root replacement, concurrent publishers, ACL/mode and mount restrictions, non-UTF-8 names and injected outcomes; native execution is still pending. Other unsupported platforms test refusal.
+link and post-publication directory-sync failures. Windows native core/CLI tests passed for the cited c31e4d1 run. macOS APFS source tests cover private staging, cleanup, collisions, held-root replacement, concurrent publishers, ACL/mode and mount restrictions, non-UTF-8 names and injected outcomes; the APFS-specific and macOS workspace/corpus jobs passed in [4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093). This evidence covers only that commit and runner; the complete Rust CI run succeeded. Later changes require their own validation. Other unsupported platforms test refusal.
 These tests do not simulate power loss or validate every allowlisted filesystem.
 
 Reference: [open(2), O_TMPFILE](https://man7.org/linux/man-pages/man2/open.2.html),
@@ -209,7 +209,7 @@ commits still require their own CI evidence.
 ## Opt-in CLI file output
 
 ```sh
-# Existing trusted root required; Windows: local NTFS; macOS: owner-controlled local APFS (CI pending).
+# Existing trusted root required; Windows: local NTFS; macOS: owner-controlled local APFS.
 fileforge --root ./inputs --json convert table.csv --format csv --to html --output-root ./outputs --output table.html
 fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet-index 1 --to csv --output-root ./outputs --output table.csv
 ```
@@ -221,12 +221,13 @@ capabilities. Choose a trusted existing output directory; do not grant access to
 untrusted tree. Neither missing directories nor nested leaf paths are created.
 Existing destinations, including the input itself, hardlinks, directories and
 symlinks, are never replaced. Windows local-NTFS publication has passed the cited native CI run;
-macOS local-APFS publication is implemented but native CI acceptance is pending. Stdout conversion remains
+macOS local-APFS publication has passed the scoped native jobs cited above, but remains experimental. Stdout conversion remains
 available. Runtime availability is not implied by compilation or capabilities
-discovery: the actual root/kernel/backend must work. CLI capability advertising currently lists Linux and Windows implementations with
-platform-specific filesystem and durability constraints. macOS advertisement is
-withheld pending native CI acceptance, although the experimental runtime path is
-implemented. Runtime support is not probed by discovery. Windows remains local NTFS only; macOS requires ownership-enforcing local APFS and an owner-controlled root. Both return published_not_durable on confirmed publication.
+discovery: the actual root/kernel/backend must work. CLI capability advertising lists Linux, Windows and macOS implementations with
+platform-specific filesystem and durability constraints. macOS is listed as
+`local_apfs_ownership_enforced`, with effective-user ownership, no group/other
+write permission, no extended ACL entries and no symlink components required.
+Its named private staging and best-effort cleanup are explicit limitations. Runtime support is not probed by discovery. Windows remains local NTFS only; macOS requires ownership-enforcing local APFS and an owner-controlled root. Both return published_not_durable on confirmed publication.
 
 The complete content must pass conversion and its original raw-output budget before
 publication. The adapter then serializes and bounds **all possible metadata-only
