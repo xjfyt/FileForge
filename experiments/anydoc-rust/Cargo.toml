@@ -1,0 +1,10 @@
+[package]
+name = "fileforge-anydoc-poc"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anydoc = "=0.2.4"
+
+[workspace]

@@ -118,3 +118,7 @@ The evaluation workspace retains generator scripts, command logs, raw JSON resul
 ### Officekit retry terminal result
 
 The single lower-memory retry reached its 180-second limit and exited 124 while compiling dependencies. It did not produce an `officekit` executable. This is an environment/time-bound build result, **not** evidence of an Officekit conversion failure or an intrinsic inability to compile. No CLI route was executed; the scope findings remain source-inspection findings only. No further retry was made.
+
+## Rust adapter follow-up: isolated Milestone B proof
+
+A separate, locked AnyDoc 0.2.4 Rust POC now exercises DOCX/PDF byte-based extraction under Linux resource limits and network-denying seccomp. All nine runtime checks and two unit tests passed. Reproducible source and original fixture generation are included, but **FileForge still exposes no extraction engine**. See [exact checks, dependency/license evidence and remaining security gates](anydoc-rust-poc.md), including pdf-inspector 1.25.2 and its separately licensed Adobe bcmaps.
