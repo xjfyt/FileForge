@@ -1,5 +1,39 @@
 # 原始 Milestone A–D 验收清单
 
+## 增量审计：2026-11-04，提交 c30492e
+
+**本次增量基线：`c30492e77af6b3f498cf101ee40b2ab57b360ebb`。** 以下结论只依据此已提交版本的源码、CLI 能力声明及契约，对照下方保留的 `202babd` 历史审计。后续提交、未提交的语料或代码均不计入；下方旧清单中“未交付哈希”“仅 CSV/TSV/XLSX”“暂无 sheet/range”等判断只对旧基线有效，以本节描述增量变化。
+
+**CI 状态更新：2026-11-04 04:38 UTC，success。** 对应提交的 [GitHub Actions 运行 41774182204](https://github.com/xjfyt/FileForge/actions/runs/41774182204) 已完成，六个任务均成功：quality、Ubuntu/macOS/Windows 三个 workspace test、Linux 原子输出实验、Linux extraction supervisor 实验。这提供所运行 CI 环境的原生测试证据，不代表所有 OS/架构、真实复杂文档、发行包或产品隔离已验收。本次文档审计本身没有重新执行测试；实验 supervisor 的成功不表示它已接入主 CLI。
+
+### A 的变化：输入哈希已有有限支持，整体仍未完成
+
+- [x] **支持：显式 `inspect FILE --sha256`。** 在 `--max-bytes` 上限内流式读取完整输入，报告 `input.sha256`、`input.bytes_hashed`；默认探测不自动做全文哈希。证据：`crates/fileforge-core/src/hash.rs`、`InspectOptions` / `inspect_with_options` 和 CLI 参数/能力声明。
+- [ ] **部分：哈希覆盖与一致性。** 哈希是读取时观察到的字节，不是不可变快照；`hash_source_not_snapshot` 明确提示并发改写可造成探测、元数据与摘要不一致。它不是转换产物哈希，也没有替所有 extract/plan/batch 自动启用哈希。
+- [ ] **仍缺：** 正式统一协议/JSON Schema 与消费者验收、扩展名 fallback 的明确实现、CLI 输出事务/临时工作目录集成、超时/取消/硬资源执行限制和所声明完整平台/架构的原生证据。上述 CI 已补充其实际运行环境的测试结果；独立 Linux 原子发布原语不变成完整输出工作流。
+
+### B 的变化：增加 DOCX 正文与 XLSX 查询子集，整体仍未完成
+
+- [x] **支持（受限正文）：`extract --format docx`。** Transitional DOCX 的已存储段落、简单矩形表格按 XML 顺序输出 `blocks/text/markdown`；CLI 仍输出报告，不是 `--to md|text|json|html --out` 多格式导出。无图片/资源 manifest，无排版/可见性恢复；超出子集的正文结构或关系会令整个提取失败。证据：[DOCX 契约](docx-extraction.md)、`crates/fileforge-core/src/docx.rs` 及相关模块和 CLI 测试。
+- [x] **支持（惰性元数据）：DOCX 正文超链接声明。** 保留显示文字、段落索引、UTF-8 字节范围、target/anchor 等，不访问目标、不检查目标协议是否安全、不解析书签，也不生成实时 Markdown 链接。目标可能含敏感信息，不能因提取成功就当作已净化内容或访问授权。
+- [x] **支持（声明，不是最终标签）：DOCX 编号与主样式元数据。** 保留编号定义/实例/覆盖、主样式与默认编号声明、直接段落编号/样式引用；不计算有效继承、列表计数器、重启结果或可见编号/项目符号。缺失声明、显式清除和数值 0 保持区别；存在引用校验不等于还原有效格式。
+- [x] **支持（返回结果筛选）：XLSX `--sheet`、`--sheet-index`、`--range`。** 名称精确且区分大小写，索引从 1 开始，区域为大写 A1 单格/矩形；未指定表时应用于各表。完整工作簿仍被解析，范围外必要公式锚点仅带公式而无值/样式，元数据可指向范围外；选择不是隐私或解析预算边界。
+- [x] **支持（格式声明）：XLSX cell/base style 与自定义数字格式元数据。** 解析声明和索引并实施预算，不计算有效数字格式、继承、显示字符串、日期序列转换或打印布局。公式仍不计算，缓存新鲜度仍为 unknown。证据：[XLSX 契约](xlsx-extraction.md)、`crates/fileforge-core/src/xlsx.rs` 和 CLI 能力字段。
+- [ ] **仍缺：** 完整 sheet/range/find/styles 查询合同中的 find 与有效样式等能力、AnyDoc 主产品集成、DOC/PPT/PPTX/XLS/XLSB/ODF/RTF/EPUB 广泛提取、PDF 正文/页数/OCR 页码、图片资产/manifest、通用多格式写出及隔离执行。DOCX 的有限 Markdown 字段不能替代原始 B 的全格式路线。
+- [ ] **未验证：** 复杂 Word/Excel/WPS/LibreOffice 授权真实语料的完整度与兼容性、所有预算/恶意文件边界、CI 所覆盖环境之外的目标平台/架构原生运行。生成器烟测和合成包测试仅作为其具体子集证据，不是 Office 兼容性认证；本节不计入并行准备中的新语料。
+
+### C、D 与共同验收门槛：没有阶段完成变化
+
+- [ ] **C 仍未交付：** 主 CLI `conversions=[]`，无 convert/render；原始八条转换/渲染路线、页/slide 输出映射、产物尺寸/哈希、输出重开和质量验收未交付。DOCX 报告内 Markdown 字段不是原生转换/渲染管线。
+- [ ] **D 仍未交付（基础 batch 子集保留）：** verify/--against、递归/glob/JSONL 批量工作流、MCP、Agent Skill、OCR、FFmpeg、PDF 重建及音视频缩略图尚缺。
+- [ ] **共同门槛仍未整体通过：** 当前六项远端 CI 已通过，但真实授权语料/质量指标、未覆盖的平台/架构、完整测试门槛及发行材料仍须逐项补证。该运行成功不自动推导为 A–D 完成。
+
+**增量结论：A、B 确有新增已提交功能，C、D 未交付，原始 A–D 仍无整体完成声明。** 下一步优先补 A 的协议/执行安全，继续限定并验证 B 的读取语义；按提交记录测试及失败结果，保持历史判断可追溯。
+
+## 历史审计：2026-11-04，提交 202babd（原文保留）
+
+以下“当前”“未交付”和下一步建议均指旧基线，不否定上方新版本的已提交增量。旧链接可能随文档更新指向较新契约；重现旧证据时必须使用所列旧 SHA 查看文件。
+
 ## 来源、基线与判定方式
 
 - 原始来源：《FileForge Agent 开发提示词》第 4–8 节（用户附件 `FileForge-Agent-Prompt(1).md`）及《FileForge 技术方案》第 10–12 节（用户附件 `FileForge-Technical-Plan(1).md`）。以原始 A–D 定义为准，不以历史 roadmap 的重命名降低要求。

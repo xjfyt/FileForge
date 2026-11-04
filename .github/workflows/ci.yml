@@ -68,3 +68,44 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test bounded lifecycle and original fixtures
         run: cargo test --locked
+
+  regression-corpus:
+    name: Original regression corpus (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: target/debug/fileforge
+          - os: macos-latest
+            binary: target/debug/fileforge
+          - os: windows-latest
+            binary: target/debug/fileforge.exe
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the tested CLI
+        run: cargo build --workspace --locked
+      - name: Verify regression harness negative controls
+        timeout-minutes: 3
+        run: python -O -m unittest discover -s tests/corpus -p 'test_*.py'
+      - name: Run original corpus against the built CLI
+        timeout-minutes: 3
+        run: python -O tests/corpus/corpus.py --binary "${{ matrix.binary }}" --timeout 15 --report corpus-report.json
+      - name: Preserve native platform results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus-report-${{ matrix.os }}
+          path: corpus-report.json
+          if-no-files-found: ignore
