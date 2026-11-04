@@ -119,6 +119,10 @@ where
     let mut base = serde_json::to_value(&report).map_err(io::Error::other)?;
     base["conversion"] = metadata;
     let bytes = content.map_or(0, str::len);
+    // Small fixed-size digest only; borrow the same UTF-8 bytes passed to publish.
+    let digest = content
+        .filter(|_| conversion_ok)
+        .map(|content| fileforge_core::sha256_bytes(content.as_bytes()));
     let mut completions = Vec::new();
     for outcome in Outcome::ALL {
         let mut value = base.clone();
@@ -143,6 +147,9 @@ where
             "overwrite": false,
             "destination_identity": "opened_directory_handle_not_current_pathname"
         });
+        if published {
+            value["publication"]["sha256"] = json!(digest);
+        }
         value["outputs"] = if published {
             destinations.clone()
         } else {
@@ -157,6 +164,11 @@ where
                 .push(json!({"code":code,"message":message}));
         }
         let mut summary = format!("Output: {state}. Bytes published: {}. Experimental Linux atomic no-replace publication. Sync success does not guarantee persistence on volatile storage.", if published { bytes } else { 0 });
+        if published {
+            if let Some(digest) = &digest {
+                summary.push_str(&format!("\nOutput SHA-256: {digest}"));
+            }
+        }
         for field in ["warnings", "diagnostics"] {
             for diagnostic in value[field].as_array().expect("Report diagnostic array") {
                 summary.push_str(&format!(
@@ -281,6 +293,16 @@ mod tests {
                 usize::from(published)
             );
             assert_eq!(completion.exit_code, code);
+            if published {
+                assert_eq!(
+                    value["publication"]["sha256"],
+                    fileforge_core::sha256_bytes(b"PRIVATE_CONTENT")
+                );
+                assert!(completion.summary.contains("Output SHA-256:"));
+            } else {
+                assert!(value["publication"].get("sha256").is_none());
+                assert!(!completion.summary.contains("SHA-256"));
+            }
             assert!(!String::from_utf8_lossy(&completion.encoded).contains("PRIVATE_CONTENT"));
         }
     }
@@ -300,6 +322,8 @@ mod tests {
             .unwrap();
             assert_eq!(completion.exit_code, 4);
             assert!(!completion.published);
+            let value: Value = serde_json::from_slice(&completion.encoded).unwrap();
+            assert!(value["publication"].get("sha256").is_none());
         }
         let mut failed = report();
         failed.status = "failed";

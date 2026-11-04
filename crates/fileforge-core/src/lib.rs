@@ -3,6 +3,7 @@ mod container;
 pub mod delimited;
 pub mod docx;
 mod hash;
+pub use hash::sha256_bytes;
 pub mod html;
 pub mod output;
 #[cfg(windows)]

@@ -51,6 +51,20 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 `capabilities.hashing` 报告 `algorithms=["sha256"]`、`opt_in=true`、`command="inspect --sha256"`、`max_input_bytes="policy_max_bytes"`、`default_max_input_bytes=67108864`、`stable_snapshot=false`。人类可读输出附加摘要、字节数和非快照提示。输出文件仍为空，不改写输入。
 
+## 转换产物 SHA-256
+
+转换产物摘要自动用于已实现的 CSV/TSV → HTML 和 XLSX → CSV/TSV/HTML 路线，不需要 `inspect --sha256` 开关。该开关只控制输入摘要，两者不可混淆。
+
+摘要为 SHA-256 的 64 个小写十六进制字符，覆盖**转换内容字符串编码为 UTF-8 后的精确字节**：包括输出自身的 CRLF、HTML 包装、转义和结尾字符；不包括 JSON 转义/信封/报告换行、stderr 警告、路径或源文件字节。相同内容在三种输出模式下摘要一致。
+
+- stdout JSON 转换成功：顶层 `output_sha256` 与 `html` 或 `conversion.content` 一起返回。校验时先解析 JSON，再对该内容字符串的 UTF-8 字节哈希，不对整份 JSON 或屏幕显示文本哈希。转换或 JSON 预算失败省略字段。
+- 原始 stdout：内容字节不增加摘要或额外换行；完整 write 和 flush 成功后，stderr 才输出 `Output SHA-256: <hex>`。内容写入/flush 失败不发送这条成功确认。stderr 自己失败时不能假定内容也未写出。
+- 实验性文件保存：`publication.sha256` 仅在 `published` 或 `published_not_durable` 回执中出现，文本回执也显示摘要；内容由同一预备 UTF-8 字节发布，不重新按路径打开文件计算。转换、预算、目标冲突、写入、文件同步或链接等未发布失败均无摘要。`published_not_durable` 虽退出 1，完整文件已发布，所以保留摘要；它不能消除目录同步失败的不确定性。
+
+摘要是精确产物标识，不是签名、来源认证、格式有效性/安全性证明、源文件稳定快照或持久性保证；也不证明返回后目标仍未被他人修改。可与可信基线或随后读取的产物比较，但基线和读取身份需另行验证。
+
+stdout/回执写入仍可能失败或截断。只有完整成功解析的 JSON 可作为报告；不能依赖截断报告内碰巧出现的摘要。文件发布后回执输出失败不撤销文件，不属于“未发布”，须根据[原子输出契约](atomic-output.md)核对目标，不能盲目重试。
+
 ## CSV/TSV 提取流程
 
 `extract <input> --format csv|tsv` 经同一 `Policy::open` 打开普通文件，但不复用前缀探测或 ZIP 检查。`delimited` 模块检查元数据后读取至 EOF，最多读取 `min(max_bytes, 4 MiB) + 1` 字节以发现超限；只接受严格 UTF-8，消耗开头 UTF-8 BOM，并按指定方言解析引号和记录。格式不从扩展名或内容猜测。
@@ -103,7 +117,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 | `input.sha256` / `input.bytes_hashed` | 仅可选 SHA-256 成功时出现；完整输入遍历的摘要与字节数，不包含探测读取量 |
 | `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
 | `input.evidence` | 探测非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers`；提取成功为 `explicit_dialect_full_utf8_parse` |
-| `outputs` | 空数组，当前不写输出 |
+| `outputs` | 普通探测、提取、规划与 stdout 转换为空；实验性文件转换仅已发布状态列出请求的目标路径 |
 | `engine` | 探测非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe`；提取为 `fileforge-delimited` |
 | `fidelity` | `not_applicable`，不声称保真度 |
 | `warnings` / `diagnostics` | `{code, message}` 数组 |
@@ -125,7 +139,7 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 例如 Unix 文件名的字节为 `62 61 64 ff`，编码为 `{"encoding":"unix_bytes_hex","value":"626164ff"}`。消费者必须检查类型和 `encoding`，不能对对象调用字符串路径函数，也不能把十六进制文本直接当文件名。
 
-这是一种**操作系统相关的路径表示**，不是通用跨平台路径或 URL。解码后的 Unix 字节只在相应文件系统、根目录和路径语境中有意义；不要默认可在 Windows 使用，不要因为收到报告就绕过路径安全策略。成功与失败报告、批量子报告都可能包含该联合类型。当前运行时 `outputs` 始终为空，虽已采用相同序列化器，但这不表示实现了输出写入。
+这是一种**操作系统相关的路径表示**，不是通用跨平台路径或 URL。解码后的 Unix 字节只在相应文件系统、根目录和路径语境中有意义；不要默认可在 Windows 使用，不要因为收到报告就绕过路径安全策略。成功与失败报告、批量子报告都可能包含该联合类型。实验性文件转换在已发布状态使用该序列化器返回 `outputs`；路径是请求时的逻辑标识，不保证打开目录的当前路径未被改变。
 
 代码还为 Windows 非 Unicode 路径定义了 `windows_utf16` 编码对象（`value` 为原始 u16 单元数组），其他非 Unix/非 Windows 平台使用 `os_str_encoded_bytes_hex`。这些平台分支尚未在本地实机验证；Windows 探测实现的原生测试和 CI 验收仍待确认。未知 encoding 应明确拒绝解释，不做猜测。
 

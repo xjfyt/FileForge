@@ -1,7 +1,16 @@
-//! Optional full-input hash pass; never buffers the complete input.
+//! Byte digests and optional full-input hash pass; never copies complete content.
 use crate::Error;
 use sha2::{Digest, Sha256};
 use std::io::Read;
+
+/// Hash exactly the borrowed bytes, without copying the content.
+/// This identifies bytes, not their authenticity, validity or source snapshot.
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
 
 /// Read at most `max_bytes` plus one overflow sentinel, including on readers
 /// whose contents grow after metadata was inspected. No partial digest escapes.
@@ -66,6 +75,7 @@ mod tests {
             let (actual, count) =
                 sha256_bounded(&mut Cursor::new(bytes), bytes.len() as u64).unwrap();
             assert_eq!(actual, expected);
+            assert_eq!(sha256_bytes(bytes), expected);
             assert_eq!(count, bytes.len() as u64);
         }
         let million = vec![b'a'; 1_000_000];

@@ -11,6 +11,7 @@
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
+- 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
 - 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统，详见[输出边界](docs/atomic-output.md)。
 - 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。

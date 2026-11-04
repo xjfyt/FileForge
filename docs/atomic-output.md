@@ -76,6 +76,27 @@ must bound their output production and must not treat this primitive as extracti
 containment. Windows reparse-safe handle-relative no-replace publication needs a
 separately reviewed implementation and native tests before it can be enabled.
 
+## Artifact SHA-256 receipts
+
+Successful conversion file receipts include `publication.sha256`, a lowercase
+SHA-256 digest of the exact prepared UTF-8 artifact bytes passed to publication.
+It covers the HTML/CSV/TSV content, including its own final newline or CRLF, not the
+source file, JSON framing, metadata, warning text or destination path. The same
+content has the same digest in stdout JSON/raw/file modes. No reopen-by-path hash
+is used; this is not a claim that the file remains unchanged after publication.
+
+The digest appears only for `published` and `published_not_durable`, including the
+human-readable file receipt. The latter still exits 1: a digest identifies the
+complete published bytes but does not confirm directory durability. Conversion,
+metadata-budget, collision, unsupported-backend and other pre-publication failures
+have no digest. A file-content write/flush/sync failure before linking likewise has
+none. A completion-report write failure **after** publication does not undo the
+file or change the publication outcome; reconcile the destination before retrying.
+
+The digest is not authentication, a source snapshot, content validation, safety
+certification or persistence proof. See [conversion hash semantics](architecture.md#转换产物-sha-256)
+for stdout JSON and raw delivery details.
+
 ## Verification
 
 Native Linux tests cover complete publication and absence of staging names, 0600

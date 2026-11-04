@@ -18,7 +18,11 @@ fn html_is_complete_escaped_and_input_is_unchanged() {
         &["convert", "x.bin", "--format", "csv", "--to", "html"],
     );
     assert!(result.status.success());
-    assert!(result.stderr.is_empty());
+    let digest = fileforge_core::sha256_bytes(&result.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr),
+        format!("Output SHA-256: {digest}\n")
+    );
     let html = String::from_utf8(result.stdout).unwrap();
     assert!(html.starts_with("<!doctype html>\n"));
     assert!(html.ends_with("</html>\n"));
@@ -40,6 +44,7 @@ fn html_is_complete_escaped_and_input_is_unchanged() {
     );
     let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(json["html"], html);
+    assert_eq!(json["output_sha256"], digest);
     assert_eq!(json["outputs"], serde_json::json!([]));
 }
 #[cfg(any(unix, windows))]
@@ -61,6 +66,7 @@ fn errors_emit_no_partial_html_and_planning_validates() {
         );
         let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert!(json["html"].is_null());
+        assert!(json.get("output_sha256").is_none());
     }
     std::fs::write(dir.path().join("x"), "a\tb\nlast").unwrap();
     let result = run(
@@ -126,4 +132,25 @@ fn symlink_rejected_before_stdout() {
     );
     assert_eq!(result.status.code(), Some(4));
     assert!(result.stdout.is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_raw_stdout_write_never_reports_a_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), "雪,a\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("--root")
+        .arg(dir.path())
+        .args(["convert", "x", "--format", "csv", "--to", "html"])
+        .stdout(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("SHA-256"));
 }

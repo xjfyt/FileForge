@@ -81,6 +81,10 @@ fn output_file_contains_artifact_and_report_contains_only_metadata() {
     assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE_CELL"));
     let bytes = std::fs::read(output.path().join("table.html")).unwrap();
     assert_eq!(report["publication"]["bytes_published"], bytes.len());
+    assert_eq!(
+        report["publication"]["sha256"],
+        fileforge_core::sha256_bytes(&bytes)
+    );
     assert!(String::from_utf8(bytes)
         .unwrap()
         .contains("PRIVATE_CELL</td><td>&lt;script&gt;"));
@@ -116,6 +120,7 @@ fn collisions_including_input_and_symlinks_never_replace_anything() {
         assert_eq!(result.status.code(), Some(1));
         let report = value(&result);
         assert_eq!(report["publication"]["state"], "not_published");
+        assert!(report["publication"].get("sha256").is_none());
         assert_eq!(report["outputs"], serde_json::json!([]));
         assert_eq!(
             report["diagnostics"].as_array().unwrap().last().unwrap()["code"],

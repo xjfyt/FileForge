@@ -176,6 +176,26 @@ fn bounded_json(value: &impl Serialize, limit: usize) -> Option<Vec<u8>> {
     output.write_all(b"\n").ok()?;
     Some(output.bytes)
 }
+/// Flush the exact artifact before acknowledging its digest on the separate channel.
+fn emit_raw_conversion(content: &str) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(content.as_bytes())?;
+    out.flush()?;
+    writeln!(
+        io::stderr().lock(),
+        "Output SHA-256: {}",
+        fileforge_core::sha256_bytes(content.as_bytes())
+    )
+}
+
+#[derive(Serialize)]
+struct HashedConversion<'a, T: Serialize> {
+    #[serde(flatten)]
+    conversion: &'a T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_sha256: Option<String>,
+}
+
 fn error_value(code: &str, message: &str, exit_code: u8) -> serde_json::Value {
     json!({ "schema_version": SCHEMA_VERSION, "job_id": fileforge_core::new_job_id(), "status": "failed", "input": null, "outputs": [], "engine": "fileforge", "fidelity": "not_applicable", "warnings": [], "losses": [], "diagnostics": [{"code": code, "message": message}], "duration_ms": 0, "exit_code": exit_code })
 }
@@ -193,7 +213,17 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "durability":"file_and_directory_sync_not_persistence_guarantee",
                 "unsupported_platforms":"fail_closed_no_fallback"
             });
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. CSV/TSV to standalone HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental Linux-only atomic no-replace files; supported kernel/filesystem/permissions required. File mode emits metadata, not converted content. Sync completion does not guarantee persistence on volatile storage.")?;
+            value["conversion_output_hash"] = json!({
+                "algorithm":"sha256",
+                "scope":"exact_converted_content_utf8_bytes_not_json_framing",
+                "stdout_json_field":"output_sha256",
+                "file_receipt_field":"publication.sha256",
+                "raw_stdout_digest_channel":"stderr_after_successful_write_and_flush",
+                "prepublication_failure_digest":false,
+                "published_not_durable_retains_digest":true,
+                "authenticity_or_durability_guarantee":false
+            });
+            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nInspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. CSV/TSV to standalone HTML and selected XLSX sheet to CSV/TSV/HTML conversion are available. XLSX requires an explicit sheet; optional range. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental Linux-only atomic no-replace files; supported kernel/filesystem/permissions required. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -350,7 +380,15 @@ fn run(cli: Cli) -> io::Result<u8> {
                 .emit(cli.json);
             }
             if cli.json {
-                let Some(encoded) = bounded_json(&result, xlsx_table::MAX_JSON_BYTES) else {
+                let hashed = HashedConversion {
+                    conversion: &result,
+                    output_sha256: result
+                        .conversion
+                        .as_ref()
+                        .filter(|_| result.report.exit_code == 0)
+                        .map(|table| fileforge_core::sha256_bytes(table.content.as_bytes())),
+                };
+                let Some(encoded) = bounded_json(&hashed, xlsx_table::MAX_JSON_BYTES) else {
                     emit(
                         &error_value(
                             "security_rejected",
@@ -373,7 +411,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 for warning in &result.report.warnings {
                     eprintln!("{}: {}", warning.code, warning.message);
                 }
-                io::stdout().lock().write_all(table.content.as_bytes())?;
+                emit_raw_conversion(&table.content)?;
             } else {
                 for diagnostic in &result.report.diagnostics {
                     eprintln!("{}: {}", diagnostic.code, diagnostic.message);
@@ -415,9 +453,15 @@ fn run(cli: Cli) -> io::Result<u8> {
                     html: &'a Option<String>,
                 }
                 let Some(encoded) = bounded_json(
-                    &Conversion {
-                        report: &report,
-                        html: &document,
+                    &HashedConversion {
+                        conversion: &Conversion {
+                            report: &report,
+                            html: &document,
+                        },
+                        output_sha256: document
+                            .as_ref()
+                            .filter(|_| report.exit_code == 0)
+                            .map(|content| fileforge_core::sha256_bytes(content.as_bytes())),
                     },
                     html::MAX_JSON_BYTES,
                 ) else {
@@ -434,7 +478,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 };
                 io::stdout().lock().write_all(&encoded)?;
             } else if let Some(document) = document {
-                io::stdout().lock().write_all(document.as_bytes())?;
+                emit_raw_conversion(&document)?;
             } else {
                 for diagnostic in &report.diagnostics {
                     eprintln!("{}: {}", diagnostic.code, diagnostic.message);

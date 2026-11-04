@@ -709,6 +709,10 @@ fn xlsx_converts_selected_stored_values_to_csv_tsv_and_html() {
         assert!(out.stderr.is_empty());
         let report = json(&out);
         assert_eq!(report["conversion"]["content"], expected);
+        assert_eq!(
+            report["output_sha256"],
+            fileforge_core::sha256_bytes(expected.as_bytes())
+        );
         assert_eq!(report["conversion"]["row_count"], 2);
         assert_eq!(report["conversion"]["column_count"], 3);
         assert_eq!(report["outputs"], serde_json::json!([]));
@@ -939,8 +943,10 @@ fn xlsx_conversion_raw_and_json_budgets_never_emit_partial_content() {
         assert_eq!(out.status.code(), Some(4));
         if json_mode {
             assert!(json(&out)["conversion"].is_null());
+            assert!(json(&out).get("output_sha256").is_none());
         } else {
             assert!(out.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&out.stderr).contains("SHA-256"));
         }
     }
     std::fs::write(
@@ -965,6 +971,7 @@ fn xlsx_conversion_raw_and_json_budgets_never_emit_partial_content() {
     assert_eq!(out.status.code(), Some(4));
     assert!(out.stdout.len() < 2048);
     assert!(json(&out)["conversion"].is_null());
+    assert!(json(&out).get("output_sha256").is_none());
     assert_eq!(json(&out)["diagnostics"][0]["code"], "security_rejected");
 }
 
@@ -1027,6 +1034,10 @@ fn xlsx_file_outputs_preserve_metadata_warnings_and_reject_missing_caches() {
         );
         let report = json(&output);
         assert_eq!(report["publication"]["state"], "published");
+        assert_eq!(
+            report["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&std::fs::read(dir.path().join(&name)).unwrap())
+        );
         assert_eq!(report["conversion"]["sheet_name"], "雪");
         assert_eq!(report["conversion"]["row_count"], 1);
         assert_eq!(report["conversion"]["value_policy"], "preserve");
@@ -1063,4 +1074,29 @@ fn xlsx_file_outputs_preserve_metadata_warnings_and_reject_missing_caches() {
     assert_eq!(output.status.code(), Some(3));
     assert_eq!(json(&output)["publication"]["published"], false);
     assert!(!dir.path().join("missing.csv").exists());
+}
+
+#[test]
+fn empty_selected_sheet_hashes_empty_artifact_not_json_framing() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), archive(&fixture(""))).unwrap();
+    let args = [
+        "convert",
+        "x",
+        "--format",
+        "xlsx",
+        "--sheet-index",
+        "1",
+        "--to",
+        "csv",
+    ];
+    let raw = run(dir.path(), &args);
+    assert!(raw.status.success());
+    assert!(raw.stdout.is_empty());
+    let digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert!(String::from_utf8_lossy(&raw.stderr).contains(digest));
+    let out = run(dir.path(), &[&["--json"][..], &args].concat());
+    assert!(out.status.success());
+    assert_eq!(json(&out)["output_sha256"], digest);
+    assert_eq!(json(&out)["conversion"]["content"], "");
 }
