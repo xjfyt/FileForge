@@ -116,6 +116,8 @@ DOCX 另有显式 `extract --include-pictures` 正文 inline 图片引用子集�
 
 XLSX `convert/verify --to html --all-sheets` 显式将全部表按源序放入一个离线文档，**包括 hidden/veryHidden 与空表**；range 不构成隐私边界。所有表共享矩形格数/输出预算，缓存/格式限制与单表路线一致。详见[全工作簿 HTML](xlsx-table-conversion.md#五显式全工作簿离线-html)。
 
-XLSX 单表也支持 `convert/verify --to md --sheet NAME|--sheet-index N`：生成列头与转义 GFM 单元格，保留所选隐藏表警告，默认公式式文本筛查及显式 preserve；无计算/视觉还原/提示注入净化，不支持 all-sheets Markdown。[具体契约](xlsx-table-conversion.md#六选定工作表--保守-markdown)。
+XLSX 单表也支持 `convert/verify --to md --sheet NAME|--sheet-index N`：生成列头与转义 GFM 单元格，保留所选隐藏表警告，默认公式式文本筛查及显式 preserve；无计算/视觉还原/提示注入净化，另支持显式 all-sheets Markdown。[具体契约](xlsx-table-conversion.md#六选定工作表--保守-markdown)。
 
 CSV/TSV `convert/verify --to md` 提供全文件转义 GFM 表格，生成列头，参差行补空格有损；原 row_widths 仅保留在JSON/文件元数据。默认公式式文本筛查包括负数文本；不计算、渲染或净化提示注入。[Markdown 契约](delimited-conversion.md#csvtsv--保守-markdown)。
+
+XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidden/空表，统一 range 与值策略；全篇共享矩形/输出/报告预算，失败无部分产物。[全表 Markdown](xlsx-table-conversion.md#七全工作簿--保守-markdown)。

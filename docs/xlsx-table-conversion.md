@@ -98,7 +98,7 @@ fileforge --root ./inputs --json convert book.xlsx --format xlsx --to html --all
 fileforge --root ./inputs --json verify book.xlsx --format xlsx --to html --all-sheets --range A1:D20 --against book.html
 ```
 
-`--all-sheets` 是显式 opt-in，**包含全部 visible、hidden 和 veryHidden 工作表及空表，可能导出平常界面看不到的数据**。默认单表路线不变，也不默认选择第一张表。此选项仅限 `convert/verify --format xlsx --to html`，与 `--sheet`、`--sheet-index`、`--value-policy` 冲突；`--slides`、CSV/TSV/Markdown 目标及其他源格式一律拒绝。`extract` 不接受此选项。
+`--all-sheets` 是显式 opt-in，**包含全部 visible、hidden 和 veryHidden 工作表及空表，可能导出平常界面看不到的数据**。默认单表路线不变，也不默认选择第一张表。此节 HTML 路线使用 `convert/verify --format xlsx --to html`，与 `--sheet`、`--sheet-index`、`--value-policy` 冲突；`--slides`、CSV/TSV 目标及其他源格式一律拒绝；另支持第七节的全表 Markdown。`extract` 不接受此选项。
 
 - 一个独立 HTML 按工作簿原序为每表生成 section、固定 `Sheet N` 标题、转义的源表名及固定可见性说明。隐藏状态不导致过滤，也不模拟 Excel 可见区域。空表保留标题和空 table。
 - 同一次完整工作簿解析后转换所有表，不重复打开/解包源文件。有 `--range` 时同一矩形作用所有表；没有时各表独立从 A1 到显式存储格最大坐标。range **不是隐私、访问控制或解析预算边界**；表名、状态、其他表以及全篇解析仍保留/执行。
@@ -118,7 +118,7 @@ fileforge --root ./inputs --json convert book.xlsx --format xlsx --sheet '销售
 fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 --range B2:D20 --to md --against table.md
 ```
 
-`--to md` 仅支持显式单工作表（名称或索引恰好一个），不接受 `--all-sheets` 或 `--slides`。它复用上文完整工作簿解析、矩形范围、稀疏空格填充、公式缓存检查与双遍精确编码计数：10000 行、1024 列、100000 矩形格，输出 16 MiB、JSON 32 MiB。默认单表 CSV/TSV/HTML 与全表 HTML 产物字节不变。
+此节描述显式单工作表（名称或索引恰好一个）的 `--to md`；全表使用第七节的 `--all-sheets`，不接受 `--slides`。它复用上文完整工作簿解析、矩形范围、稀疏空格填充、公式缓存检查与双遍精确编码计数：10000 行、1024 列、100000 矩形格，输出 16 MiB、JSON 32 MiB。默认单表 CSV/TSV/HTML 与全表 HTML 产物字节不变。
 
 - 产物包含固定不可信内容提示、转义表名、固定 visibility 说明、一基源矩形数值和 GFM 表格。列标题 `Column N` 是输出矩形内从 1 开始的生成列号，**不是源首行或工作表字母列标**；所有源行仍为数据行。空表保留表名/状态并输出固定 `[Empty table]`。
 - 选择 hidden/veryHidden 表照常输出，运行警告和 `sheet_visibility` 明示风险；可能暴露平时未显示的数据。`--range` 不构成隐私、访问控制或解析预算边界，表名/状态会保留，未选部分的解析错误仍整体失败。
@@ -130,3 +130,21 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 JSON 仍为 `conversion`，其中 `format:md`、`sheet_name`、新增仅 Markdown 返回的 `sheet_visibility`、`range`、行列数、`value_policy` 和 `content`，并带 `output_sha256`；附 `xlsx_markdown_subset` 警告。旧目标不新增 `sheet_visibility` 字段。raw stdout 仅 Markdown，警告/摘要写 stderr。既有配对输出参数提供原子不覆盖文件发布，收据保留相同元数据但不含 content；失败不返回部分产物。
 
 `verify` 须使用相同工作表、range 和值策略，通过同一已打开源句柄再生成并逐字节核对，不写文件；匹配 0、不匹配 6，读取/解析/预算/同身份错误不返回证据。不证明视觉/语义等价、缓存新鲜或来源可信；对照文件仍限 `min(--max-bytes,16 MiB)`。相同字节仅证明产物相同，不证明请求参数身份。
+
+## 七、全工作簿 → 保守 Markdown
+
+```sh
+fileforge --root ./inputs convert book.xlsx --format xlsx --to md --all-sheets
+fileforge --root ./inputs --json convert book.xlsx --format xlsx --to md --all-sheets --range A1:D20 --value-policy preserve
+fileforge --root ./inputs --json verify book.xlsx --format xlsx --to md --all-sheets --range A1:D20 --value-policy preserve --against book.md
+```
+
+此显式路线把第五节的全工作簿范围与第六节的保守 GFM 值表示结合：按工作簿原序生成固定 `# Sheet N`，每表保留转义表名、visibility、实际源矩形、生成 Column N 列头或空表说明。**全部 hidden/veryHidden 表和空表都包含，可能暴露平常看不见的数据**；产物开头、CLI 帮助及 `xlsx_all_sheets_markdown` 警告明确此风险。表内仍按源矩形顺序，不还原 Excel 可见性、格式或视觉布局。
+
+- `--range` 统一用于每张表，值策略也统一作用所有选中单元格；不支持逐表参数。默认仍拒绝公式式字符串/error/date，包括负数文本；显式 `preserve` 不净化表格复制风险。数值类型负数正常保留；只用已有缓存，缺任一所选普通/共享/数组成员缓存，整篇失败。
+- 一次受限打开/完整解析后，借用每张 Sheet 生成同一 Markdown 转义片段，不重开/重复解包，不把选择当隐私或解析预算边界。表名和状态仍保留。未选范围的解析错误仍整体失败，但范围外缺缓存/公式式文本不触发此输出策略检查。
+- 每表最多 10000 行/1024 列，**全工作簿合计 100000 个矩形位置**（含补空白），完整产物共同计入 **16 MiB**（含所有页头、表名、实体和分隔），总 JSON/文件收据 **32 MiB** 包括逐表元数据。传入每张表的预算是全篇剩余额度，不是各表重新享有完整上限。任一表失败不会输出或发布先前表的部分内容；stdout I/O 失败仍无法回滚已写字节。
+- 源表名/单元格共用 CommonMark/GFM 字符引用序列化，NUL 拒绝，行内换行/空白可能折叠或裁剪。没有源活动链接/HTML、公式执行、外部渲染器或联网。**格式转义不等于提示注入/Unicode/终端净化，源内容始终是不可信数据。** 原单表 Markdown、单表 CSV/TSV/HTML、全表 HTML 字节不变。
+- all-sheets 与 sheet/sheet-index 互斥；CSV/TSV 目标、其他源格式、slides 都拒绝。全表 Markdown 接受 value-policy，全表 HTML 继续拒绝该参数。`extract` 接口不变。
+
+报告 `engine=fileforge-xlsx-workbook-markdown`，`conversion` 包含 `format:md`、scope、统一 value_policy、content 与第五节相同的逐表 sheets 元数据；另有精确 output_sha256。文件发布只返回元数据及回执，不含 content，沿用原子不覆盖/平台/持久化规则。verify 使用相同 all-sheets、range、value-policy 和同一个已打开源句柄重新生成，匹配 0、不匹配 6；错误无证据。不保证视觉/语义等价、缓存新鲜、来源可信或锁定快照。

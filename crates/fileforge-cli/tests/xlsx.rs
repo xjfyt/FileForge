@@ -1266,7 +1266,6 @@ fn all_sheets_html_options_are_explicit_and_conflicts_fail_before_open() {
             vec!["--format", "pptx", "--to", "html"],
             vec!["--format", "xlsx", "--to", "csv"],
             vec!["--format", "xlsx", "--to", "tsv"],
-            vec!["--format", "xlsx", "--to", "md"],
             vec!["--format", "xlsx", "--to", "html", "--sheet", "x"],
             vec!["--format", "xlsx", "--to", "html", "--sheet-index", "1"],
             vec![
@@ -1633,7 +1632,7 @@ fn markdown_xlsx_conflicts_and_full_parse_are_enforced() {
     for command in ["convert", "verify"] {
         for extra in [
             vec![],
-            vec!["--all-sheets"],
+            vec!["--all-sheets", "--sheet-index", "1"],
             vec!["--sheet-index", "1", "--sheet", "x"],
             vec!["--sheet-index", "1", "--slides", "1"],
         ] {
@@ -1708,4 +1707,343 @@ fn markdown_xlsx_output_expansion_budget_fails_without_partial_publication() {
     assert_eq!(out.status.code(), Some(4));
     assert_eq!(json(&out)["publication"]["published"], false);
     assert!(!dir.path().join("large.md").exists());
+}
+#[test]
+fn all_sheets_markdown_preserves_order_hidden_empty_names_and_exact_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = two_sheet_fixture();
+    parts[2].1 = parts[2]
+        .1
+        .replace("name=\"雪\"", "name=\"雪😀&#60;script&#62;&#38;&#34;\"")
+        .replace("name=\"Other\"", "name=\"Other\" state=\"veryHidden\"");
+    parts.last_mut().unwrap().1 = format!(r#"<worksheet xmlns="{MAIN}"><sheetData/></worksheet>"#);
+    std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+    let args = [
+        "convert",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--all-sheets",
+    ];
+    let raw = run(dir.path(), &args);
+    assert!(
+        raw.status.success(),
+        "{}",
+        String::from_utf8_lossy(&raw.stderr)
+    );
+    let html = String::from_utf8(raw.stdout.clone()).unwrap();
+    assert!(html.contains("雪😀&#60;script&#62;&#38;&#34;"));
+    assert!(!html.contains("<script>"));
+    assert!(html.contains("Visibility: hidden (included)"));
+    assert!(html.contains("Visibility: veryHidden (included)"));
+    assert!(html.find("Sheet 1").unwrap() < html.find("Sheet 2").unwrap());
+    assert!(html.contains("[Empty table]"));
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("Hidden data"));
+    assert!(String::from_utf8_lossy(&raw.stderr).contains("not a privacy"));
+    let mut json_args = vec!["--json"];
+    json_args.extend(args);
+    let out = run(dir.path(), &json_args);
+    let v = json(&out);
+    assert_eq!(v["conversion"]["content"], html);
+    assert_eq!(v["conversion"]["sheets"][1]["visibility"], "veryHidden");
+    assert_eq!(v["conversion"]["sheets"][1]["row_count"], 0);
+    assert_eq!(
+        v["output_sha256"],
+        fileforge_core::sha256_bytes(&raw.stdout)
+    );
+    std::fs::write(dir.path().join("expected"), &raw.stdout).unwrap();
+    let verify = [
+        "--json",
+        "verify",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--all-sheets",
+        "--against",
+        "expected",
+    ];
+    assert_eq!(run(dir.path(), &verify).status.code(), Some(0));
+    let mut changed = verify.to_vec();
+    changed.extend(["--range", "A1"]);
+    let mismatch = run(dir.path(), &changed);
+    assert_eq!(mismatch.status.code(), Some(6));
+    assert_eq!(json(&mismatch)["verification"]["matches"], false);
+    json_args.extend([
+        "--output-root",
+        dir.path().to_str().unwrap(),
+        "--output",
+        "published.md",
+    ]);
+    let published = run(dir.path(), &json_args);
+    let p = json(&published);
+    let path = dir.path().join("published.md");
+    if path.exists() {
+        assert_eq!(p["publication"]["published"], true);
+        assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+        assert!(!run(dir.path(), &json_args).status.success());
+        assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
+    } else {
+        assert!(!published.status.success());
+        assert_eq!(p["publication"]["published"], false);
+    }
+    assert!(p["conversion"].get("content").is_none());
+}
+#[test]
+fn all_sheets_markdown_options_are_explicit_and_conflicts_fail_before_open() {
+    let dir = tempfile::tempdir().unwrap();
+    for command in ["convert", "verify"] {
+        for extra in [
+            vec!["--format", "csv", "--to", "md"],
+            vec!["--format", "docx", "--to", "md"],
+            vec!["--format", "pptx", "--to", "md"],
+            vec!["--format", "xlsx", "--to", "csv"],
+            vec!["--format", "xlsx", "--to", "tsv"],
+            vec!["--format", "xlsx", "--to", "md", "--sheet", "x"],
+            vec!["--format", "xlsx", "--to", "md", "--sheet-index", "1"],
+            vec!["--format", "xlsx", "--to", "md", "--slides", "1"],
+        ] {
+            let mut args = vec![command, "missing", "--all-sheets"];
+            args.extend(extra);
+            if command == "verify" {
+                args.extend(["--against", "missing2"]);
+            }
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            assert!(out.stdout.is_empty());
+        }
+        let help = run(dir.path(), &[command, "--help"]);
+        assert!(String::from_utf8_lossy(&help.stdout).contains("hidden and veryHidden"));
+    }
+    assert_eq!(
+        run(
+            dir.path(),
+            &["extract", "missing", "--format", "xlsx", "--all-sheets"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["xlsx_all_sheets_html"]["includes_hidden_and_very_hidden"],
+        true
+    );
+    assert_eq!(caps["xlsx_all_sheets_html"]["default"], false);
+}
+#[test]
+fn all_sheets_markdown_missing_cache_or_unselected_bad_data_never_publish() {
+    let dir = tempfile::tempdir().unwrap();
+    for (cells, range) in [
+        (r#"<row r="1"><c r="A1"><f>1+1</f></c></row>"#, None),
+        (
+            r#"<row r="200"><c r="Z200" t="invalid"><v>2</v></c></row>"#,
+            Some("A1"),
+        ),
+    ] {
+        let mut parts = two_sheet_fixture();
+        parts.last_mut().unwrap().1 =
+            format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{cells}</sheetData></worksheet>"#);
+        std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+        let mut args = vec![
+            "--json",
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--all-sheets",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "bad.md",
+        ];
+        if let Some(range) = range {
+            args.extend(["--range", range]);
+        }
+        let out = run(dir.path(), &args);
+        assert!(!out.status.success());
+        assert_eq!(json(&out)["publication"]["published"], false);
+        assert!(!dir.path().join("bad.md").exists());
+        let mut raw = vec![
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--all-sheets",
+        ];
+        if let Some(range) = range {
+            raw.extend(["--range", range]);
+        }
+        assert!(run(dir.path(), &raw).stdout.is_empty());
+    }
+}
+#[test]
+fn all_sheets_markdown_rectangles_share_a_global_cell_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("book"), archive(&two_sheet_fixture())).unwrap();
+    for (range, exit) in [("A1:J5000", 0), ("A1:J5001", 4)] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--to",
+                "md",
+                "--all-sheets",
+                "--range",
+                range,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(exit));
+        let v = json(&out);
+        if exit == 0 {
+            assert_eq!(v["conversion"]["sheets"][0]["row_count"], 5000);
+            assert_eq!(v["conversion"]["sheets"][1]["column_count"], 10);
+        } else {
+            assert!(v["conversion"].is_null());
+        }
+    }
+}
+#[test]
+fn all_sheets_markdown_escaped_output_budget_is_shared_across_sheets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = two_sheet_fixture();
+    let rows = (1..=300)
+        .map(|r| format!(r#"<row r="{r}"><c r="A{r}" t="s"><v>0</v></c></row>"#))
+        .collect::<String>();
+    for (name, data) in &mut parts {
+        if name.starts_with("xl/worksheets/") {
+            *data =
+                format!(r#"<worksheet xmlns="{MAIN}"><sheetData>{rows}</sheetData></worksheet>"#);
+        }
+    }
+    parts[0].1=parts[0].1.replace("</Types>",r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+    parts[3].1=parts[3].1.replace("</Relationships>",&format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+    parts.push((
+        "xl/sharedStrings.xml".into(),
+        format!(
+            r#"<sst xmlns="{MAIN}"><si><t>{}</t></si></sst>"#,
+            "&amp;".repeat(7000)
+        ),
+    ));
+    std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+    for index in ["1", "2"] {
+        assert!(run(
+            dir.path(),
+            &[
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--to",
+                "md",
+                "--sheet-index",
+                index
+            ]
+        )
+        .status
+        .success());
+    }
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--all-sheets",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "large.md",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(!dir.path().join("large.md").exists());
+    let raw = run(
+        dir.path(),
+        &[
+            "convert",
+            "book",
+            "--format",
+            "xlsx",
+            "--to",
+            "md",
+            "--all-sheets",
+        ],
+    );
+    assert_eq!(raw.status.code(), Some(4));
+    assert!(raw.stdout.is_empty());
+}
+
+#[test]
+fn all_sheets_markdown_value_policy_and_range_apply_uniformly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = two_sheet_fixture();
+    let last = parts.last_mut().unwrap();
+    last.1 = last.1.replace(
+        r#"<c r="A1"><v>21</v></c>"#,
+        r#"<c r="A1" t="inlineStr"><is><t>-12</t></is></c>"#,
+    );
+    std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+    let base = [
+        "convert",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--all-sheets",
+    ];
+    let out = run(dir.path(), &base);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(out.stdout.is_empty());
+    let mut preserve = base.to_vec();
+    preserve.extend(["--value-policy", "preserve"]);
+    let out = run(dir.path(), &preserve);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("&#45;12"));
+    std::fs::write(dir.path().join("artifact"), out.stdout).unwrap();
+    let verify = [
+        "--json",
+        "verify",
+        "book",
+        "--format",
+        "xlsx",
+        "--to",
+        "md",
+        "--all-sheets",
+        "--against",
+        "artifact",
+    ];
+    let out = run(dir.path(), &verify);
+    assert_eq!(out.status.code(), Some(3));
+    assert!(json(&out)["verification"].is_null());
+    let mut allowed = verify.to_vec();
+    allowed.extend(["--value-policy", "preserve"]);
+    assert_eq!(run(dir.path(), &allowed).status.code(), Some(0));
+    let mut range = base.to_vec();
+    range.extend(["--range", "B1", "--json"]);
+    let out = run(dir.path(), &range);
+    assert!(out.status.success());
+    let v = json(&out);
+    assert_eq!(v["conversion"]["value_policy"], "reject_formula_like");
+    for sheet in v["conversion"]["sheets"].as_array().unwrap() {
+        assert_eq!(sheet["range"]["start_column"], 2);
+        assert_eq!(sheet["column_count"], 1);
+    }
 }

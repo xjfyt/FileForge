@@ -24,6 +24,7 @@ pub mod verify;
 mod windows;
 pub mod xlsx;
 pub mod xlsx_html;
+pub mod xlsx_markdown;
 pub mod xlsx_table;
 
 use serde::Serialize;

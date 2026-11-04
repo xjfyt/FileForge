@@ -2,7 +2,7 @@
 //! This is reproducibility evidence, not semantic equivalence or Office validation.
 use crate::{
     delimited, delimited_markdown, delimited_table, docx_html, html, pptx, pptx_html,
-    pptx_markdown, xlsx, xlsx_html, xlsx_table, Diagnostic, Error, Policy, Report,
+    pptx_markdown, xlsx, xlsx_html, xlsx_markdown, xlsx_table, Diagnostic, Error, Policy, Report,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -17,6 +17,10 @@ pub const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub enum Route {
+    XlsxAllMarkdown {
+        range: Option<String>,
+        value_policy: xlsx_markdown::ValuePolicy,
+    },
     XlsxAllHtml {
         range: Option<String>,
     },
@@ -179,6 +183,19 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
             ));
         }
         let (converted_report, expected) = match route {
+            Route::XlsxAllMarkdown {
+                range,
+                value_policy,
+            } => {
+                let r = xlsx_markdown::convert_opened(
+                    policy,
+                    source,
+                    range.clone(),
+                    *value_policy,
+                    Ok(source_file),
+                );
+                (r.report, r.conversion.map(|c| c.content))
+            }
             Route::XlsxAllHtml { range } => {
                 let r = xlsx_html::convert_opened(policy, source, range.clone(), Ok(source_file));
                 (r.report, r.conversion.map(|c| c.content))
@@ -255,7 +272,9 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
     if let Err(error) = result {
         fail(&mut report, error);
     }
-    report.engine = if matches!(route, Route::XlsxAllHtml { .. }) {
+    report.engine = if matches!(route, Route::XlsxAllMarkdown { .. }) {
+        "fileforge-xlsx-workbook-markdown-verification"
+    } else if matches!(route, Route::XlsxAllHtml { .. }) {
         "fileforge-xlsx-workbook-html-verification"
     } else if matches!(route, Route::DocxHtml) {
         "fileforge-docx-html-verification"
