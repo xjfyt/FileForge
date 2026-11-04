@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_STORY_PARTS: usize = 32;
 pub const MAX_STORY_REFERENCES: usize = 1024;
 pub const MAX_STORY_METADATA_BYTES: usize = 1024 * 1024;
+pub const MAX_IGNORABLE_BYTES: usize = 1024;
+pub const MAX_IGNORABLE_PREFIXES: usize = 16;
+pub const MAX_STYLE_REFERENCE_BYTES: usize = 1024 * 1024;
 pub const MAX_TOTAL_XML_NODES: usize = 100_000;
 #[derive(Debug, Serialize)]
 pub struct Story {
@@ -14,6 +17,8 @@ pub struct Story {
     pub text: String,
     pub markdown: String,
     pub layout_breaks: Vec<LayoutBreak>,
+    pub paragraph_styles: Vec<numbering::ParagraphStyle>,
+    pub compatibility_ignorable: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Reference {
@@ -187,9 +192,92 @@ pub(super) fn references(
     }
     Ok(result)
 }
+const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
+fn compatibility(root: &Node, bytes: &[u8]) -> Result<Option<String>, Error> {
+    use quick_xml::{
+        events::Event,
+        name::{QName, ResolveResult},
+        reader::NsReader,
+    };
+    if root
+        .attrs
+        .keys()
+        .any(|(ns, key)| ns != MC || key != "Ignorable")
+    {
+        return Err(unsupported("Unsupported header/footer root attributes"));
+    }
+    let Some(value) = root.attrs.get(&(MC.into(), "Ignorable".into())) else {
+        return Ok(None);
+    };
+    if value.len() > MAX_IGNORABLE_BYTES {
+        return Err(budget());
+    }
+    let prefixes = value.split_ascii_whitespace().collect::<Vec<_>>();
+    if prefixes.is_empty() {
+        return Err(invalid());
+    }
+    if prefixes.len() > MAX_IGNORABLE_PREFIXES {
+        return Err(budget());
+    }
+    let mut seen = BTreeSet::new();
+    for prefix in &prefixes {
+        let mut chars = prefix.bytes();
+        if !chars
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            || !chars.all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            || ["xml", "xmlns"].contains(prefix)
+            || !seen.insert(*prefix)
+        {
+            return Err(invalid());
+        }
+    }
+    // The complete part has already passed the bounded XML parser. Resolve only
+    // the root's in-scope prefixes; this never enables MC skip/fallback behavior.
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
+    let mut reader = NsReader::from_str(text);
+    loop {
+        match reader.read_event().map_err(|_| invalid())? {
+            Event::Start(_) | Event::Empty(_) => {
+                for prefix in prefixes {
+                    let name = format!("{prefix}:probe");
+                    let (resolved, _) = reader.resolver().resolve_element(QName(name.as_bytes()));
+                    match resolved {
+                        ResolveResult::Bound(ns)
+                            if !ns.as_ref().is_empty()
+                                && !ns.as_ref().contains(&b'&')
+                                && !ns
+                                    .as_ref()
+                                    .iter()
+                                    .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+                                && ![
+                                    W.as_bytes(),
+                                    R.as_bytes(),
+                                    MC.as_bytes(),
+                                    b"http://www.w3.org/XML/1998/namespace",
+                                    b"http://www.w3.org/2000/xmlns/",
+                                ]
+                                .contains(&ns.as_ref()) => {}
+                        _ => return Err(invalid()),
+                    }
+                }
+                return Ok(Some(value.clone()));
+            }
+            Event::Eof => return Err(invalid()),
+            _ => (),
+        }
+    }
+}
 fn reject_complex(n: &Node) -> Result<(), Error> {
-    if n.namespace == W && ["hyperlink", "numPr", "pStyle", "sectPr"].contains(&n.name.as_str()) {
-        return Err(unsupported("Header/footer hyperlinks, numbering, paragraph styles and section declarations are unsupported"));
+    if n.is(W, "pStyle") && n.attrs.keys().any(|(ns, key)| ns != W || key != "val") {
+        return Err(unsupported(
+            "Unsupported auxiliary paragraph style attributes",
+        ));
+    }
+    if n.namespace == W && ["hyperlink", "numPr", "sectPr"].contains(&n.name.as_str()) {
+        return Err(unsupported(
+            "Header/footer hyperlinks, numbering and section declarations are unsupported",
+        ));
     }
     for c in &n.children {
         reject_complex(c)?;
@@ -204,12 +292,14 @@ pub(super) struct Totals {
     pub markdown_bytes: usize,
     pub breaks: usize,
     pub xml_nodes: usize,
+    pub style_reference_bytes: usize,
 }
 pub(super) fn extract(
     requests: BTreeMap<String, Requested>,
     parts: &BTreeMap<String, Vec<u8>>,
     types: &BTreeMap<String, String>,
     totals: &mut Totals,
+    primary_style_ids: &BTreeSet<&str>,
 ) -> Result<Vec<Story>, Error> {
     let mut result = Vec::new();
     for (part, request) in requests {
@@ -233,9 +323,7 @@ pub(super) fn extract(
             return Err(invalid());
         }
         only(&root, &["p", "tbl"])?;
-        if !root.attrs.is_empty() {
-            return Err(unsupported("Unsupported header/footer root attributes"));
-        }
+        let compatibility_ignorable = compatibility(&root, parts.get(&part).ok_or_else(invalid)?)?;
         reject_complex(&root)?;
         let rel_path = if let Some((base, leaf)) = part.rsplit_once('/') {
             format!("{base}/_rels/{leaf}.rels")
@@ -283,6 +371,16 @@ pub(super) fn extract(
                 )?
             });
         }
+        for style in &mut links.numbering.paragraph_styles {
+            style.primary_style_exists = primary_style_ids.contains(style.style_id.as_str());
+            totals.style_reference_bytes = totals
+                .style_reference_bytes
+                .checked_add(style.style_id.len())
+                .ok_or_else(budget)?;
+            if totals.style_reference_bytes > MAX_STYLE_REFERENCE_BYTES {
+                return Err(budget());
+            }
+        }
         let (text, markdown) = render(&blocks)?;
         totals.text_bytes = totals
             .text_bytes
@@ -310,6 +408,8 @@ pub(super) fn extract(
             text,
             markdown,
             layout_breaks: links.layout_breaks,
+            paragraph_styles: links.numbering.paragraph_styles,
+            compatibility_ignorable,
         });
     }
     Ok(result)
@@ -328,7 +428,7 @@ mod tests {
         (BTreeMap::from([("word/h.xml".into(),Requested{kind:"header",references:Vec::new()})]),
          BTreeMap::from([("word/h.xml".into(),format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:r><w:t>x</w:t><w:br w:type="page"/></w:r></w:p></w:hdr>"#).into_bytes())]),
          BTreeMap::from([("word/h.xml".into(),"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml".into())]),
-         Totals {blocks:0,paragraphs:0,cells:0,text_bytes:0,markdown_bytes:0,breaks:0,xml_nodes:0})
+         Totals {blocks:0,paragraphs:0,cells:0,text_bytes:0,markdown_bytes:0,breaks:0,xml_nodes:0,style_reference_bytes:0})
     }
     #[test]
     fn cumulative_output_and_break_limits_have_exact_boundaries() {
@@ -345,7 +445,7 @@ mod tests {
                     "markdown" => totals.markdown_bytes = before,
                     _ => totals.breaks = before,
                 };
-                let result = extract(requests, &parts, &types, &mut totals);
+                let result = extract(requests, &parts, &types, &mut totals, &BTreeSet::new());
                 assert_eq!(result.is_ok(), !excess, "{field}");
                 if let Err(e) = result {
                     assert_eq!(e.exit_code, 4);
@@ -381,6 +481,101 @@ mod tests {
                 )
                 .is_ok(),
                 !excess
+            );
+        }
+    }
+    #[test]
+    fn common_style_and_declared_compatibility_are_inert_and_bounded() {
+        for exists in [true, false] {
+            let (requests, mut parts, types, mut totals) = case();
+            parts.insert("word/h.xml".into(),format!(r#"<w:hdr xmlns:w="{W}" xmlns:mc="{MC}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:t>雪 header</w:t></w:r></w:p></w:hdr>"#).into_bytes());
+            let ids = if exists {
+                BTreeSet::from(["Header"])
+            } else {
+                BTreeSet::new()
+            };
+            let out = extract(requests, &parts, &types, &mut totals, &ids).unwrap();
+            assert_eq!(out[0].text, "雪 header");
+            assert_eq!(out[0].paragraph_styles[0].primary_style_exists, exists);
+            assert_eq!(out[0].paragraph_styles[0].paragraph_index, 0);
+            assert_eq!(out[0].compatibility_ignorable.as_deref(), Some("w14"));
+        }
+        for excess in [false, true] {
+            let (requests, mut parts, types, mut totals) = case();
+            parts.insert("word/h.xml".into(),format!(r#"<w:hdr xmlns:w="{W}"><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr></w:p></w:hdr>"#).into_bytes());
+            totals.style_reference_bytes = MAX_STYLE_REFERENCE_BYTES - 6 + usize::from(excess);
+            assert_eq!(
+                extract(requests, &parts, &types, &mut totals, &BTreeSet::new()).is_ok(),
+                !excess
+            );
+        }
+    }
+    #[test]
+    fn ignorable_never_skips_unknown_content_or_undeclared_namespaces() {
+        let valid = format!(
+            r#"<w:hdr xmlns:w="{W}" xmlns:mc="{MC}" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14"><w:p/></w:hdr>"#
+        );
+        for bad in [
+            valid.replace(
+                "http://schemas.microsoft.com/office/word/2010/wordml",
+                "http://schemas.openxmlformats.org/wordprocessingm&#108;/2006/main",
+            ),
+            valid.replace(
+                "http://schemas.microsoft.com/office/word/2010/wordml",
+                "urn:bad&#32;namespace",
+            ),
+            valid.replace(
+                "http://schemas.microsoft.com/office/word/2010/wordml",
+                "urn:bad&#9;namespace",
+            ),
+            valid.replace("Ignorable=\"w14\"", "Ignorable=\"missing\""),
+            valid.replace("Ignorable=\"w14\"", "Ignorable=\"w14 w14\""),
+            valid.replace("Ignorable=\"w14\"", "Ignorable=\"w14:bad\""),
+            valid.replace("Ignorable=\"w14\"", "Ignorable=\"w\""),
+            valid.replace("<w:p/>", "<w14:unknown/>"),
+            valid.replace("<w:p/>", "<w:p><w14:unknown/></w:p>"),
+            valid.replace("mc:Ignorable=", "mc:MustUnderstand="),
+            valid.replace(
+                "<w:p/>",
+                "<w:p><w:pPr><w:pStyle w:val=\"Header\" bad=\"x\"/></w:pPr></w:p>",
+            ),
+            valid.replace("<w:p/>", "<w:p><w:pPr><w:pStyle w:val=\"\"/></w:pPr></w:p>"),
+        ] {
+            let (requests, mut parts, types, mut totals) = case();
+            parts.insert("word/h.xml".into(), bad.clone().into_bytes());
+            assert!(
+                extract(requests, &parts, &types, &mut totals, &BTreeSet::new()).is_err(),
+                "{bad}"
+            );
+        }
+    }
+    #[test]
+    fn compatibility_prefix_budget_has_exact_boundaries() {
+        for size in [MAX_IGNORABLE_BYTES, MAX_IGNORABLE_BYTES + 1] {
+            let prefix = "x".repeat(size);
+            let bytes=format!(r#"<w:hdr xmlns:w="{W}" xmlns:mc="{MC}" xmlns:{prefix}="urn:extension" mc:Ignorable="{prefix}"/>"#).into_bytes();
+            let root = xlsx::xml(&bytes).unwrap();
+            assert_eq!(
+                compatibility(&root, &bytes).is_ok(),
+                size == MAX_IGNORABLE_BYTES
+            );
+        }
+        for count in [MAX_IGNORABLE_PREFIXES, MAX_IGNORABLE_PREFIXES + 1] {
+            let decls = (0..count)
+                .map(|i| format!(r#" xmlns:x{i}="urn:extension:{i}""#))
+                .collect::<String>();
+            let prefixes = (0..count)
+                .map(|i| format!("x{i}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let bytes = format!(
+                r#"<w:hdr xmlns:w="{W}" xmlns:mc="{MC}"{decls} mc:Ignorable="{prefixes}"/>"#
+            )
+            .into_bytes();
+            let root = xlsx::xml(&bytes).unwrap();
+            assert_eq!(
+                compatibility(&root, &bytes).is_ok(),
+                count == MAX_IGNORABLE_PREFIXES
             );
         }
     }

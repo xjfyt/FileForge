@@ -806,3 +806,60 @@ fn header_footer_conflicts_and_malicious_content_never_emit_partial_document() {
     let help = run(dir.path(), &["extract", "--help"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("--include-headers-footers"));
 }
+
+#[test]
+fn common_header_footer_style_text_is_available_but_not_visually_resolved() {
+    let dir = tempfile::tempdir().unwrap();
+    let refs = r#"<w:headerReference w:type="default" r:id="h"/>"#;
+    for style in ["Header", "Footer"] {
+        let content = format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:t>雪 {style}</w:t></w:r></w:p>"#
+        );
+        std::fs::write(
+            dir.path().join("common.docx"),
+            header_fixture(&content, refs, "header.xml"),
+        )
+        .unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "common.docx",
+                "--format",
+                "docx",
+                "--include-headers-footers",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let v = json(&out);
+        let story = &v["document"]["header_footer_stories"][0];
+        assert_eq!(story["text"], format!("雪 {style}"));
+        assert_eq!(story["paragraph_styles"][0]["style_id"], style);
+        assert_eq!(story["paragraph_styles"][0]["primary_style_exists"], false);
+        assert_eq!(v["document"]["text"], "body");
+        let bad = content.replace(" w:val=", " unknown=\"x\" w:val=");
+        std::fs::write(
+            dir.path().join("bad.docx"),
+            header_fixture(&bad, refs, "header.xml"),
+        )
+        .unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "bad.docx",
+                "--format",
+                "docx",
+                "--include-headers-footers",
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["document"].is_null());
+    }
+}

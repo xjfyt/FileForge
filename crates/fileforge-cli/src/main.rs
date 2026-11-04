@@ -340,7 +340,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "max_unique_parts":docx::stories::MAX_STORY_PARTS, "max_references":docx::stories::MAX_STORY_REFERENCES,
                 "max_total_xml_nodes":docx::stories::MAX_TOTAL_XML_NODES,
                 "max_reference_metadata_bytes":docx::stories::MAX_STORY_METADATA_BYTES,
-                "content_budgets":"shared_with_body", "part_order":"lexical_package_path"
+                "content_budgets":"shared_with_body", "part_order":"lexical_package_path",
+                "paragraph_styles":"direct_references_with_primary_style_presence_only",
+                "max_shared_style_reference_bytes":docx::stories::MAX_STYLE_REFERENCE_BYTES,
+                "root_mc_ignorable":"declared_prefix_metadata_only_never_skips_content",
+                "max_ignorable_bytes":docx::stories::MAX_IGNORABLE_BYTES,
+                "max_ignorable_prefixes":docx::stories::MAX_IGNORABLE_PREFIXES
             });
             value["docx_table_formatting"] = json!({
                 "accepted_containers": ["tblBorders", "tcBorders", "tblCellMar", "tcMar"],

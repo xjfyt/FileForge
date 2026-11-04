@@ -952,9 +952,21 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
         markdown_bytes: markdown.len(),
         breaks: links.layout_breaks.len(),
         xml_nodes,
+        style_reference_bytes: links
+            .numbering
+            .paragraph_styles
+            .iter()
+            .map(|s| s.style_id.len())
+            .sum(),
     };
+    let primary_style_ids = links
+        .numbering
+        .style_declarations
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
     let header_footer_stories = story_requests
-        .map(|requests| stories::extract(requests, &parts, &types, &mut totals))
+        .map(|requests| stories::extract(requests, &parts, &types, &mut totals, &primary_style_ids))
         .transpose()?;
     Ok(Document {
         format: "docx",
@@ -1008,7 +1020,7 @@ pub fn extract_with_stories(
                 "body_text_only"
             };
             if include_stories {
-                report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph style references, numbering, hyperlinks, fields and embedded content are unsupported; admitted run/table style references remain unresolved; no external relationships are followed.".into() });
+                report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, fields and embedded content are unsupported; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
             report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
@@ -1628,7 +1640,7 @@ mod tests {
             "<w:p><w:fldSimple/></w:p>",
             "<w:p><w:pPr><w:numPr/></w:pPr></w:p>",
             "<w:p><w:hyperlink/></w:p>",
-            "<w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr></w:p>",
+            "<w:p><w:pPr><w:numPr><w:numId w:val=\"1\"/></w:numPr></w:pPr></w:p>",
         ] {
             assert!(parse_with_options(
                 &archive(
@@ -1791,6 +1803,47 @@ mod tests {
                 4,
                 "{name}"
             );
+        }
+    }
+    #[test]
+    fn common_header_and_footer_styles_reference_primary_catalog_without_inheritance() {
+        let refs = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/></w:sectPr>"#;
+        let rels = story_rel("h", "header", "h.xml")
+            + &story_rel("f", "footer", "f.xml")
+            + &story_rel("s", "styles", "styles.xml");
+        let mut p = story_fixture(
+            refs,
+            &rels,
+            &[
+                (
+                    "word/h.xml",
+                    "header",
+                    r#"<w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:t>header</w:t></w:r></w:p>"#,
+                ),
+                (
+                    "word/f.xml",
+                    "footer",
+                    r#"<w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr><w:r><w:t>footer</w:t></w:r></w:p>"#,
+                ),
+            ],
+        );
+        p[0].1=p[0].1.replace("</Types>",r#"<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#);
+        p.push(("word/styles.xml".into(),format!(r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:styleId="Header"/><w:style w:type="paragraph" w:styleId="Footer"/></w:styles>"#)));
+        for (_, xml) in p
+            .iter_mut()
+            .filter(|(n, _)| n == "word/h.xml" || n == "word/f.xml")
+        {
+            *xml=xml.replace(&format!(r#"xmlns:w="{W}""#),&format!(r#"xmlns:w="{W}" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14""#));
+        }
+        let d = parse_with_options(&archive(&p, true), true).unwrap();
+        assert!(d.text.is_empty());
+        assert!(d.numbering.paragraph_styles.is_empty());
+        let stories = d.header_footer_stories.unwrap();
+        assert_eq!(stories.len(), 2);
+        for story in stories {
+            assert!(story.paragraph_styles[0].primary_style_exists);
+            assert_eq!(story.paragraph_styles[0].paragraph_index, 0);
+            assert_eq!(story.compatibility_ignorable.as_deref(), Some("w14"));
         }
     }
 }
