@@ -69,11 +69,13 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 ## DOCX 提取流程
 
-`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和包内路径工具，再由 `docx` 模块检查关系和受限正文结构。输出 `document.blocks/text/markdown/hyperlinks`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
+`extract --format docx` 通过同一安全打开策略读取最多 4 MiB，复用 XLSX 模块的有界 ZIP 解压、CRC/XML 和包内路径工具，再由 `docx` 模块检查关系和受限正文结构。输出 `document.blocks/text/markdown/hyperlinks/numbering`；成功标记 `engine=fileforge-docx-subset`、`evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`。普通失败为 `document=null`，不返回部分正文。
 
 语义为 XML 顺序的已存储正文，不是可见文本：不解析样式继承，可能包含继承的隐藏文字，生成的列表标签可能缺失。只支持段落和简单矩形表格，复杂内容整体拒绝；Markdown 空白不保证显示保真。辅助 XML 仅检查有限语法/关系，不提供完整 OPC/OOXML 验证。非 JSON CLI 输出限制说明后附 JSON 报告，不是纯 Markdown 导出。仍在主进程执行，无隔离、硬超时或输出文件。详见[DOCX 契约](docx-extraction.md)。
 
 `hyperlinks` 按全局段落序号（含表格内段落）及段落内 UTF-8 字节区间标记显示文字，并独立保留关系 target/mode 和未解析 anchor。外部超链接仅作不执行的字符串，不获取目标、不验证 URL 安全，也不生成 Markdown 活动链接；其他外部关系仍拒绝。目标可能包含敏感查询参数或凭据，JSON 与非 JSON 报告都不脱敏，分享前应检查。
+
+`numbering` 仅保留主 numbering/styles 部件的 abstract、实例/覆盖、主样式和文档默认声明，以及直接段落 numPr/pStyle。null 不合成默认值，numId=0 保留抑制声明；段落索引包含表格内段落。引用和 basedOn 链检查不是继承解析，不生成标签或改变 text/markdown，也不解析条件/表格样式或 stylesWithEffects。编号定义、实例、主样式各限 1024，保留字符串总量限 1 MiB。
 
 ## 批量流程
 

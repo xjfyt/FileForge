@@ -123,7 +123,7 @@ fn docx_unsupported_and_limits_have_no_partial_document() {
     let dir = tempfile::tempdir().unwrap();
     for body in [
         "<w:p><w:r><w:t>earlier</w:t><w:drawing/></w:r></w:p>",
-        "<w:p><w:pPr><w:numPr/></w:pPr><w:r><w:t>list</w:t></w:r></w:p>",
+        "<w:p><w:pPr><w:numPr><w:numberingChange/></w:numPr></w:pPr><w:r><w:t>list</w:t></w:r></w:p>",
     ] {
         std::fs::write(dir.path().join("x"), fixture(body)).unwrap();
         let out = run(dir.path(), &["--json", "extract", "x", "--format", "docx"]);
@@ -262,6 +262,71 @@ fn docx_hyperlinks_are_inert_metadata_in_both_modes() {
 fn docx_missing_hyperlink_relationship_returns_no_partial_document() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("x"), fixture(r#"<w:p><w:r><w:t>prefix</w:t></w:r><w:hyperlink r:id="missing"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>"#)).unwrap();
+    let out = run(dir.path(), &["--json", "extract", "x", "--format", "docx"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(json(&out)["document"].is_null());
+    assert!(!String::from_utf8(out.stdout).unwrap().contains("prefix"));
+}
+
+#[test]
+fn docx_numbering_is_declared_metadata_not_generated_labels() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = include_bytes!("../../fileforge-core/tests/fixtures/python-docx-lists.docx");
+    std::fs::write(dir.path().join("x"), bytes).unwrap();
+    for json_mode in [true, false] {
+        let mut args = vec!["extract", "x", "--format", "docx"];
+        if json_mode {
+            args.push("--json");
+        }
+        let out = run(dir.path(), &args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(out.stderr.is_empty());
+        let output = String::from_utf8(out.stdout).unwrap();
+        let report: serde_json::Value = if json_mode {
+            serde_json::from_str(&output).unwrap()
+        } else {
+            assert!(output.contains("declarations are metadata only"));
+            assert!(output.contains("list labels are not generated"));
+            serde_json::from_str(output.split_once('\n').unwrap().1).unwrap()
+        };
+        let doc = &report["document"];
+        assert_eq!(doc["text"], "First item\n\nSecond item\n\nDirect item");
+        assert_eq!(doc["markdown"], doc["text"]);
+        let num = &doc["numbering"];
+        assert_eq!(
+            num["interpretation"],
+            "declared_only_labels_and_effective_styles_unresolved"
+        );
+        assert_eq!(num["source_part"], "word/numbering.xml");
+        assert_eq!(num["styles_source_part"], "word/styles.xml");
+        assert_eq!(num["paragraph_styles"][0]["style_id"], "ListNumber");
+        assert_eq!(num["paragraph_styles"][0]["primary_style_exists"], true);
+        assert_eq!(num["paragraphs"][0]["paragraph_index"], 2);
+        assert_eq!(num["paragraphs"][0]["number_id"], 7);
+        assert!(num["paragraphs"][0]["level"].is_null());
+        assert!(!num["instances"].as_array().unwrap().is_empty());
+        assert!(!num["abstract_numbers"].as_array().unwrap().is_empty());
+        assert!(!num["style_declarations"].as_array().unwrap().is_empty());
+    }
+    assert_eq!(std::fs::read(dir.path().join("x")).unwrap(), bytes);
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    let support = &caps["docx_support"]["numbering"];
+    assert_eq!(support["effective_styles_computed"], false);
+    assert_eq!(support["list_counters_computed"], false);
+    assert_eq!(support["list_labels_generated"], false);
+    assert_eq!(
+        caps["docx_extraction_limits"]["max_numbering_metadata_bytes"],
+        1024 * 1024
+    );
+}
+#[test]
+fn docx_invalid_numbering_never_leaks_partial_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), fixture(r#"<w:p><w:r><w:t>prefix</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="9"/></w:numPr></w:pPr><w:r><w:t>bad</w:t></w:r></w:p>"#)).unwrap();
     let out = run(dir.path(), &["--json", "extract", "x", "--format", "docx"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(json(&out)["document"].is_null());

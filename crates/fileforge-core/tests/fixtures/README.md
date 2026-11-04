@@ -32,3 +32,13 @@ values; fixture generation and extraction do not fetch them. Hyperlinks use
 python-docx's `part.relate_to(..., RT.HYPERLINK, is_external=True)` and
 `OxmlElement` for `w:hyperlink`/`w:r`/`w:t`, then `Document.save`. The expected
 stored text is `雪 链接😀 after`, followed by table text `cell contact`.
+
+## List declaration producer fixture
+
+`python-docx-lists.docx` is locally generated with python-docx. It has two
+paragraphs using the built-in `List Number` style and a third paragraph whose
+`w:pPr/w:numPr/w:numId` explicitly declares 7. The default python-docx numbering
+part declares that instance. Its stored text is `First item`, `Second item`,
+`Direct item`; no numeric labels are stored or synthesized by FileForge.
+Tests retain the style references and direct numbering separately and verify
+that an absent direct level remains null.

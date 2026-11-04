@@ -13,9 +13,9 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 - 段落中的有限 `w:hyperlink` 可以包含普通受支持 run：链接显示文字按原顺序并入段落，目标仅保存为不执行的元数据，不生成可点击链接。
 - 表格每行必须有相同数量的单元格，每格至少含一个段落。保留行、格和格内段落顺序，不凭第一行推断表头。
 - 允许有限的格式声明、书签和校对标记，但不在结果中重现。字体、强调、标题级别、分页、样式继承和视觉阅读顺序均未解析。
-- 辅助 styles、settings、webSettings、fontTable、theme、numbering、customXml、customXmlProps 和 stylesWithEffects 关系可被接受，但其内容不是正文输出，也不用于计算有效格式。
+- 辅助 styles、settings、webSettings、fontTable、theme、numbering、customXml、customXmlProps 和 stylesWithEffects 关系可被接受。主 styles/numbering 的选定声明作为独立元数据保留，其余辅助内容不作为正文输出；均不用于计算有效格式。
 
-**存储文本不等于可见文本。** 直接 run 隐藏属性 `w:vanish` 和直接编号属性 `w:numPr` 会拒绝；然而样式引用可以被接受而不解析继承，所以经样式继承的隐藏文字仍可能被返回，基于样式生成的列表编号/项目符号可能缺失。不要把成功结果用于证明“文档中用户能看到的全部文字”或“没有隐藏内容”。
+**存储文本不等于可见文本。** 直接 run 隐藏属性 `w:vanish` 会拒绝；有限 `w:numPr` 现在作为直接声明保存，不生成标签；然而样式引用可以被接受而不解析继承，所以经样式继承的隐藏文字仍可能被返回，基于样式生成的列表编号/项目符号可能缺失。不要把成功结果用于证明“文档中用户能看到的全部文字”或“没有隐藏内容”。
 
 ## 不支持的结构
 
@@ -23,7 +23,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 - 图片、绘图、嵌入对象、文本框、公式对象、altChunk 和内容控件。
 - 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注、页眉/页脚。
-- 直接隐藏/编号属性、页面/分栏换行、嵌套表格、合并单元格和不规则行。
+- 直接隐藏属性、超出子集的编号/编号修订、页面/分栏换行、嵌套表格、合并单元格和不规则行。
 - 不在有限允许列表中的格式树、Strict OOXML、宏启用主部件和 VBA 项目、正文超链接以外的外部关系。
 - 加密、ZIP64、不支持的压缩/ZIP 特性、非 UTF-8/XML 1.0、DTD 和处理指令。
 
@@ -46,6 +46,28 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 **输出可能含敏感数据。** Target 可以包含查询参数、凭据、令牌或其他秘密，提取器不脱敏。JSON 和非 JSON 模式都会输出完整元数据；分享报告、日志或提交测试产物前应检查这些内容。Markdown 只包含显示文字，不包含链接目标，但显示文字本身仍可能敏感。
 
+## 编号与主样式声明元数据
+
+`document.numbering` 始终存在，`interpretation` 为 `declared_only_labels_and_effective_styles_unresolved`。这是声明目录，不是有效列表结构或标签生成器；即使直接 `numPr` 被接受，`text` 和 `markdown` 也不添加编号/项目符号，不运行计数器、重启逻辑或样式继承。
+
+字段如下，所有 Option 缺失值序列化为 null，集合为空时为 `[]`：
+
+- `source_part` / `styles_source_part`：从主文档关系定位的 numbering 和主 styles 包内路径；没有该关系则为 null。关系须唯一且匹配对应 content type，不通过固定文件名猜测，不读取 stylesWithEffects 作为替代主样式。
+- `abstract_numbers`：每项含 `id`、可空的 `multi_level_type`、`style_link`、`numbering_style_link` 和 `levels`。每层含 `level`（0–8）、可空 `start`（有符号 32 位）、`format`、`text`、`restart`（0–9）、`suffix`、`paragraph_style`、`legal_numbering`。`text` 是原 `lvlText` 模板，例如 `%1.`，不是已生成的标签。
+- `instances`：每项含非零 `id`、`abstract_id` 和 `overrides`。覆盖项含 `level`、可空 `start_override`、可空 `definition`（与上述层定义同形状）；至少有一种覆盖，层定义必须与覆盖层号相符。
+- `style_declarations`：主 styles 中各个 style 的 `id`、可空 `style_type`、`is_default`、`based_on` 和 `numbering`。后者只保留该样式直接 `pPr/numPr` 下的 `number_id`、`level`，不合并父样式。
+- `document_defaults`：只保留主 styles 的 `docDefaults/pPrDefault/pPr/numPr` 声明；没有该节点则为 null。
+- `paragraphs`：仅有直接 `pPr/numPr` 的段落，包含 `paragraph_index`、`number_id`、`level`，后两项可分别为 null。编号索引与超链接相同，0 起算并包含空段落、表格内段落。
+- `paragraph_styles`：仅有直接 `pStyle` 的段落，含同一 `paragraph_index`、`style_id`、`primary_style_exists`。最后一项只说明主 styles 是否有该 ID；缺失样式可保留为 false，不等于确定没有样式效果。
+
+**缺失与清除不同。** `number_id=null` 或 `level=null` 表示该节点没有声明，不能解释为“不编号”或默认层 0；空 `numPr` 保留两个 null。`number_id=0` 是显式的编号抑制声明，保留 0，不查找实例，但也不据此计算最终显示。缺失的 start/format/text 等层属性保持 null，不合成规范默认值。`document_defaults=null` 与存在但为空的声明对象不同。
+
+主样式的 basedOn 缺失目标、循环和超过预算的链会拒绝，但验证引用不等于求解继承。编号实例必须引用已有 abstract；非零直接 numId 必须存在。明确 level 需匹配 abstract/覆盖层，存在 numStyleLink 时允许继续保持未解析。编号 styleLink、numStyleLink 和层 pStyle 引用需在主 styles 中存在，但不求解其效果。
+
+支持的 numFmt 声明仅为 `decimal`、`upperRoman`、`lowerRoman`、`upperLetter`、`lowerLetter`、`decimalZero`、`bullet`、`none`；允许的 suffix 为 `tab`、`space`、`nothing`。多级类型只允许 `singleLevel`、`multilevel`、`hybridMultilevel`。它们的名称被保留，不表示已实现各自渲染。图片项目符号、未知编号格式、numFmt 自定义 format 属性、lvlText null 属性、编号修订和其他不支持的编号结构整体拒绝。
+
+仅提取选定主样式声明，不完整验证样式 schema，不解析条件/表格样式、默认样式应用、样式链接、字体/项目符号字形或 stylesWithEffects；也不重现编号对齐、缩进、制表和 run 格式。因此不能由这些元数据直接宣称恢复了 Word 的有效编号或可见标签。
+
 ## 报告与输出
 
 成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。`outputs` 仍为空，不创建输出文件。`document` 包含：
@@ -53,6 +75,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 - `format`：`docx`。
 - `blocks`：顺序数组，段落为 `{"kind":"paragraph","text":"..."}`；表格为 `{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
 - `text`：正文块之间空一行；表格行之间换行、格之间 TAB、格内段落之间换行。源文本本身也可能有 TAB/换行，不能反向拆分为无歧义表格，应使用 `blocks`。
+- `numbering`：上述编号和主样式声明元数据，不改变正文或生成列表标签。
 - `hyperlinks`：上述独立元数据数组；链接显示文字仍在 `blocks/text/markdown` 中，Markdown 不生成实时链接。
 - `markdown`：正文段落转义 ASCII 标点和 HTML 特殊字符，换行输出 Markdown 硬换行；表格使用 HTML `<table>/<tr>/<td>/<p>`，不生成 `<th>`。不重现格式或标题语义。
 
@@ -73,13 +96,18 @@ Markdown 不是严格的显示保真格式：空段落、连续空格、TAB 和�
 | 全包关系元数据字节 | 1 MiB，累计 Id、Type、保留的 Target 与 TargetMode 的 UTF-8 字节 |
 | 正文超链接条目数 | 10000，含空显示文字的链接 |
 | 输出超链接元数据字节 | 独立的 1 MiB，累计 relationship_id、target、target_mode、anchor；重复引用重复计量 |
+| abstract 编号定义 / 编号实例 / 主样式声明 | 各 1024 条，独立计数 |
+| 每 abstract 层 / 每实例层覆盖 | 各最多 9 个不同层号（0–8） |
+| 编号/样式保留字符串总量 | 独立的 1 MiB，含来源路径、选定声明字符串和重复段落 style_id |
+| basedOn 链 | 最多 64 次基础样式跳转 |
+| 段落直接编号 / 段落样式引用 | 各最多 10000 项，并受全局段落预算限制 |
 | 单 XML 节点文本 / 单属性值 | 65536 UTF-8 字节 |
 | 每个 XML 部件 | 100000 节点、400000 事件、深度 64、每节点 32 属性（含命名空间声明） |
 | 每 XML 树保留的名称、命名空间、属性和文本 | 8 MiB，重复展开的命名空间重复计量 |
 | 每份 text / markdown 表示 | 各 8 MiB |
 | CLI 完整序列化输出 | 16 MiB，包含换行；非 JSON 模式包含说明文字 |
 
-另继承 [ZIP 元数据预算](container-inspection.md#固定安全预算)。`capabilities.docx_extraction_limits` 公布输入、JSON、块数、格数、每份输出表示及关系/链接元数据的主要预算；`docx_support` 声明存储文本语义、未渲染/未解析样式/未生成列表标签和整体失败策略，并在 `hyperlinks` 中声明段落/字节索引、只支持主文档链接、不访问/不验证 URL 安全/不生成实时链接及不解析 anchor。关系字符串与输出链接字符串各有独立的 1 MiB 预算。固定预算不能通过 CLI 调高。
+另继承 [ZIP 元数据预算](container-inspection.md#固定安全预算)。`capabilities.docx_extraction_limits` 公布输入、JSON、块数、格数、每份输出表示及关系/链接元数据的主要预算；`docx_support` 声明存储文本语义、未渲染/未解析样式/未生成列表标签和整体失败策略，并在 `hyperlinks` 中声明段落/字节索引、只支持主文档链接、不访问/不验证 URL 安全/不生成实时链接及不解析 anchor。`docx_support.numbering` 另外声明仅有直接段落/主样式元数据、不计算有效样式/计数器/标签，以及全局段落索引；`max_numbering_definitions_per_collection=1024` 和 `max_numbering_metadata_bytes=1048576` 公布编号预算。关系字符串、输出链接字符串和编号保留字符串各有独立的 1 MiB 预算。固定预算不能通过 CLI 调高。
 
 输入通过既有受限句柄策略打开。包内所有部件均有界解压并校验长度/CRC；以 `.xml` 命名的部件检查 XML 语法，以 `.rels` 命名的关系部件检查关系，内部目标检查包内存在性，外部超链接只保留字符串。辅助 XML 不做完整 schema/语义验证，未引用部件也不意味着其文档语义已获认可。成功不是完整 OPC/OOXML 合法性认证，更不是恶意文件扫描。
 
@@ -99,4 +127,4 @@ cargo test --locked -p fileforge-core docx
 cargo test --locked -p fileforge-cli --test docx
 ```
 
-核心合成包测试和 python-docx 生成的简单文档/超链接烟测覆盖顺序、Unicode、表格、转义、空白、关系/不支持内容拒绝、CRC/XML/部分预算及整体失败。链接测试覆盖 Unicode 字节偏移、表格段落索引、惰性目标/未解析 anchor、非法引用、嵌套内容和关系/链接元数据预算；CLI 检查能力、报告、退出码和安全路径。具体见[测试指南](testing.md)。这些不是复杂 Word/WPS/LibreOffice 兼容性认证、所有预算边界穷举或 Windows 原生验证。
+核心合成包测试和 python-docx 生成的简单文档/超链接烟测覆盖顺序、Unicode、表格、转义、空白、关系/不支持内容拒绝、CRC/XML/部分预算及整体失败。编号测试另覆盖直接声明、默认/覆盖、null 与 numId=0、引用错误、basedOn 深度/循环、条数和字符串预算，并含 python-docx 列表烟测；不代表标签渲染已验证。链接测试覆盖 Unicode 字节偏移、表格段落索引、惰性目标/未解析 anchor、非法引用、嵌套内容和关系/链接元数据预算；CLI 检查能力、报告、退出码和安全路径。具体见[测试指南](testing.md)。这些不是复杂 Word/WPS/LibreOffice 兼容性认证、所有预算边界穷举或 Windows 原生验证。

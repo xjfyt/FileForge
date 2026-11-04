@@ -58,7 +58,7 @@ cargo test --locked -p fileforge-core docx
 cargo test --locked -p fileforge-cli --test docx
 ```
 
-合成包覆盖 stored/deflated、Unicode/XML 转义、段落/表格顺序、格内多段落、空白、Markdown/HTML 文字转义、不支持内容和关系、CRC、DTD、深度/文本/块数预算及无部分文档。仓库另含 python-docx 生成的简单标题、Unicode 段落和 2×2 表格样本，保留其默认样式/编号/辅助部件作为生产器烟测，生成配方见 fixture 目录 README。另含 python-docx 超链接样本；链接测试检查 Unicode 字节偏移、表格段落全局索引、内部/外部惰性目标、未解析 anchor、重复/缺失/类型错误关系、嵌套内容及关系/元数据预算。样本不是复杂 Word 文件兼容性认证。CLI 测试覆盖显式格式、能力查询、JSON/非 JSON 报告、错误退出码和路径策略。
+合成包覆盖 stored/deflated、Unicode/XML 转义、段落/表格顺序、格内多段落、空白、Markdown/HTML 文字转义、不支持内容和关系、CRC、DTD、深度/文本/块数预算及无部分文档。仓库另含 python-docx 生成的简单标题、Unicode 段落和 2×2 表格样本，保留其默认样式/编号/辅助部件作为生产器烟测，生成配方见 fixture 目录 README。另含 python-docx 超链接样本；链接测试检查 Unicode 字节偏移、表格段落全局索引、内部/外部惰性目标、未解析 anchor、重复/缺失/类型错误关系、嵌套内容及关系/元数据预算。另有 python-docx 列表样本，以及编号模块的直接声明、null/0 区分、默认值/覆盖保留、缺失/重复引用、basedOn 循环/深度和条数/字符串预算测试；不构成有效标签渲染测试。样本不是复杂 Word 文件兼容性认证。CLI 测试覆盖显式格式、能力查询、JSON/非 JSON 报告、错误退出码和路径策略。
 
 成功仅保证[存储正文子集契约](docx-extraction.md)，不证明可见文字完整、隐藏文字已剔除、列表标签已生成、Markdown 空白显示保真或完整 OOXML 有效。尚未穷举所有预算边界，平台验证仍以最终 CI 为准。
 

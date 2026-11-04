@@ -3,6 +3,7 @@ use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
+pub mod numbering;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_BLOCKS: usize = 10_000;
@@ -22,6 +23,7 @@ pub struct Document {
     pub text: String,
     pub markdown: String,
     pub hyperlinks: Vec<Hyperlink>,
+    pub numbering: numbering::Numbering,
 }
 /// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
 /// Paragraph indices include table-cell paragraphs in body encounter order.
@@ -49,6 +51,7 @@ struct Links<'a> {
     relations: &'a BTreeMap<String, Relation>,
     items: Vec<Hyperlink>,
     bytes: usize,
+    numbering: numbering::Numbering,
 }
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -126,6 +129,10 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
     only(n, allowed)?;
     for c in &n.children {
         structural(c)?;
+        if n.is(W, "pPr") && c.is(W, "numPr") {
+            numbering::declaration(c)?;
+            continue;
+        }
         if !c.children.is_empty() {
             return Err(unsupported(
                 "Nested DOCX formatting declarations are unsupported",
@@ -237,6 +244,7 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
             p,
             &[
                 "pStyle",
+                "numPr",
                 "keepNext",
                 "keepLines",
                 "pageBreakBefore",
@@ -252,6 +260,16 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
                 "textAlignment",
             ],
         )?;
+    }
+    if let Some(p) = unique(n, "pPr")? {
+        if let Some(num) = unique(p, "numPr")? {
+            links.numbering.record(paragraph_index, num)?;
+        }
+    }
+    if let Some(p) = unique(n, "pPr")? {
+        if let Some(style) = unique(p, "pStyle")? {
+            links.numbering.record_style(paragraph_index, style)?;
+        }
     }
     let mut result = String::new();
     for c in &n.children {
@@ -625,10 +643,44 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
             return Err(invalid());
         }
     }
+    let metadata_part = |kind: &str, content_type: &str| -> Result<Option<(String, Node)>, Error> {
+        let mut matches = document_relations
+            .values()
+            .filter(|r| r.kind == format!("{R}/{kind}"));
+        let result = matches.next();
+        if matches.next().is_some() {
+            return Err(invalid());
+        }
+        result
+            .map(|r| {
+                if types.get(&r.target).map(String::as_str) != Some(content_type) {
+                    return Err(invalid());
+                }
+                Ok((
+                    r.target.clone(),
+                    xlsx::part_xml(&parts, &r.target).map_err(mapped)?,
+                ))
+            })
+            .transpose()
+    };
+    let numbering_part = metadata_part(
+        "numbering",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+    )?;
+    let styles_part = metadata_part(
+        "styles",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+    )?;
+    let mut numbering = numbering::parse(
+        numbering_part.as_ref().map(|(_, n)| n),
+        styles_part.as_ref().map(|(_, n)| n),
+    )?;
+    numbering.set_sources(numbering_part.map(|(p, _)| p), styles_part.map(|(p, _)| p))?;
     let mut links = Links {
         relations: &document_relations,
         items: Vec::new(),
         bytes: 0,
+        numbering,
     };
     let mut blocks = Vec::new();
     let mut paragraphs = 0;
@@ -659,6 +711,7 @@ fn parse(bytes: &[u8]) -> Result<Document, Error> {
         text,
         markdown,
         hyperlinks: links.items,
+        numbering: links.numbering,
     })
 }
 /// All-or-error extraction through the confined input handle. Does not write files.
@@ -689,7 +742,7 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
             report.fidelity = "body_text_only";
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary metadata (including numbering definitions and custom XML) are not reproduced. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels may be absent. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -806,7 +859,7 @@ mod tests {
         for s in [
             "<w:p><w:r><w:drawing/></w:r></w:p>",
             "<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>",
-            "<w:p><w:pPr><w:numPr/></w:pPr><w:r><w:t>list</w:t></w:r></w:p>",
+            "<w:p><w:pPr><w:numPr><w:numberingChange/></w:numPr></w:pPr><w:r><w:t>list</w:t></w:r></w:p>",
             "<w:p><w:ins><w:r><w:t>tracked</w:t></w:r></w:ins></w:p>",
             "<w:p><w:r><w:instrText>field</w:instrText></w:r></w:p>",
             "<w:p><w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p>",
@@ -1083,5 +1136,26 @@ mod tests {
             r#"<w:hyperlink w:anchor="x"/>"#.repeat(MAX_HYPERLINKS)
         );
         assert_eq!(body(&links).unwrap().hyperlinks.len(), MAX_HYPERLINKS);
+    }
+    #[test]
+    fn python_docx_lists_preserve_declarations_without_labels() {
+        let doc = parse(include_bytes!("../tests/fixtures/python-docx-lists.docx")).unwrap();
+        assert_eq!(doc.text, "First item\n\nSecond item\n\nDirect item");
+        assert_eq!(doc.markdown, doc.text);
+        assert_eq!(doc.numbering.paragraph_styles.len(), 2);
+        assert_eq!(doc.numbering.paragraph_styles[0].style_id, "ListNumber");
+        assert!(doc.numbering.paragraph_styles[0].primary_style_exists);
+        assert_eq!(doc.numbering.paragraphs.len(), 1);
+        assert_eq!(doc.numbering.paragraphs[0].paragraph_index, 2);
+        assert_eq!(doc.numbering.paragraphs[0].declaration.number_id, Some(7));
+        assert_eq!(doc.numbering.paragraphs[0].declaration.level, None);
+        assert_eq!(
+            doc.numbering.source_part.as_deref(),
+            Some("word/numbering.xml")
+        );
+        assert_eq!(
+            doc.numbering.styles_source_part.as_deref(),
+            Some("word/styles.xml")
+        );
     }
 }
