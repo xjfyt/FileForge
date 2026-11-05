@@ -2319,3 +2319,115 @@ fn blank_inline_array_member_keeps_formula_metadata_and_missing_cache_rejection(
         assert!(json(&out)["conversion"].is_null());
     }
 }
+
+#[test]
+fn non_xml_cell_structure_fails_closed_in_hidden_and_unselected_data() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("expected"), b"not an artifact").unwrap();
+    for (bad_cell, bad_shared_string) in [
+        ("<c r=\"A1\">\u{00a0}</c>", None),
+        ("<c r=\"A1\">\u{2028}<v>1</v></c>", None),
+        ("<c r=\"A1\" t=\"b\">&#160;<v>1</v></c>", None),
+        (
+            "<c r=\"A1\" t=\"inlineStr\">\u{2028}<is><t>x</t></is></c>",
+            None,
+        ),
+        ("<c r=\"A1\" t=\"inlineStr\"><is>\u{00a0}</is></c>", None),
+        (
+            "<c r=\"A1\" t=\"inlineStr\"><is><r><![CDATA[\u{2028}]]><t>x</t></r></is></c>",
+            None,
+        ),
+        (
+            r#"<c r="A1" t="s"><v>0</v></c>"#,
+            Some("<si>\u{00a0}<t>x</t></si>"),
+        ),
+        (
+            r#"<c r="A1" t="s"><v>0</v></c>"#,
+            Some("<si><r>\u{2028}<t>x</t></r></si>"),
+        ),
+    ] {
+        let mut parts = two_sheet_fixture();
+        parts[2].1 = parts[2]
+            .1
+            .replace("name=\"Other\"", "name=\"Other\" state=\"veryHidden\"");
+        parts.last_mut().unwrap().1 = format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1">{bad_cell}</row></sheetData></worksheet>"#
+        );
+        if let Some(si) = bad_shared_string {
+            parts[0].1 = parts[0].1.replace("</Types>", r#"<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/></Types>"#);
+            parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="strings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/></Relationships>"#));
+            parts.push((
+                "xl/sharedStrings.xml".into(),
+                format!(r#"<sst xmlns="{MAIN}">{si}</sst>"#),
+            ));
+        }
+        std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+        for selection in [
+            vec![],
+            vec!["--sheet-index", "1", "--range", "A1"],
+            vec!["--range", "XFD1048576"],
+        ] {
+            let args = [
+                &["--json", "extract", "book", "--format", "xlsx"][..],
+                &selection,
+            ]
+            .concat();
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_xlsx");
+            assert!(json(&out)["workbook"].is_null());
+        }
+        for target in ["csv", "tsv", "html", "md"] {
+            let base = [
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--range",
+                "A1",
+                "--to",
+                target,
+            ];
+            let out = run(dir.path(), &base);
+            assert_eq!(out.status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            let args = [
+                &["--json"][..],
+                &base,
+                &[
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "never-published",
+                ],
+            ]
+            .concat();
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(json(&out)["publication"]["published"], false);
+            assert!(!dir.path().join("never-published").exists());
+            let out = run(
+                dir.path(),
+                &[
+                    "--json",
+                    "verify",
+                    "book",
+                    "--format",
+                    "xlsx",
+                    "--sheet-index",
+                    "1",
+                    "--range",
+                    "A1",
+                    "--to",
+                    target,
+                    "--against",
+                    "expected",
+                ],
+            );
+            assert_eq!(out.status.code(), Some(2));
+            assert!(json(&out)["verification"].is_null());
+        }
+    }
+}

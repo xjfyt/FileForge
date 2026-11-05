@@ -413,6 +413,18 @@ fn only(node: &Node, allowed: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
+// Cell containers have element-only content. Limit this stricter check to
+// XLSX cells and string wrappers; structural() is shared with other formats.
+fn cell_only(node: &Node, allowed: &[&str]) -> Result<(), Error> {
+    if !node
+        .text
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return Err(invalid());
+    }
+    only(node, allowed)
+}
 fn scalar(node: &Node) -> Result<&str, Error> {
     if !node.children.is_empty() {
         return Err(invalid());
@@ -525,7 +537,7 @@ pub(crate) fn part_xml(parts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<
     xml(parts.get(name).ok_or_else(invalid)?)
 }
 fn rich_text(node: &Node) -> Result<String, Error> {
-    only(node, &["t", "r"])?;
+    cell_only(node, &["t", "r"])?;
     let mut result = String::new();
     if node.children.iter().any(|n| n.name == "t") && node.children.len() != 1 {
         return Err(invalid());
@@ -534,7 +546,7 @@ fn rich_text(node: &Node) -> Result<String, Error> {
         let t = if n.name == "t" {
             scalar(n)?
         } else {
-            only(n, &["rPr", "t"])?;
+            cell_only(n, &["rPr", "t"])?;
             scalar(n.child("t")?.ok_or_else(invalid)?)?
         };
         let decoded = decode_xstring(t)?;
@@ -609,7 +621,7 @@ fn number(s: &str) -> bool {
     s.parse::<f64>().is_ok_and(f64::is_finite)
 }
 fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
-    only(n, &["v", "is", "f"])?;
+    cell_only(n, &["v", "is", "f"])?;
     if n.attr("cm").is_some() || n.attr("vm").is_some() {
         return Err(unsupported("Cell/value metadata is unsupported"));
     }
@@ -632,21 +644,7 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
             }
             // CT_Cell permits an absent <is>. Common writers use this for a
             // stored blank cell; distinguish it from an explicit empty string.
-            match inline {
-                Some(inline) => Some(Value::String(rich_text(inline)?)),
-                None => {
-                    // structural() is intentionally unchanged for other paths.
-                    // Do not discard Unicode whitespace as a newly admitted blank.
-                    if !n
-                        .text
-                        .bytes()
-                        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-                    {
-                        return Err(invalid());
-                    }
-                    None
-                }
-            }
+            inline.map(rich_text).transpose()?.map(Value::String)
         }
         typ => {
             if inline.is_some() {
@@ -2370,6 +2368,105 @@ mod tests {
         let large = extract_selected(&policy, Path::new("large.xlsx"), &selection);
         assert!(large.workbook.is_none());
         assert_eq!(large.report.exit_code, 4);
+    }
+    #[test]
+    fn cell_structural_whitespace_is_xml_only_for_every_value_type() {
+        let cases = [
+            r#"<c r="A1">BODY</c>"#,
+            r#"<c r="A1">BODY<v>1</v></c>"#,
+            r#"<c r="A1" t="n">BODY<v>2</v></c>"#,
+            r#"<c r="A1" t="b">BODY<v>1</v></c>"#,
+            r#"<c r="A1" t="e">BODY<v>#N/A</v></c>"#,
+            r#"<c r="A1" t="d">BODY<v>2026-01-01</v></c>"#,
+            r#"<c r="A1" t="str">BODY<v>x</v></c>"#,
+            r#"<c r="A1" t="s">BODY<v>0</v></c>"#,
+            r#"<c r="A1" t="inlineStr">BODY<is><t>x</t></is></c>"#,
+            r#"<c r="A1">BODY<f>1+1</f><v>2</v></c>"#,
+        ];
+        let strings = [String::from("shared text")];
+        let parse = |source: &str| {
+            let source = source.replacen("<c ", &format!(r#"<c xmlns="{MAIN}" "#), 1);
+            parse_cell(&xml(source.as_bytes()).unwrap(), &strings)
+        };
+        for case in cases {
+            let expected = parse(&case.replace("BODY", "")).unwrap();
+            for whitespace in ["", " ", "\t", "\r", "\n", " \t\r\n", "&#x9;&#xA;&#xD;"] {
+                let cell = parse(&case.replace("BODY", whitespace)).unwrap();
+                assert_eq!(cell.value, expected.value);
+                assert_eq!(cell.formula, expected.formula);
+            }
+            for text in [
+                "\u{00a0}",
+                "\u{2028}",
+                "&#160;",
+                "&#x2028;",
+                "<![CDATA[\u{00a0}]]>",
+                " \u{2028}\t",
+            ] {
+                assert_eq!(
+                    parse(&case.replace("BODY", text)).unwrap_err().code,
+                    "invalid_xlsx",
+                    "{case} {text:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn string_wrappers_reject_structural_text_but_preserve_literals_and_whitelists() {
+        for name in ["is", "si"] {
+            for body in ["BODY<t>x</t>", "<r>BODY<t>x</t></r>", "BODY"] {
+                for text in ["\u{00a0}", "\u{2028}", "&#160;", "<![CDATA[\u{2028}]]>"] {
+                    let source = format!(
+                        r#"<{name} xmlns="{MAIN}">{}</{name}>"#,
+                        body.replace("BODY", text)
+                    );
+                    assert_eq!(
+                        rich_text(&xml(source.as_bytes()).unwrap())
+                            .unwrap_err()
+                            .code,
+                        "invalid_xlsx"
+                    );
+                }
+                for space in [" ", "\t\r\n", "&#x9;&#xA;&#xD;"] {
+                    let source = format!(
+                        r#"<{name} xmlns="{MAIN}">{}</{name}>"#,
+                        body.replace("BODY", space)
+                    );
+                    assert_eq!(
+                        rich_text(&xml(source.as_bytes()).unwrap()).unwrap(),
+                        if body == "BODY" { "" } else { "x" }
+                    );
+                }
+            }
+            for text in ["", " ", "\u{00a0}", "\u{2028}", "雪\u{00a0}😀"] {
+                for content in [
+                    format!(r#"<t xml:space="preserve">{text}</t>"#),
+                    format!(r#"<r><rPr><b/></rPr><t xml:space="preserve">{text}</t></r>"#),
+                ] {
+                    let source = format!(r#"<{name} xmlns="{MAIN}">{content}</{name}>"#);
+                    assert_eq!(rich_text(&xml(source.as_bytes()).unwrap()).unwrap(), text);
+                }
+            }
+            for unsupported in [
+                r#"<rPh sb="0" eb="1"><t>x</t></rPh>"#,
+                r#"<phoneticPr fontId="0"/>"#,
+                "<extLst/>",
+            ] {
+                let source = format!(r#"<{name} xmlns="{MAIN}">{unsupported}</{name}>"#);
+                assert_eq!(
+                    rich_text(&xml(source.as_bytes()).unwrap())
+                        .unwrap_err()
+                        .code,
+                    "unsupported_xlsx"
+                );
+            }
+        }
+        // Scalar cached text and formula text are content, not structural spacing.
+        let text = " \u{00a0}\u{2028}";
+        let source = format!(r#"<c xmlns="{MAIN}" r="A1" t="str"><f>{text}</f><v>{text}</v></c>"#);
+        let cell = parse_cell(&xml(source.as_bytes()).unwrap(), &[]).unwrap();
+        assert_eq!(cell.formula.as_deref(), Some(text));
+        assert_eq!(cell.value, Some(Value::String(text.into())));
     }
     #[test]
     fn xstring_escapes() {
