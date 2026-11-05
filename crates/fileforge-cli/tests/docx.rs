@@ -1513,3 +1513,65 @@ fn docx_selected_text_and_html_ignore_unused_markdown_budget_but_validate_all_in
         assert!(output.stdout.is_empty());
     }
 }
+
+#[test]
+fn non_xml_structural_text_never_returns_or_publishes_partial_docx() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("expected"), b"earlier valid text").unwrap();
+    for text in ["\u{00a0}", "\u{2028}", "&#160;", "<![CDATA[\u{2028}]]>"] {
+        let source = format!("<w:p><w:r><w:t>earlier valid text</w:t></w:r></w:p><w:p><w:r>{text}<w:t>later</w:t></w:r></w:p>");
+        std::fs::write(dir.path().join("book"), fixture(&source)).unwrap();
+        for options in [
+            vec![],
+            vec!["--include-headers-footers"],
+            vec!["--include-pictures"],
+        ] {
+            let args = [
+                &["--json", "extract", "book", "--format", "docx"][..],
+                &options,
+            ]
+            .concat();
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_docx");
+            assert!(json(&out)["document"].is_null());
+        }
+        for (command, target) in [("extract", "text"), ("extract", "md"), ("convert", "html")] {
+            let args = [command, "book", "--format", "docx", "--to", target];
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2));
+            assert!(out.stdout.is_empty());
+            let file = [
+                &["--json"][..],
+                &args,
+                &[
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "never-published",
+                ],
+            ]
+            .concat();
+            let out = run(dir.path(), &file);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(json(&out)["publication"]["published"], false);
+            assert!(!dir.path().join("never-published").exists());
+        }
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "verify",
+                "book",
+                "--format",
+                "docx",
+                "--to",
+                "html",
+                "--against",
+                "expected",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(2));
+        assert!(json(&out)["verification"].is_null());
+    }
+}

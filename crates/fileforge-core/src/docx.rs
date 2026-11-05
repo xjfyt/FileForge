@@ -112,7 +112,16 @@ pub(crate) fn mapped(e: Error) -> Error {
     }
 }
 fn structural(n: &Node) -> Result<(), Error> {
-    xlsx::structural(n).map_err(mapped)
+    // Element-only content permits XML S, not arbitrary Unicode whitespace.
+    // Keep this format-local; actual text and the shared XML parser are unchanged.
+    if n.text
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
 }
 fn only(n: &Node, names: &[&str]) -> Result<(), Error> {
     structural(n)?;
@@ -1355,6 +1364,63 @@ mod tests {
     }
     fn body(s: &str) -> Result<Document, Error> {
         parse(&archive(&fixture(s), true))
+    }
+    #[test]
+    fn structural_text_requires_xml_whitespace_without_trimming_literals() {
+        for space in ["", " ", "\t\r\n", "&#x9;&#xA;&#xD;"] {
+            let source = format!("<w:p>{space}<w:r>{space}<w:t>Alpha</w:t></w:r></w:p>");
+            assert_eq!(body(&source).unwrap().text, "Alpha");
+        }
+        for text in ["\u{00a0}", "\u{2028}", "&#160;", "<![CDATA[\u{2028}]]>"] {
+            for source in [
+                format!("{text}<w:p/>"),
+                format!("<w:p>{text}<w:r><w:t>x</w:t></w:r></w:p>"),
+                format!("<w:p><w:r>{text}<w:t>x</w:t></w:r></w:p>"),
+                format!("<w:p><w:r><w:tab>{text}</w:tab></w:r></w:p>"),
+            ] {
+                assert_eq!(body(&source).unwrap_err().code, "invalid_docx");
+            }
+        }
+        for text in [" ", "\u{00a0}", "\u{2028}", "雪😀"] {
+            assert_eq!(
+                body(&format!(
+                    r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+                ))
+                .unwrap()
+                .text,
+                text
+            );
+        }
+    }
+    #[test]
+    fn stricter_structural_text_preserves_text_and_whole_xml_budgets() {
+        for bytes in [65_536, 65_537] {
+            let source = format!("<w:p><w:r><w:t>{}</w:t></w:r></w:p>", "x".repeat(bytes));
+            let result = body(&source);
+            if bytes == 65_536 {
+                assert_eq!(result.unwrap().text.len(), bytes);
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
+        // A late bad run must not be hidden behind earlier supported text.
+        let source =
+            "<w:p><w:r><w:t>first</w:t></w:r></w:p><w:p><w:r>\u{00a0}<w:t>last</w:t></w:r></w:p>";
+        let parts = fixture(source);
+        let bytes = archive(&parts, true);
+        for representation in [
+            None,
+            Some(Representation::Text),
+            Some(Representation::Markdown),
+        ] {
+            let decoded = xlsx::decode_parts(&bytes).unwrap();
+            assert_eq!(
+                parse_parts_selected(&decoded, false, false, representation)
+                    .unwrap_err()
+                    .code,
+                "invalid_docx"
+            );
+        }
     }
     #[test]
     fn reused_content_types_keep_exact_extended_node_accounting() {
