@@ -160,7 +160,16 @@ fn charge(n: &mut usize, add: usize, limit: usize) -> Result<(), Error> {
     Ok(())
 }
 fn structural(n: &Node) -> Result<(), Error> {
-    xlsx::structural(n).map_err(mapped)
+    // Element-only content permits XML S, not arbitrary Unicode whitespace.
+    // Keep this format-local; actual text and the shared XML parser are unchanged.
+    if n.text
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
 }
 fn only(n: &Node, ns: &str, names: &[&str]) -> Result<(), Error> {
     structural(n)?;
@@ -1452,6 +1461,52 @@ mod tests {
         let s = &mut parts.iter_mut().find(|(n, _)| n == name).unwrap().1;
         assert!(s.contains(from));
         *s = s.replace(from, to);
+    }
+    #[test]
+    fn structural_text_requires_xml_whitespace_without_trimming_literals() {
+        for space in ["", " ", "\t\r\n", "&#x9;&#xA;&#xD;"] {
+            let content = shape("Alpha").replace("<a:r>", &format!("<a:r>{space}"));
+            assert!(parse(&archive(&parts(&[(&content, false)])))
+                .unwrap()
+                .text
+                .contains("Alpha"));
+        }
+        for text in ["\u{00a0}", "\u{2028}", "&#160;", "<![CDATA[\u{2028}]]>"] {
+            for tag in ["p:sp", "p:txBody", "a:p", "a:r"] {
+                let content = shape("last").replace(&format!("<{tag}>"), &format!("<{tag}>{text}"));
+                assert_eq!(
+                    parse(&archive(&parts(&[
+                        (&shape("first"), false),
+                        (&content, true)
+                    ])))
+                    .unwrap_err()
+                    .code,
+                    "invalid_pptx"
+                );
+            }
+        }
+        for text in [" ", "\u{00a0}", "\u{2028}", "雪😀"] {
+            let deck = parse(&archive(&parts(&[(&shape(text), false)]))).unwrap();
+            assert_eq!(deck.text, format!("[Slide 1]\n{text}\n"));
+        }
+    }
+    #[test]
+    fn stricter_structural_text_keeps_text_budget_and_ignored_layout_scope() {
+        for bytes in [65_536, 65_537] {
+            let result = parse(&archive(&parts(&[(&shape(&"x".repeat(bytes)), false)])));
+            if bytes == 65_536 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
+        // XML-valid auxiliary metadata is not newly subjected to content checks.
+        let mut p = parts(&[(&shape("body"), false)]);
+        p.push((
+            "auxiliary.xml".into(),
+            "<metadata>\u{00a0}</metadata>".into(),
+        ));
+        assert!(parse(&archive(&p)).unwrap().text.contains("body"));
     }
     #[test]
     fn relationship_order_blank_and_hidden() {

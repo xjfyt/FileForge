@@ -1723,3 +1723,73 @@ fn markdown_file_output_is_exact_and_never_overwrites() {
         assert!(value["publication"]["sha256"].is_null());
     }
 }
+
+#[test]
+fn non_xml_structural_text_in_unselected_hidden_slide_fails_before_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("expected"), b"first").unwrap();
+    for text in ["\u{00a0}", "\u{2028}", "&#160;", "<![CDATA[\u{2028}]]>"] {
+        let bad = shape("hidden").replace("<a:r>", &format!("<a:r>{text}"));
+        std::fs::write(
+            dir.path().join("book"),
+            archive(&parts(&[(&shape("first"), false), (&bad, true)])),
+        )
+        .unwrap();
+        for selection in [vec![], vec!["--slides", "1"]] {
+            let args = [
+                &["--json", "extract", "book", "--format", "pptx"][..],
+                &selection,
+            ]
+            .concat();
+            let out = run(dir.path(), &args);
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(json(&out)["diagnostics"][0]["code"], "invalid_pptx");
+            assert!(json(&out)["presentation"].is_null());
+            for (command, target) in [("extract", "text"), ("convert", "md"), ("convert", "html")] {
+                let args = [
+                    &[command, "book", "--format", "pptx", "--to", target][..],
+                    &selection,
+                ]
+                .concat();
+                let out = run(dir.path(), &args);
+                assert_eq!(out.status.code(), Some(2));
+                assert!(out.stdout.is_empty());
+                let file = [
+                    &["--json"][..],
+                    &args,
+                    &[
+                        "--output-root",
+                        dir.path().to_str().unwrap(),
+                        "--output",
+                        "never-published",
+                    ],
+                ]
+                .concat();
+                let out = run(dir.path(), &file);
+                assert_eq!(out.status.code(), Some(2));
+                assert_eq!(json(&out)["publication"]["published"], false);
+                assert!(!dir.path().join("never-published").exists());
+            }
+            for target in ["md", "html"] {
+                let args = [
+                    &[
+                        "--json",
+                        "verify",
+                        "book",
+                        "--format",
+                        "pptx",
+                        "--to",
+                        target,
+                        "--against",
+                        "expected",
+                    ][..],
+                    &selection,
+                ]
+                .concat();
+                let out = run(dir.path(), &args);
+                assert_eq!(out.status.code(), Some(2));
+                assert!(json(&out)["verification"].is_null());
+            }
+        }
+    }
+}
