@@ -686,13 +686,10 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
     field_parser.finish()?;
     Ok(result)
 }
-fn table(
-    n: &Node,
-    cells: &mut usize,
-    paragraphs: &mut usize,
-    links: &mut Links<'_>,
-    paragraph_base: usize,
-) -> Result<Block, Error> {
+// Context-local admission helpers. Keep validation at its existing encounter
+// point: no whole-table pre-scan, new whitelist, or alternate content parser.
+#[inline(always)]
+fn validate_table_structure(n: &Node) -> Result<(), Error> {
     only(n, &["tblPr", "tblGrid", "tr"])?;
     if let Some(p) = unique(n, "tblPr")? {
         property(
@@ -714,47 +711,81 @@ fn table(
     if let Some(grid) = unique(n, "tblGrid")? {
         property(grid, &["gridCol"])?;
     }
+    Ok(())
+}
+#[inline(always)]
+fn validate_table_row(row: &Node) -> Result<(), Error> {
+    only(row, &["trPr", "tc"])?;
+    if let Some(p) = unique(row, "trPr")? {
+        property(p, &["cantSplit", "trHeight", "tblHeader", "jc"])?;
+    }
+    Ok(())
+}
+#[inline(always)]
+fn validate_table_cell(cell: &Node) -> Result<(), Error> {
+    only(cell, &["tcPr", "p"])?;
+    if let Some(p) = unique(cell, "tcPr")? {
+        property(
+            p,
+            &[
+                "tcW",
+                "tcBorders",
+                "tcMar",
+                "shd",
+                "vAlign",
+                "noWrap",
+                "textDirection",
+                "tcFitText",
+                "hideMark",
+            ],
+        )?;
+    }
+    Ok(())
+}
+#[inline(always)]
+fn table_cell_paragraph(
+    p: &Node,
+    paragraphs: &mut usize,
+    links: &mut Links<'_>,
+    paragraph_base: usize,
+) -> Result<String, Error> {
+    *paragraphs += 1;
+    if *paragraphs > MAX_BLOCKS {
+        return Err(budget());
+    }
+    paragraph(p, *paragraphs - paragraph_base - 1, links)
+}
+#[inline(always)]
+fn validate_table_cell_content(contents: &[String]) -> Result<(), Error> {
+    if contents.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn table(
+    n: &Node,
+    cells: &mut usize,
+    paragraphs: &mut usize,
+    links: &mut Links<'_>,
+    paragraph_base: usize,
+) -> Result<Block, Error> {
+    validate_table_structure(n)?;
     let mut rows = Vec::new();
     let mut width = None;
     for row in n.children.iter().filter(|c| c.name == "tr") {
-        only(row, &["trPr", "tc"])?;
-        if let Some(p) = unique(row, "trPr")? {
-            property(p, &["cantSplit", "trHeight", "tblHeader", "jc"])?;
-        }
+        validate_table_row(row)?;
         let mut columns = Vec::new();
         for cell in row.children.iter().filter(|c| c.name == "tc") {
             *cells += 1;
             if *cells > MAX_TABLE_CELLS {
                 return Err(budget());
             }
-            only(cell, &["tcPr", "p"])?;
-            if let Some(p) = unique(cell, "tcPr")? {
-                property(
-                    p,
-                    &[
-                        "tcW",
-                        "tcBorders",
-                        "tcMar",
-                        "shd",
-                        "vAlign",
-                        "noWrap",
-                        "textDirection",
-                        "tcFitText",
-                        "hideMark",
-                    ],
-                )?;
-            }
+            validate_table_cell(cell)?;
             let mut contents = Vec::new();
             for p in cell.children.iter().filter(|c| c.name == "p") {
-                *paragraphs += 1;
-                if *paragraphs > MAX_BLOCKS {
-                    return Err(budget());
-                }
-                contents.push(paragraph(p, *paragraphs - paragraph_base - 1, links)?);
+                contents.push(table_cell_paragraph(p, paragraphs, links, paragraph_base)?);
             }
-            if contents.is_empty() {
-                return Err(invalid());
-            }
+            validate_table_cell_content(&contents)?;
             columns.push(contents);
         }
         if columns.is_empty() || width.is_some_and(|w| w != columns.len()) {
