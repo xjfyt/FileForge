@@ -32,6 +32,8 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 | `error` | 原存储错误字符串，不计算或验证全部 Excel 错误枚举 |
 | `date` | `t="d"` 的原存储日期字符串，不验证完整日期语义或时区 |
 
+**显式空白单元格和空字符串不同。** `t="inlineStr"` 但没有 `<is>` 的单元格仅在没有文本或只有 XML 空白（空格、TAB、CR、LF）时视为已存储的空白单元格，保留坐标和样式索引，`value=null`；这是 openpyxl/pandas 导出的常见表示。裸 NBSP、U+2028 等其他文本仍拒绝。有 `<is/>` 或 `<is><t/></is>` 则保留为 `string` 类型的空字符串；真实单空格字符串 `<is><t xml:space="preserve"> </t></is>` 保留为 `" "`。选区保持此区别，CSV/TSV/HTML/Markdown 表格转换均将非公式单元格的这些空值渲染为空字段，`verify` 按同一转换规则比较字节。inlineStr 与 `<v>` 或公式混用仍拒绝，完整工作簿检查及各项预算不变。
+
 **公式文本与缓存值分开保留。** `formula` 是普通公式或共享/数组锚点的原 `<f>` 文本，不加 `=`，不校验公式语法、不执行。`value` 是文件内已有缓存，可能过期；缺少 `<v>` 或空数值 `<v/>` 返回 null，不补成 0。文本缓存 `<v></v>` 可返回空字符串，和缺失缓存不同。示例：
 
 ```json

@@ -2047,3 +2047,275 @@ fn all_sheets_markdown_value_policy_and_range_apply_uniformly() {
         assert_eq!(sheet["column_count"], 1);
     }
 }
+
+#[test]
+fn blank_inline_strings_preserve_sparse_json_and_match_blank_conversion_and_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, middle) in [
+        ("inline", r#"<c r="B1" t="inlineStr"/>"#),
+        ("blank", r#"<c r="B1"/>"#),
+        ("string", r#"<c r="B1" t="inlineStr"><is><t/></is></c>"#),
+    ] {
+        let cells = format!(
+            r#"<row r="1"><c r="A1" t="inlineStr"><is><t>left</t></is></c>{middle}<c r="C1" t="inlineStr"><is><t>right</t></is></c></row>"#
+        );
+        std::fs::write(dir.path().join(name), archive(&fixture(&cells))).unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                name,
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--range",
+                "B1",
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let result = json(&out);
+        let book = &result["workbook"];
+        assert_eq!(book["selection"]["source_cell_count"], 3);
+        assert_eq!(book["selection"]["returned_cell_count"], 1);
+        let cell = &book["sheets"][0]["cells"][0];
+        assert_eq!(cell["row"], 1);
+        assert_eq!(cell["column"], 2);
+        if name == "string" {
+            assert_eq!(
+                cell["value"],
+                serde_json::json!({"type": "string", "value": ""})
+            );
+        } else {
+            assert!(cell["value"].is_null());
+        }
+    }
+    for target in ["csv", "tsv", "html", "md"] {
+        for range in ["A1:C1", "B1"] {
+            let baseline = run(
+                dir.path(),
+                &[
+                    "convert",
+                    "blank",
+                    "--format",
+                    "xlsx",
+                    "--sheet-index",
+                    "1",
+                    "--range",
+                    range,
+                    "--to",
+                    target,
+                ],
+            );
+            assert!(baseline.status.success());
+            std::fs::write(dir.path().join("expected"), &baseline.stdout).unwrap();
+            for name in ["inline", "string"] {
+                let raw = run(
+                    dir.path(),
+                    &[
+                        "convert",
+                        name,
+                        "--format",
+                        "xlsx",
+                        "--sheet-index",
+                        "1",
+                        "--range",
+                        range,
+                        "--to",
+                        target,
+                    ],
+                );
+                assert!(raw.status.success());
+                assert_eq!(raw.stdout, baseline.stdout);
+                let out = run(
+                    dir.path(),
+                    &[
+                        "--json",
+                        "convert",
+                        name,
+                        "--format",
+                        "xlsx",
+                        "--sheet-index",
+                        "1",
+                        "--range",
+                        range,
+                        "--to",
+                        target,
+                    ],
+                );
+                assert!(out.status.success());
+                assert_eq!(
+                    json(&out)["conversion"]["content"],
+                    String::from_utf8(raw.stdout).unwrap()
+                );
+                let verified = run(
+                    dir.path(),
+                    &[
+                        "--json",
+                        "verify",
+                        name,
+                        "--format",
+                        "xlsx",
+                        "--sheet-index",
+                        "1",
+                        "--range",
+                        range,
+                        "--to",
+                        target,
+                        "--against",
+                        "expected",
+                    ],
+                );
+                assert!(verified.status.success());
+                assert_eq!(json(&verified)["verification"]["matches"], true);
+            }
+        }
+    }
+}
+
+#[test]
+fn blank_inline_strings_cannot_hide_invalid_unselected_cells_or_publish_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("expected"), b"not a conversion").unwrap();
+    for invalid_cell in [
+        r#"<c r="A1" t="inlineStr"><v/></c>"#,
+        r#"<c r="A1" t="inlineStr"><f>1+1</f></c>"#,
+        r#"<c r="A1" t="inlineStr"><f t="shared" si="1"/></c>"#,
+        r#"<c r="A1" t="inlineStr"><is/><is/></c>"#,
+        r#"<c r="A1" t="inlineStr">hidden text</c>"#,
+        "<c r=\"A1\" t=\"inlineStr\">\u{00a0}</c>",
+        "<c r=\"A1\" t=\"inlineStr\">\u{2028}</c>",
+        r#"<c r="A1" t="inlineStr">&#160;</c>"#,
+        "<c r=\"A1\" t=\"inlineStr\"><![CDATA[\u{2028}]]></c>",
+        r#"<c r="A1" t="inlineStr" cm="0"/>"#,
+        r#"<c r="A1" t="inlineStr" s="999"/>"#,
+    ] {
+        let mut parts = two_sheet_fixture();
+        parts[4].1 = format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1" t="inlineStr"/></row></sheetData></worksheet>"#
+        );
+        parts[2].1 = parts[2]
+            .1
+            .replace("name=\"Other\"", "name=\"Other\" state=\"veryHidden\"");
+        parts.last_mut().unwrap().1 = format!(
+            r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1">{invalid_cell}</row></sheetData></worksheet>"#
+        );
+        std::fs::write(dir.path().join("book"), archive(&parts)).unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "extract",
+                "book",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--range",
+                "A1",
+            ],
+        );
+        assert!(!out.status.success(), "{invalid_cell}");
+        assert!(json(&out)["workbook"].is_null());
+        for target in ["csv", "tsv", "html", "md"] {
+            let base = [
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--range",
+                "A1",
+                "--to",
+                target,
+            ];
+            let raw = run(dir.path(), &base);
+            assert!(!raw.status.success(), "{invalid_cell}");
+            assert!(raw.stdout.is_empty());
+            let args = [
+                &["--json"][..],
+                &base,
+                &[
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "never-published",
+                ],
+            ]
+            .concat();
+            let out = run(dir.path(), &args);
+            assert!(!out.status.success());
+            assert_eq!(json(&out)["publication"]["published"], false);
+            assert!(!dir.path().join("never-published").exists());
+            let verify = run(
+                dir.path(),
+                &[
+                    "--json",
+                    "verify",
+                    "book",
+                    "--format",
+                    "xlsx",
+                    "--sheet-index",
+                    "1",
+                    "--range",
+                    "A1",
+                    "--to",
+                    target,
+                    "--against",
+                    "expected",
+                ],
+            );
+            assert!(!verify.status.success());
+            assert!(json(&verify)["verification"].is_null());
+        }
+    }
+}
+
+#[test]
+fn blank_inline_array_member_keeps_formula_metadata_and_missing_cache_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let cells = r#"<row r="1"><c r="A1"><f t="array" ref="A1:B1">1+1</f><v>2</v></c><c r="B1" t="inlineStr"/></row>"#;
+    std::fs::write(dir.path().join("book"), archive(&fixture(cells))).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json", "extract", "book", "--format", "xlsx", "--range", "B1",
+        ],
+    );
+    assert!(out.status.success());
+    let result = json(&out);
+    let cell = &result["workbook"]["sheets"][0]["cells"][0];
+    assert_eq!(cell["formula_metadata"]["kind"], "array_member");
+    assert!(cell["value"].is_null());
+    assert_eq!(result["workbook"]["selection"]["formula_anchor_count"], 1);
+    for target in ["csv", "tsv", "html", "md"] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                "convert",
+                "book",
+                "--format",
+                "xlsx",
+                "--sheet-index",
+                "1",
+                "--range",
+                "B1",
+                "--to",
+                target,
+            ],
+        );
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(
+            json(&out)["diagnostics"][0]["code"],
+            "xlsx_missing_formula_cache"
+        );
+        assert!(json(&out)["conversion"].is_null());
+    }
+}

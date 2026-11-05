@@ -630,7 +630,23 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
             if v.is_some() || has_formula {
                 return Err(invalid());
             }
-            Some(Value::String(rich_text(inline.ok_or_else(invalid)?)?))
+            // CT_Cell permits an absent <is>. Common writers use this for a
+            // stored blank cell; distinguish it from an explicit empty string.
+            match inline {
+                Some(inline) => Some(Value::String(rich_text(inline)?)),
+                None => {
+                    // structural() is intentionally unchanged for other paths.
+                    // Do not discard Unicode whitespace as a newly admitted blank.
+                    if !n
+                        .text
+                        .bytes()
+                        .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    {
+                        return Err(invalid());
+                    }
+                    None
+                }
+            }
         }
         typ => {
             if inline.is_some() {
@@ -1637,6 +1653,86 @@ mod tests {
         assert_eq!(b.sheets[0].cells[0].formula.as_deref(), Some("1+1"));
         assert_eq!(b.sheets[0].cells[0].value, None);
         assert_eq!(b.sheets[0].cells[1].value, None);
+    }
+    #[test]
+    fn absent_inline_string_is_a_stored_blank_not_an_empty_string() {
+        let cells = r#"<row r="1"><c r="A1" t="inlineStr" s="0"/><c r="B1" t="inlineStr"> </c><c r="C1" t="inlineStr"><is/></c><c r="D1" t="inlineStr"><is><t/></is></c><c r="F1"/></row>"#;
+        for deflated in [false, true] {
+            let b = parse(&archive(&fixture(cells), deflated)).unwrap();
+            let c = &b.sheets[0].cells;
+            assert_eq!(c.len(), 5);
+            assert_eq!(c[0].value, None);
+            assert_eq!(c[0].style_index, Some(0));
+            assert_eq!(c[1].value, None);
+            assert_eq!(c[2].value, Some(Value::String(String::new())));
+            assert_eq!(c[3].value, Some(Value::String(String::new())));
+            assert_eq!(c[4].value, None);
+            assert_eq!((c[4].row, c[4].column), (1, 6));
+            assert!(c
+                .iter()
+                .all(|cell| cell.formula.is_none() && cell.formula_metadata.is_none()));
+        }
+    }
+    #[test]
+    fn absent_inline_string_accepts_only_xml_whitespace() {
+        for text in ["", " ", "\t", "\r", "\n", " \t\r\n", "&#x9;&#xA;&#xD;"] {
+            let cells = format!(r#"<row r="1"><c r="A1" t="inlineStr">{text}</c></row>"#);
+            assert_eq!(parse_cells(&cells).unwrap().sheets[0].cells[0].value, None);
+        }
+        for text in [
+            "\u{00a0}",
+            "\u{0085}",
+            "\u{1680}",
+            "\u{2003}",
+            "\u{2028}",
+            "\u{2029}",
+            "\u{3000}",
+            " &#160;\t",
+            "<![CDATA[\u{2028}]]>",
+        ] {
+            let cells = format!(r#"<row r="1"><c r="A1" t="inlineStr">{text}</c></row>"#);
+            assert_eq!(
+                parse_cells(&cells).unwrap_err().code,
+                "invalid_xlsx",
+                "{text:?}"
+            );
+        }
+        // Actual string contents, including one ordinary space, are not blank cells.
+        for text in [" ", "\u{00a0}", "\u{2028}"] {
+            let cells = format!(
+                r#"<row r="1"><c r="A1" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c></row>"#
+            );
+            assert_eq!(
+                parse_cells(&cells).unwrap().sheets[0].cells[0].value,
+                Some(Value::String(text.into()))
+            );
+        }
+    }
+    #[test]
+    fn blank_inline_strings_do_not_admit_conflicting_or_invalid_content() {
+        for body in [
+            "<v/>",
+            "<v>1</v>",
+            "<f>1+1</f>",
+            "<f/>",
+            r#"<f t="shared" si="1"/>"#,
+            r#"<f t="array" ref="A1:B1">1+1</f>"#,
+            "<is/><is/>",
+            "<is/><v/>",
+            "<is><t>x</t></is><f>1+1</f>",
+            "unexpected text",
+            "<unknown/>",
+            r#"<is xmlns="urn:unexpected"/>"#,
+            "<is><t><unknown/></t></is>",
+        ] {
+            let cells = format!(r#"<row r="1"><c r="A1" t="inlineStr">{body}</c></row>"#);
+            assert!(parse_cells(&cells).is_err(), "{body}");
+        }
+        let too_large = format!(
+            r#"<row r="1"><c r="A1" t="inlineStr"/><c r="B1" t="inlineStr"><is><t>{}</t></is></c></row>"#,
+            "x".repeat(MAX_TEXT_BYTES + 1)
+        );
+        assert_eq!(parse_cells(&too_large).unwrap_err().exit_code, 4);
     }
     #[test]
     fn escapes_do_not_cross_rich_text_nodes() {
