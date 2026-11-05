@@ -386,11 +386,31 @@ fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
 }
 fn run_properties(c: &Node) -> Result<(), Error> {
     if let Some(p) = unique(c, "rPr")? {
+        // This exception is local to actual run properties. Do not extend the
+        // generic formatting whitelist or silently drop nested source content.
+        if let Some(hint) = unique(p, "noProof")? {
+            structural(hint)?;
+            if !hint.children.is_empty()
+                || hint.attrs.keys().any(|(ns, name)| ns != W || name != "val")
+            {
+                return Err(unsupported(
+                    "Unsupported noProof attributes or nested content",
+                ));
+            }
+            if hint
+                .attrs
+                .values()
+                .any(|value| !["0", "1", "true", "false", "on", "off"].contains(&value.as_str()))
+            {
+                return Err(unsupported("Unsupported noProof on/off lexical value"));
+            }
+        }
         property(
             p,
             &[
                 "rStyle",
                 "rFonts",
+                "noProof",
                 "b",
                 "bCs",
                 "i",
@@ -1342,7 +1362,7 @@ fn extract_opened_selected(
             if include_stories {
                 report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Supported body paragraph section settings are validated and ignored without adding page/column breaks, changing paragraph order or reading auxiliary stories for output; page size, margins, columns and first-page layout are not rendered. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct noProof hints are validated but not applied; spelling and grammar checks are not performed. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Supported body paragraph section settings are validated and ignored without adding page/column breaks, changing paragraph order or reading auxiliary stories for output; page size, margins, columns and first-page layout are not rendered. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -1600,6 +1620,98 @@ mod tests {
         assert!(stories.header_footer_stories.unwrap().is_empty());
     }
 
+    #[test]
+    fn direct_no_proof_preserves_stored_text_without_checking_spelling() {
+        for declaration in [
+            "<w:noProof/>",
+            "<w:noProof w:val=\"true\"/>",
+            "<w:noProof w:val=\"false\"/>",
+            "<w:noProof w:val=\"on\"/>",
+            "<w:noProof w:val=\"off\"/>",
+            "<w:noProof w:val=\"1\"/>",
+            "<w:noProof w:val=\"0\"> \t\r\n</w:noProof>",
+        ] {
+            let run = format!("<w:r><w:rPr>{declaration}</w:rPr><w:t>雪&#160;&#x2028;&lt;&amp;&gt;</w:t><w:tab/><w:t>end</w:t></w:r>");
+            for source in [
+                format!("<w:p>{run}</w:p>"),
+                format!("<w:tbl><w:tr><w:tc><w:p>{run}</w:p></w:tc></w:tr></w:tbl>"),
+                format!("<w:p><w:hyperlink w:anchor=\"source\">{run}</w:hyperlink></w:p>"),
+            ] {
+                let original = body(&source.replace(declaration, "")).unwrap();
+                let d = body(&source).unwrap();
+                assert_eq!(format!("{d:?}"), format!("{original:?}"));
+                assert!(d.text.contains("雪\u{a0}\u{2028}<&>\tend"));
+            }
+        }
+        let d = parse(include_bytes!(
+            "../tests/fixtures/python-docx-no-proof.docx"
+        ))
+        .unwrap();
+        assert_eq!(d.blocks.len(), 4);
+        assert!(d.text.contains("code_identifier <&>\tproofing enabled"));
+    }
+    #[test]
+    fn direct_no_proof_rejects_unrecognized_or_content_bearing_declarations() {
+        for declaration in [
+            "<w:noProof w:val=\"TRUE\"/>",
+            "<w:noProof w:val=\" true \"/>",
+            "<w:noProof w:val=\"\"/>",
+            "<w:noProof w:val=\"2\"/>",
+            "<w:noProof unknown=\"x\"/>",
+            "<w:noProof r:id=\"x\"/>",
+            "<w:noProof val=\"true\"/>",
+            "<w:noProof w:val=\"true\" w:other=\"x\"/>",
+            "<w:noProof>text</w:noProof>",
+            "<w:noProof>&#160;</w:noProof>",
+            "<w:noProof><![CDATA[\u{2028}]]></w:noProof>",
+            "<w:noProof><w:t>private</w:t></w:noProof>",
+            "<w:noProof><w:noProof/></w:noProof>",
+            "<w:noProof/><w:noProof/>",
+            "<x:noProof xmlns:x=\"urn:spoof\"/>",
+        ] {
+            let source =
+                format!("<w:p><w:r><w:rPr>{declaration}</w:rPr><w:t>label</w:t></w:r></w:p>");
+            assert!(body(&source).is_err(), "{declaration}");
+        }
+        // Do not make noProof a generic property, text element or hidden-text override.
+        for source in [
+            "<w:p><w:pPr><w:noProof/></w:pPr><w:r><w:t>x</w:t></w:r></w:p>",
+            "<w:p><w:r><w:noProof/><w:t>x</w:t></w:r></w:p>",
+            "<w:p><w:r><w:rPr><w:noProof/><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>",
+            "<w:p><w:r><w:rPr><w:noProof/><w:webHidden w:val=\"0\"/></w:rPr><w:t>x</w:t></w:r></w:p>",
+            "<w:p><w:r><w:rPr><w:noProof/><w:snapToGrid/></w:rPr><w:t>x</w:t></w:r></w:p>",
+        ] { assert!(body(source).is_err()); }
+    }
+    #[test]
+    fn direct_no_proof_preserves_story_admission_and_global_budgets() {
+        let refs = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let story = "<w:p><w:r><w:rPr><w:noProof/></w:rPr><w:t>header text</w:t></w:r></w:p>";
+        let ps = story_fixture(
+            refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[("word/header1.xml", "header", story)],
+        );
+        let bytes = archive(&ps, true);
+        assert!(parse(&bytes).is_err());
+        let d = parse_with_options(&bytes, true).unwrap();
+        assert_eq!(d.header_footer_stories.unwrap()[0].text, "header text");
+        let bad = story.replace("<w:noProof/>", "<w:noProof r:id=\"missing\"/>");
+        let ps = story_fixture(
+            refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[("word/header1.xml", "header", &bad)],
+        );
+        assert!(parse_with_options(&archive(&ps, true), true).is_err());
+        for count in [MAX_BLOCKS, MAX_BLOCKS + 1] {
+            let source =
+                "<w:p><w:r><w:rPr><w:noProof/></w:rPr><w:t>x</w:t></w:r></w:p>".repeat(count);
+            let result = body(&source);
+            assert_eq!(result.is_ok(), count == MAX_BLOCKS);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+    }
     #[test]
     fn direct_tab_stops_preserve_text_without_applying_formatting() {
         for val in [

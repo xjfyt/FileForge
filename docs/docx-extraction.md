@@ -323,3 +323,13 @@ fileforge --root ./inputs --json verify report.docx --format docx --to html --in
 verify须使用该模式才能接纳带图片的同一来源；只比较**生成HTML字节**，不核对省略的像素或元数据。仅改变图像负载/alt/name且结构仍受支持时，HTML可能完全相同且verify匹配；不能据此推断图片内容相同。无图片的兼容文档在两模式下也可能生成相同HTML。仍不锁定源快照。
 
 测试覆盖重复引用/正文与表格顺序、Unicode与恶意正文转义、源图片元数据缺省、默认拒绝、无效像素不冒称验证、外链/路径/未知结构/全篇XML失败、HTML扩张预算、参数冲突、明确文件回执/不覆盖以及同模式verify。独立评审检查原DOCX HTML字节兼容；没有运行图片解码器或Office渲染器。
+
+## 直接 run 拼写提示 noProof
+
+正文、表格、正文超链接 run，以及显式启用的页眉/页脚和原已受支持缓存域 run 中，直接 `w:rPr/w:noProof` 现可作为惰性拼写提示接纳。此前仅因该声明失败的文件可以成功，这是受限兼容扩展，不是文档损坏修复。该属性只控制拼写/语法检查提示；提取器不执行这些检查，也不恢复提示标记、文字外观、样式继承或可见性。文字、空白、段落顺序、链接与域的既有元数据不因此改变，成功警告明确这一点。
+
+新增叶节点必须无子元素，结构文字仅允许 XML 空白（空格、TAB、CR、LF）；每个实际 run 的 `rPr` 至多一次，只允许可选 `w:val`。值只接纳 `0/1/true/false/on/off`；缺省也可接纳。其他词法、属性、关系属性、命名空间伪装、嵌套文字、扩展和重复声明均拒绝，不将新名称加入通用格式白名单。此验证只限新增直接声明，不将旧父属性检查或样式/编号支持范围宣称为完整 schema 验证。
+
+`vanish/webHidden/specVanish`、数学、snapToGrid 等原不支持声明、未知域和其他关系仍按原范围拒绝，不能用 noProof 绕过。默认仍不输出或接纳带引用的页眉/页脚；只在原显式故事模式中处理对应 run。原全包读取、ZIP/XML/关系校验、文本与节点/块/单元格/输出预算保持不变，声明不会在预算计量前删除或跳过；失败仍不返回部分正文或发布文件。
+
+语义参考 [Microsoft noProof 定义](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.wordprocessing.noproof?view=openxml-3.0.1)，正常生产器接口见 [python-docx Font.no_proof](https://python-docx.readthedocs.io/en/latest/_modules/docx/text/font.html)。这不是通用 Word 拼写、语法或显示兼容性认证。

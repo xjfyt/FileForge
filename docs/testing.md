@@ -179,3 +179,5 @@ PPTX 图片引用专项检查内部 PNG/JPEG 声明、组/隐藏页顺序、未�
 `cargo test --locked -p fileforge-cli --test pptx` 覆盖显式 `--to text` raw/JSON 精确内容和 SHA-256、生成页/图片标记、限制警告、md 及错误参数预先拒绝、失败不输出部分正文与实验性不覆盖文件发布。保留隐藏/空白页不代表视觉输出；raw text 省略结构化元数据，固定标记不是源内容来源的证明。测试及原生文件发布验证须绑定最终提交。
 
 PPTX 选择核心测试覆盖反序请求按源顺序返回、空白/隐藏页保留、原图片全局索引、非法/重复/重叠/越界及选择预算、未选页错误与完整源预算仍拒绝。`cargo test --locked -p fileforge-core pptx` 可运行这些用例；选择不是解析或隐私隔离。CLI 结果仍须在最终接口上验证。
+
+DOCX direct `noProof` tests use an original python-docx fixture and synthetic on/off lexical/context cases. They verify unchanged stored text/link spans, strict empty-leaf validation, optional-story scope, unchanged global paragraph limits, and no partial raw/file output on late errors. They do not claim spelling checks, hidden-text resolution or Word rendering.

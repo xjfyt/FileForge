@@ -1768,3 +1768,104 @@ fn body_paragraph_sections_export_body_only_and_fail_before_partial_output() {
         }
     }
 }
+
+#[test]
+fn no_proof_keeps_text_and_never_admits_nested_content_or_partial_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("real.docx"),
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-no-proof.docx"),
+    )
+    .unwrap();
+    let full = run(
+        dir.path(),
+        &["--json", "extract", "real.docx", "--format", "docx"],
+    );
+    assert!(full.status.success());
+    let full = json(&full);
+    assert!(full["document"]["text"]
+        .as_str()
+        .unwrap()
+        .contains("code_identifier <&>\tproofing enabled"));
+    assert!(full["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["message"]
+            .as_str()
+            .unwrap()
+            .contains("spelling and grammar checks are not performed")));
+    for (command, target, key) in [
+        ("extract", "text", "text"),
+        ("extract", "md", "markdown"),
+        ("convert", "html", "html"),
+    ] {
+        let raw = run(
+            dir.path(),
+            &[command, "real.docx", "--format", "docx", "--to", target],
+        );
+        assert!(raw.status.success());
+        let report = json(&run(
+            dir.path(),
+            &[
+                "--json",
+                command,
+                "real.docx",
+                "--format",
+                "docx",
+                "--to",
+                target,
+            ],
+        ));
+        assert_eq!(raw.stdout, report[key].as_str().unwrap().as_bytes());
+        assert!(String::from_utf8_lossy(&raw.stdout).contains("proofing enabled"));
+    }
+    for hint in [
+        "<w:noProof r:id=\"missing\"/>",
+        "<w:noProof><w:t>private</w:t></w:noProof>",
+        "<w:noProof>&#160;</w:noProof>",
+        "<w:noProof/><w:vanish/>",
+    ] {
+        let body = format!("<w:p><w:r><w:t>safe first</w:t></w:r></w:p><w:p><w:r><w:rPr>{hint}</w:rPr><w:t>later text</w:t></w:r></w:p>");
+        std::fs::write(dir.path().join("bad.docx"), fixture(&body)).unwrap();
+        for option in [
+            None,
+            Some("--include-pictures"),
+            Some("--include-headers-footers"),
+        ] {
+            let mut args = vec!["--json", "extract", "bad.docx", "--format", "docx"];
+            if let Some(option) = option {
+                args.push(option);
+            }
+            let out = run(dir.path(), &args);
+            assert!(!out.status.success());
+            assert!(json(&out)["document"].is_null());
+        }
+        for (command, target) in [("extract", "text"), ("extract", "md"), ("convert", "html")] {
+            let out = run(
+                dir.path(),
+                &[command, "bad.docx", "--format", "docx", "--to", target],
+            );
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            let out = run(
+                dir.path(),
+                &[
+                    "--json",
+                    command,
+                    "bad.docx",
+                    "--format",
+                    "docx",
+                    "--to",
+                    target,
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "rejected",
+                ],
+            );
+            assert!(!out.status.success());
+            assert!(!dir.path().join("rejected").exists());
+        }
+    }
+}
