@@ -33,6 +33,10 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 - DrawingML 普通 run 的 `a:t` 顺序连接，实体被解码，`a:br` 转为换行。保存解析后的空格/Unicode，不保证原 XML 字节往返。
 - 表格须有非空列网格，每行格数与网格一致，每格有至少一个段落。格内多段落保留，不把首行猜作表头。
 - 有限格式/几何声明可接受但不输出；不支持的声明仍可能导致常见生产器文件被拒绝。
+- 现有本地段落属性（普通/表格段落、受支持字段的 `pPr`，以及文本框 `lstStyle` 的 `defPPr`/`lvl1pPr`–`lvl9pPr`）允许受限的段前、段后和行距声明 `spcBef`/`spcAft`/`lnSpc`。各项至多一次，按 `lnSpc`、`spcBef`、`spcAft` 的相对顺序出现在其他段落属性子元素之前，且必须恰有一个 `spcPts` 或 `spcPct`；唯一属性 `val` 只接受无符号十进制整数，范围分别为 0–158400（百分之一磅）和 0–13200000（百分之一千的百分比）。这是支持范围扩展，不是原文档损坏的修复；百分数字符串（例如 `150%`）、带正号或周围空白的数值仍超出本次词法子集，返回 `unsupported_pptx`；这不表示这些词法在 OOXML 中一概非法。
+- 间距声明只校验后忽略，不生成空行、不改变段落文字/次序，不恢复视觉间距或继承；所有输出继续附带格式丢失警告。容器/值中的非 XML 空白文本、未知子元素/属性、关系属性、嵌套内容和扩展均拒绝；其他上下文不会因同名元素获准。原有全篇输入、ZIP/XML、文字、段落、形状和输出预算不变，隐藏/未选页同样先检查。母版/版式仍维持原来的省略范围，不新增格式求解。
+
+整数范围和单选结构参考 [Microsoft Open XML SDK 的 SpacingPoints/SpacingPercent schema 定义](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_drawingml_2006_main.json)，单位参考 [Microsoft 的 spcPts 说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.spacingpoints?view=openxml-3.0.1) 和 [python-pptx 的段落间距与 schema 摘录](https://github.com/scanny/python-pptx/blob/master/docs/dev/analysis/txt-para-spacing.rst)。
 - 图片内容提取/OCR、图表、SmartArt/图示、音视频、OLE/嵌入对象、内容部件、不支持的字段类型或缺少缓存的 `a:fld`、备注、批注、超链接和外部关系不支持。
 - 合并或不规则表格、AlternateContent、未知 graphic frame、超出子集的形状/格式/关系拒绝。Strict、宏启用、加密、ZIP64 和不支持的压缩/XML 特性拒绝。
 

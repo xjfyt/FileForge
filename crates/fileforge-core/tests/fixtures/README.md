@@ -105,3 +105,13 @@ The image bytes come from this directory's original `picture-reference.pptx`.
 python-docx reads image headers to package dimensions; no pixel decoder,
 renderer, external image or downloaded source was used. This fixture covers
 common inline DrawingML and repeated-media relationships, not Word rendering.
+
+## python-pptx-paragraph-spacing.pptx
+
+Generated locally with python-pptx 1.0.2 using its public API, 2026-11-04.
+One blank-layout slide contains one text box with the literal `formatted text`;
+it sets before/after spacing to 6/9 points and line spacing to 1.5 lines, with
+ordinary font/alignment properties. Original synthetic content only, no network,
+Office rendering or external resources. This covers stored-text compatibility,
+not visual fidelity. Generator: `scripts/generate_pptx_spacing_fixture.py` (optional
+python-pptx dependency only for regeneration, not required by Rust tests/runtime).

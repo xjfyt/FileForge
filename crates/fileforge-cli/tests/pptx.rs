@@ -1793,3 +1793,72 @@ fn non_xml_structural_text_in_unselected_hidden_slide_fails_before_output() {
         }
     }
 }
+
+#[test]
+fn spacing_keeps_stored_text_and_rejects_bad_unselected_hidden_slides() {
+    let dir = tempfile::tempdir().unwrap();
+    let spacing = "<a:pPr><a:lnSpc><a:spcPct val=\"150000\"/></a:lnSpc><a:spcBef><a:spcPts val=\"600\"/></a:spcBef><a:spcAft><a:spcPts val=\"900\"/></a:spcAft></a:pPr>";
+    let body = shape("stored text").replace("<a:p>", &format!("<a:p>{spacing}"));
+    std::fs::write(dir.path().join("good"), archive(&parts(&[(&body, false)]))).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "good", "--format", "pptx"],
+    );
+    assert!(out.status.success());
+    let report = json(&out);
+    assert_eq!(
+        report["presentation"]["slides"][0]["blocks"][0]["text"],
+        "stored text"
+    );
+    assert!(report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["message"]
+            .as_str()
+            .unwrap()
+            .contains("spacing declarations are validated but ignored")));
+    for bad in [
+        spacing.replace("600", "-1"),
+        spacing.replace("<a:spcBef>", "<a:spcBef>hidden"),
+        spacing.replace("val=\"600\"", "val=\"600\" r:id=\"evil\""),
+        spacing.replace("<a:spcPts val=\"600\"/>", "<a:extLst/>"),
+    ] {
+        let body = shape("PRIVATE_LAST").replace("<a:p>", &format!("<a:p>{bad}"));
+        std::fs::write(
+            dir.path().join("bad"),
+            archive(&parts(&[(&shape("PRIVATE_FIRST"), false), (&body, true)])),
+        )
+        .unwrap();
+        let out = run(
+            dir.path(),
+            &[
+                "--json", "extract", "bad", "--format", "pptx", "--slides", "1",
+            ],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["presentation"].is_null());
+        assert!(!String::from_utf8(out.stdout).unwrap().contains("PRIVATE_"));
+        for args in [
+            vec![
+                "extract", "bad", "--format", "pptx", "--slides", "1", "--to", "text",
+            ],
+            vec![
+                "convert", "bad", "--format", "pptx", "--slides", "1", "--to", "html",
+            ],
+            vec![
+                "convert", "bad", "--format", "pptx", "--slides", "1", "--to", "md",
+            ],
+        ] {
+            let out = run(dir.path(), &args);
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+        }
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["pptx_support"]["paragraph_spacing"]["rendered"], false);
+    assert_eq!(
+        caps["pptx_support"]["paragraph_spacing"]["source_budgets_unchanged"],
+        true
+    );
+}

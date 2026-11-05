@@ -445,6 +445,78 @@ fn props(n: &Node) -> Result<(), Error> {
     }
     Ok(())
 }
+// Only called for the paragraph-property contexts already accepted below.
+// Do not put these names in decoration(): spacing is not a generic decoration.
+fn paragraph_props(n: &Node) -> Result<(), Error> {
+    structural(n)?;
+    let mut next_spacing = 0;
+    for c in &n.children {
+        if let Some(index) = ["lnSpc", "spcBef", "spcAft"]
+            .iter()
+            .position(|name| c.is(A, name))
+        {
+            // Optional spacing declarations precede other paragraph children,
+            // in schema order, and cannot be repeated. Existing decorations
+            // retain their previous checks and are not newly schema-validated.
+            if index < next_spacing {
+                return Err(invalid());
+            }
+            next_spacing = index + 1;
+            paragraph_spacing(c)?;
+        } else {
+            next_spacing = 3;
+            decoration(c)?;
+        }
+    }
+    Ok(())
+}
+fn paragraph_spacing(n: &Node) -> Result<(), Error> {
+    structural(n)?;
+    if !n.attrs.is_empty() {
+        return Err(unsupported("Unsupported paragraph spacing attributes"));
+    }
+    if n.children.len() != 1 {
+        return Err(invalid());
+    }
+    let value = &n.children[0];
+    let max = if value.is(A, "spcPts") {
+        158_400
+    } else if value.is(A, "spcPct") {
+        13_200_000
+    } else {
+        return Err(unsupported("Unsupported paragraph spacing value"));
+    };
+    structural(value)?;
+    if !value.children.is_empty()
+        || value
+            .attrs
+            .keys()
+            .any(|(ns, name)| !ns.is_empty() || name != "val")
+    {
+        return Err(unsupported("Unsupported paragraph spacing value structure"));
+    }
+    let val = value.attr("val").ok_or_else(invalid)?;
+    // Deliberate subset: the integer encoding emitted by python-pptx, not the
+    // OOXML percentage-string union. No float parsing, layout or inheritance.
+    if val.ends_with('%') {
+        return Err(unsupported(
+            "Percentage-string paragraph spacing is unsupported",
+        ));
+    }
+    if val.is_empty() {
+        return Err(invalid());
+    }
+    if !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(unsupported(
+            "Only unsigned decimal paragraph spacing is supported",
+        ));
+    }
+    let number: u32 = val.parse().map_err(|_| invalid())?;
+    if number > max {
+        return Err(invalid());
+    }
+    Ok(())
+}
 fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
     charge(&mut b.paragraphs, 1, MAX_PARAGRAPHS)?;
     only(n, A, &["pPr", "r", "br", "fld", "endParaRPr"])?;
@@ -453,7 +525,7 @@ fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
     let mut text = String::new();
     for c in &n.children {
         match c.name.as_str() {
-            "pPr" => props(c)?,
+            "pPr" => paragraph_props(c)?,
             "endParaRPr" => decoration(c)?,
             "r" => {
                 only(c, A, &["rPr", "t"])?;
@@ -518,7 +590,7 @@ fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
                     decoration(p)?;
                 }
                 if let Some(p) = unique(c, A, "pPr")? {
-                    props(p)?;
+                    paragraph_props(p)?;
                 }
                 let t = required(c, A, "t")?;
                 if t.attrs.keys().any(|(ns, name)| {
@@ -569,7 +641,7 @@ fn text_body(n: &Node, b: &mut Budget) -> Result<Vec<String>, Error> {
             ],
         )?;
         for p in &s.children {
-            props(p)?;
+            paragraph_props(p)?;
         }
     }
     let mut result = Vec::new();
@@ -1377,7 +1449,7 @@ pub(crate) fn extract_opened(
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
-            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
             if p.selection.is_some() {
                 report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
             }
@@ -1461,6 +1533,146 @@ mod tests {
         let s = &mut parts.iter_mut().find(|(n, _)| n == name).unwrap().1;
         assert!(s.contains(from));
         *s = s.replace(from, to);
+    }
+    #[test]
+    fn python_pptx_paragraph_spacing_fixture_keeps_stored_text() {
+        let p = parse(include_bytes!(
+            "../tests/fixtures/python-pptx-paragraph-spacing.pptx"
+        ))
+        .unwrap();
+        assert_eq!(p.text, "[Slide 1]\nformatted text\n");
+        assert_eq!(p.slides.len(), 1);
+    }
+    #[test]
+    fn paragraph_spacing_is_validated_but_never_rendered() {
+        let original = shape("  雪&#160;&#x2028;\ttext  ");
+        let expected = parse(&archive(&parts(&[(&original, false)]))).unwrap();
+        for container in ["lnSpc", "spcBef", "spcAft"] {
+            for (unit, values) in [
+                ("spcPts", ["0", "1500", "158400"]),
+                ("spcPct", ["0", "150000", "13200000"]),
+            ] {
+                for value in values {
+                    let spacing =
+                        format!("<a:{container}> \t<a:{unit} val=\"{value}\"/>\n</a:{container}>");
+                    let body = original.replace("<a:p>", &format!("<a:p><a:pPr>{spacing}</a:pPr>"));
+                    let result = parse(&archive(&parts(&[(&body, false)]))).unwrap();
+                    assert_eq!(result.text, expected.text);
+                    // Existing list-level declarations and cached-field pPr are
+                    // paragraph contexts too, not a global decoration allowance.
+                    for level in ["defPPr", "lvl1pPr", "lvl9pPr"] {
+                        let body = original.replace(
+                            "<a:lstStyle/>",
+                            &format!("<a:lstStyle><a:{level}>{spacing}</a:{level}></a:lstStyle>"),
+                        );
+                        assert_eq!(
+                            parse(&archive(&parts(&[(&body, false)]))).unwrap().text,
+                            expected.text
+                        );
+                    }
+                    let cached = field(1, "slidenum", "cache")
+                        .replace("<a:t>", &format!("<a:pPr>{spacing}</a:pPr><a:t>"));
+                    let body = original.replace("</a:r>", &format!("</a:r>{cached}"));
+                    assert!(parse(&archive(&parts(&[(&body, false)])))
+                        .unwrap()
+                        .text
+                        .contains("cache"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn paragraph_spacing_rejects_hidden_content_and_ambiguous_values() {
+        let good = "<a:spcAft><a:spcPts val=\"900\"/></a:spcAft>";
+        let mut bad = vec![
+            "<a:spcAft/>".to_string(),
+            format!("{good}{good}"),
+            format!("{good}<a:lnSpc><a:spcPts val=\"1\"/></a:lnSpc>"),
+            format!("<a:defRPr/>{good}"),
+            good.replace("/></a:spcAft>", "/><a:spcPct val=\"100000\"/></a:spcAft>"),
+            good.replace("<a:spcAft>", "<a:spcAft r:id=\"evil\">"),
+            good.replace("val=", "r:id=\"evil\" val="),
+            good.replace("val=", "extra=\"x\" val="),
+            good.replace("val=\"900\"", ""),
+            good.replace("<a:spcPts", "<p:spcPts"),
+            good.replace("/>", "><a:t>hidden</a:t></a:spcPts>"),
+            good.replace("<a:spcPts val=\"900\"/>", "<a:extLst/>"),
+        ];
+        for value in [
+            "-1",
+            "158401",
+            "999999999999999999999999",
+            "1.5",
+            "x",
+            "",
+            "+1",
+            " 1",
+            "1 ",
+        ] {
+            bad.push(good.replace("900", value));
+        }
+        for value in ["13200001", "-1", "150%", "abc%"] {
+            bad.push(good.replace("spcPts", "spcPct").replace("900", value));
+        }
+        for text in [
+            "hidden",
+            "\u{00a0}",
+            "\u{2028}",
+            "&#160;",
+            "<![CDATA[hidden]]>",
+        ] {
+            bad.push(good.replace("<a:spcAft>", &format!("<a:spcAft>{text}")));
+            bad.push(good.replace("/>", &format!(">{text}</a:spcPts>")));
+        }
+        for spacing in bad {
+            let body = shape("last").replace("<a:p>", &format!("<a:p><a:pPr>{spacing}</a:pPr>"));
+            assert!(
+                parse(&archive(&parts(&[(&shape("first"), false), (&body, true)]))).is_err(),
+                "{spacing}"
+            );
+        }
+        // Legal OOXML lexical forms outside this deliberately small subset
+        // remain unsupported, not mislabeled as an invalid presentation.
+        for (unit, val) in [("spcPct", "150%"), ("spcPts", "+1"), ("spcPts", " 1 ")] {
+            let spacing = format!("<a:pPr><a:lnSpc><a:{unit} val=\"{val}\"/></a:lnSpc></a:pPr>");
+            let body = shape("text").replace("<a:p>", &format!("<a:p>{spacing}"));
+            assert_eq!(
+                parse(&archive(&parts(&[(&body, false)]))).unwrap_err().code,
+                "unsupported_pptx"
+            );
+        }
+        for (old, new) in [
+            ("<a:r>", format!("<a:r><a:rPr>{good}</a:rPr>")),
+            ("<p:spPr/>", format!("<p:spPr>{good}</p:spPr>")),
+            ("<a:bodyPr/>", format!("<a:bodyPr>{good}</a:bodyPr>")),
+            ("<a:p>", format!("<a:p>{good}")),
+        ] {
+            let body = shape("safe").replace(old, &new);
+            assert!(parse(&archive(&parts(&[(&body, false)]))).is_err());
+        }
+    }
+    #[test]
+    fn paragraph_spacing_does_not_relax_text_or_paragraph_budgets() {
+        let spacing = "<a:pPr><a:lnSpc><a:spcPct val=\"150000\"/></a:lnSpc></a:pPr>";
+        for bytes in [65_536, 65_537] {
+            let body = shape(&"x".repeat(bytes)).replace("<a:p>", &format!("<a:p>{spacing}"));
+            let result = parse(&archive(&parts(&[(&body, false)])));
+            if bytes == 65_536 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
+        for count in [MAX_PARAGRAPHS, MAX_PARAGRAPHS + 1] {
+            let paragraphs = format!("<a:p>{spacing}<a:r><a:t>x</a:t></a:r></a:p>").repeat(count);
+            let body = shape("").replace("<a:p><a:r><a:t></a:t></a:r></a:p>", &paragraphs);
+            let result = parse(&archive(&parts(&[(&body, true)])));
+            if count == MAX_PARAGRAPHS {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
     }
     #[test]
     fn structural_text_requires_xml_whitespace_without_trimming_literals() {
@@ -2159,6 +2371,8 @@ mod tests {
             good.replace("<a:t>7</a:t>", "<a:t><a:r/></a:t>"),
             good.replace(" type=", " extra=\"x\" type="),
             format!("{good}{good}"),
+            format!("{good}<a:lnSpc><a:spcPts val=\"1\"/></a:lnSpc>"),
+            format!("<a:defRPr/>{good}"),
             good.replace("<a:t>7</a:t>", "<a:r><a:t>x</a:t></a:r>"),
         ] {
             let shape = shape("safe").replace("</a:r>", &format!("</a:r>{bad}"));
