@@ -202,6 +202,24 @@ cargo test --locked -p fileforge-cli --test docx
 
 完整包、关系、XML 节点/文本/深度以及原有块、段落、表格和输出预算均保留；这些格式节点继续计入 XML 限额，不因无正文而跳过。原有继承隐藏文字、布局、合并表格等限制仍适用。默认模式仍拒绝页眉页脚；只有显式故事模式才检查并返回其受支持文本。结构及枚举参考 [Microsoft Open XML SDK 的 TabStop 定义](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_wordprocessingml_2006_main.json)。
 
+## 无辅助引用的正文段落节声明
+
+未启用 `--include-headers-footers` 时，新增接纳正文顶层 `w:p/w:pPr/w:sectPr` 的有限、无引用格式子集，适用于完整正文报告、text/Markdown/HTML 导出以及显式正文图片模式。此前仅因这些声明失败的普通多节文档可继续提取；这是兼容性扩展，不是完整分节或 Word 排版支持。
+
+**只保留已存储正文，不重现节布局。** 节声明经检查后被忽略，不生成分页/分栏符、页码或额外文字，不删除它所在的段落，也不改变段落、空段落、表格及真实 `w:t`/TAB 的顺序。`layout_breaks` 仍只记录原有显式 run 分页/分栏符，不记录节边界；`type=nextPage/oddPage` 等不证明实际出现了新页或空白页。页面大小、方向、页边距、列、文档网格和首页布局均不应用，成功警告明确这些损失。JSON/text/Markdown/HTML 不保留节属性目录；不得据此宣称还原了页面、列阅读顺序、可见性或页面总数。
+
+新增范围有以下明确限制：
+
+- 只检查正文**顶层**段落的直接声明，且每个 `pPr` 至多一个、必须为其最后一个子节点。表格单元格、run、样式、辅助故事或其他嵌套上下文不因此新增节支持。空节声明可接受，但不合成默认值。
+- `sectPr` 仅允许 Word 命名空间的 `rsidRPr/rsidDel/rsidR/rsidSect`，若有则必须为八位十六进制惰性修订标识。只允许按以下顺序出现、各至多一次的无子元素声明：`type/pgSz/pgMar/cols/titlePg/docGrid`。所有结构文本只允许 XML 空白；未知属性、关系属性、扩展、修订子树、嵌套文字、命名空间伪装和重复/乱序声明均拒绝。
+- `type` 的可选 `w:val` 为 `nextPage/nextColumn/continuous/evenPage/oddPage`。`pgSz` 只允许可选的 `w/h`（0–31680 twips）、`orient`（portrait/landscape）、`code`（0–65535）。`pgMar` 必须具有 `top/right/bottom/left/header/footer/gutter` 七个属性：top/bottom 支持 -31680–31680，其余 0–31680。它们是排版声明，不是页眉页脚部件引用。 `type` 及其 `val` 可缺省时不补默认值；[微软的实现差异说明](https://learn.microsoft.com/pt-pt/openspecs/office_standards/ms-oi29500/b2b9f696-2920-492c-9241-2a7b9ab6604e) 区分了标准中 val 可选与 Word 实现要求有值。本提取器接纳无 val 的空声明，不据此证明 Word 会接受或如何排版。
+- `cols` 不支持嵌套 `col`，只允许可选 `equalWidth/sep` 常用 OOXML 布尔值、`space`（0–31680）、`num`（1–45）。`titlePg` 只允许可选布尔 `val`。布尔值仅为 `true/false/on/off/1/0`。`docGrid` 只允许可选 `type`（default/lines/linesAndChars/snapToChars）、`linePitch`（0–31680）、`charSpace`（有符号 32 位整数）。不计算这些值之间的版面效果或约束。
+- 数值只接受 ASCII 十进制整数，在允许负数的位置可有负号；正号、周围空白、单位表示和超出上述范围的值返回 `unsupported_docx`，不是对全部合法 OOXML 值的判定。这里的数值范围是明确的受支持子集，尤其 `cols/space` 和 `docGrid/linePitch` 的 31680 是本实现范围，不声称是完整规范上限。结构、枚举及页尺寸/页边距等校验参考 [Open XML SDK 定义](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_wordprocessingml_2006_main.json)；节声明位置和公开库样例见 [python-docx 的 sections 分析](https://python-docx.readthedocs.io/en/latest/dev/analysis/features/sections.html)。
+
+**不启用或跳过辅助故事引用。** `headerReference/footerReference/printerSettings`、脚注尾注、页码设置、页边框等超出此新增子集，整体失败；新增节子树中的任何 `r:id` 属性也不被忽略。默认主文档 header/footer 关系仍拒绝，即使未被使用或有首页/偶数页开关；原有正文外部超链接仅保留惰性元数据，其他外部关系仍拒绝。声明 `titlePg` 不会解析、寻找或输出首页页眉。全包仍按既有规则有界解压、检查 CRC、XML 和关系，因此不能把“不提取辅助故事”理解成“不读取包内辅助字节”。孤立辅助 XML 仍只有原有语法/预算检查，不输出其文字，也不新增完整 schema 验证。
+
+显式 `--include-headers-footers` 保持原有故事处理、引用目录、验证范围和累计预算，不使用此新增段落声明验证器；最终 `body/sectPr` 也保持原有有限格式检查。旧模式成功不意味着通过这套新增严格检查。正文域（包括 PAGE/NUMPAGES/SECTION/SECTIONPAGES）仍不支持，不能把节声明当作执行域或信任缓存页码的许可。输入、解压、完整 XML/关系检查及现有节点/深度/块/段落/单元格/输出预算都不改变；不跳过未输出内容，不新增包缓存或按节重置预算。
+
 ## 可选的独立页眉/页脚存储文本
 
 ```sh

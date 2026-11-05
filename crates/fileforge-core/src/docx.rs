@@ -6,6 +6,7 @@ use xlsx::Node;
 pub mod fields;
 pub mod images;
 pub mod numbering;
+mod sections;
 pub mod stories;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
@@ -1086,6 +1087,7 @@ fn parse_parts_selected(
     let story_requests = if include_stories {
         Some(stories::references(&mut root, &document_relations)?)
     } else {
+        sections::discard_body_declarations(&mut root)?;
         None
     };
     let body = unique(&root, "body")?.ok_or_else(invalid)?;
@@ -1340,7 +1342,7 @@ fn extract_opened_selected(
             if include_stories {
                 report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Supported body paragraph section settings are validated and ignored without adding page/column breaks, changing paragraph order or reading auxiliary stories for output; page size, margins, columns and first-page layout are not rendered. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -1430,6 +1432,174 @@ mod tests {
     fn body(s: &str) -> Result<Document, Error> {
         parse(&archive(&fixture(s), true))
     }
+    #[test]
+    fn body_paragraph_sections_preserve_text_and_ignore_only_layout() {
+        let margin = r#"<w:pgMar w:top="-31680" w:right="0" w:bottom="31680" w:left="1" w:header="720" w:footer="720" w:gutter="0"/>"#;
+        for kind in [
+            "nextPage",
+            "nextColumn",
+            "continuous",
+            "evenPage",
+            "oddPage",
+        ] {
+            for boolean in ["true", "false", "on", "off", "1", "0"] {
+                let section = format!(
+                    r#"<w:sectPr w:rsidR="a0b1c2d3"><w:type w:val="{kind}"/><w:pgSz w:w="0" w:h="31680" w:orient="landscape" w:code="65535"/>{margin}<w:cols w:num="45" w:space="31680" w:equalWidth="{boolean}" w:sep="{boolean}"/><w:titlePg w:val="{boolean}"/><w:docGrid w:type="linesAndChars" w:linePitch="31680" w:charSpace="-2147483648"/></w:sectPr>"#
+                );
+                let source = format!("<w:p><w:pPr>{section}</w:pPr><w:r><w:t>雪\u{00a0}\u{2028}</w:t><w:tab/><w:t>end</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>last</w:t></w:r></w:p>");
+                let d = body(&source).unwrap();
+                assert_eq!(d.text, "雪\u{00a0}\u{2028}\tend\n\n\n\nlast");
+                assert_eq!(d.blocks.len(), 3);
+                assert!(d.layout_breaks.is_empty());
+                assert!(d.header_footer_stories.is_none());
+            }
+        }
+        for declaration in [
+            "<w:sectPr/>",
+            "<w:sectPr> \t\r\n<w:type/><w:pgSz/><w:cols/><w:titlePg/><w:docGrid/></w:sectPr>",
+        ] {
+            assert_eq!(
+                body(&format!("<w:p><w:pPr>{declaration}</w:pPr></w:p>"))
+                    .unwrap()
+                    .text,
+                ""
+            );
+        }
+        // These remain ordinary stored paragraph/line breaks, not a section map.
+        let d = body(r#"<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>a</w:t><w:br w:type="page"/><w:t>b</w:t></w:r></w:p>"#).unwrap();
+        assert_eq!(d.text, "a\nb");
+        assert_eq!(d.layout_breaks.len(), 1);
+    }
+
+    #[test]
+    fn body_paragraph_sections_reject_unsupported_declarations_and_contexts() {
+        let declarations = [
+            r#"<w:sectPr r:id="missing"/>"#,
+            r#"<w:sectPr w:unknown="x"/>"#,
+            r#"<w:sectPr w:rsidR="nothex00"/>"#,
+            r#"<w:sectPr w:rsidR="0000000"/>"#,
+            r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#,
+            r#"<w:sectPr><w:footerReference w:type="even" r:id="f"/></w:sectPr>"#,
+            r#"<w:sectPr><w:printerSettings r:id="p"/></w:sectPr>"#,
+            r#"<w:sectPr><w:sectPrChange/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgNumType w:start="3"/></w:sectPr>"#,
+            r#"<w:sectPr><w:footnotePr/></w:sectPr>"#,
+            r#"<w:sectPr><w:cols><w:col w:w="720"/></w:cols></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz/><w:type/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz/><w:pgSz/></w:sectPr>"#,
+            r#"<w:sectPr><w:type w:val="bogus"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz r:id="missing"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:w="31681"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:w="+12"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:w="12pt"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:w=" 12 " /></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:w="１２"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:orient="notportrait"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgSz w:code="65536"/></w:sectPr>"#,
+            r#"<w:sectPr><w:pgMar w:top="1"/></w:sectPr>"#,
+            r#"<w:sectPr><w:cols w:num="0"/></w:sectPr>"#,
+            r#"<w:sectPr><w:cols w:num="46"/></w:sectPr>"#,
+            r#"<w:sectPr><w:cols w:space="31681"/></w:sectPr>"#,
+            r#"<w:sectPr><w:titlePg w:val="yes"/></w:sectPr>"#,
+            r#"<w:sectPr><w:docGrid w:type="unknown"/></w:sectPr>"#,
+            r#"<w:sectPr><w:docGrid w:linePitch="-1"/></w:sectPr>"#,
+            r#"<w:sectPr><w:docGrid w:charSpace="2147483648"/></w:sectPr>"#,
+            r#"<w:sectPr><w:r><w:t>lost</w:t></w:r></w:sectPr>"#,
+            r#"<w:sectPr xmlns:x="urn:wrong"><x:type/></w:sectPr>"#,
+            "<w:sectPr>\u{00a0}</w:sectPr>",
+            "<w:sectPr><w:type>\u{2028}</w:type></w:sectPr>",
+        ];
+        for declaration in declarations {
+            let source = format!("<w:p><w:r><w:t>prefix</w:t></w:r></w:p><w:p><w:pPr>{declaration}</w:pPr><w:r><w:t>tail</w:t></w:r></w:p>");
+            let parts = xlsx::decode_parts(&archive(&fixture(&source), false)).unwrap();
+            for representation in [
+                None,
+                Some(Representation::Text),
+                Some(Representation::Markdown),
+            ] {
+                assert!(
+                    parse_parts_selected(&parts, false, false, representation).is_err(),
+                    "{declaration}"
+                );
+            }
+            assert!(parse_parts(&parts, false, true).is_err(), "{declaration}");
+        }
+        for source in [
+            "<w:p><w:pPr><w:sectPr/><w:sectPr/></w:pPr></w:p>",
+            "<w:p><w:pPr><w:sectPr/><w:jc w:val=\"left\"/></w:pPr></w:p>",
+            "<w:tbl><w:tr><w:tc><w:p><w:pPr><w:sectPr/></w:pPr></w:p></w:tc></w:tr></w:tbl>",
+            "<w:p><w:r><w:rPr><w:sectPr/></w:rPr></w:r></w:p>",
+            "<w:p><w:pPr><w:sectPr/></w:pPr><w:fldSimple w:instr=\"PAGE\"/></w:p>",
+        ] {
+            assert!(body(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn body_paragraph_sections_keep_full_package_budgets_and_story_policy() {
+        for count in [65536, 65537] {
+            let source = format!(
+                "<w:p><w:pPr><w:sectPr>{}</w:sectPr></w:pPr></w:p>",
+                " ".repeat(count)
+            );
+            let result = body(&source);
+            assert_eq!(result.is_ok(), count == 65536);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+        for count in [MAX_BLOCKS, MAX_BLOCKS + 1] {
+            let source = "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(count);
+            let result = body(&source);
+            assert_eq!(result.is_ok(), count == MAX_BLOCKS);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+        let good = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>body</w:t></w:r></w:p>";
+        let mut p = fixture(good);
+        p.push(("unused.xml".into(), "<truncated>".into()));
+        assert_eq!(parse(&archive(&p, false)).unwrap_err().exit_code, 2);
+        let refs = format!(
+            "{good}<w:sectPr><w:headerReference w:type=\"default\" r:id=\"h\"/></w:sectPr>"
+        );
+        let p = story_fixture(
+            &refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[(
+                "word/header1.xml",
+                "header",
+                "<w:p><w:r><w:t>private header</w:t></w:r></w:p>",
+            )],
+        );
+        assert_eq!(parse(&archive(&p, false)).unwrap_err().exit_code, 3);
+        let d = parse_with_options(&archive(&p, false), true).unwrap();
+        assert_eq!(d.text, "body");
+        assert_eq!(d.header_footer_stories.unwrap()[0].text, "private header");
+        let hidden = "<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>private header</w:t></w:r></w:p>";
+        let p = story_fixture(
+            &refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[("word/header1.xml", "header", hidden)],
+        );
+        assert!(parse_with_options(&archive(&p, false), true).is_err());
+    }
+
+    #[test]
+    fn real_python_docx_sections_fixture_preserves_body_without_enabling_stories() {
+        let bytes = include_bytes!("../tests/fixtures/python-docx-sections.docx");
+        let d = parse(bytes).unwrap();
+        let stories = parse_with_options(bytes, true).unwrap();
+        assert_eq!(d.text, stories.text);
+        assert_eq!(d.markdown, stories.markdown);
+        assert_eq!(d.blocks.len(), 12);
+        assert!(d.text.starts_with("Before\t雪\u{00a0}\u{2028}<&>"));
+        assert!(d.text.ends_with("Table stays in body order"));
+        assert!(d.layout_breaks.is_empty());
+        assert!(d.header_footer_stories.is_none());
+        assert!(stories.header_footer_stories.unwrap().is_empty());
+    }
+
     #[test]
     fn direct_tab_stops_preserve_text_without_applying_formatting() {
         for val in [

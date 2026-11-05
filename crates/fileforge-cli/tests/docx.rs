@@ -1656,3 +1656,115 @@ fn custom_tab_stops_preserve_tabs_and_fail_before_output_on_late_bad_declaration
         31680
     );
 }
+
+#[test]
+fn body_paragraph_sections_export_body_only_and_fail_before_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sections.docx");
+    std::fs::write(
+        &path,
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-sections.docx"),
+    )
+    .unwrap();
+    let full = json(&run(
+        dir.path(),
+        &["--json", "extract", "sections.docx", "--format", "docx"],
+    ));
+    assert_eq!(full["status"], "success");
+    assert!(full["document"].get("header_footer_stories").is_none());
+    assert!(full["document"]["layout_breaks"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(full["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["message"]
+            .as_str()
+            .unwrap()
+            .contains("section settings are validated and ignored")));
+    for (command, target, key) in [
+        ("extract", "text", "text"),
+        ("extract", "md", "markdown"),
+        ("convert", "html", "html"),
+    ] {
+        let out = run(
+            dir.path(),
+            &[
+                "--json",
+                command,
+                "sections.docx",
+                "--format",
+                "docx",
+                "--to",
+                target,
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let report = json(&out);
+        if target != "html" {
+            assert_eq!(report[key], full["document"][key]);
+        }
+        assert!(report[key]
+            .as_str()
+            .unwrap()
+            .contains("Table stays in body order"));
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["docx_support"]["body_paragraph_sections"]["references"],
+        "unsupported"
+    );
+    assert_eq!(
+        caps["docx_support"]["body_paragraph_sections"]["auxiliary_story_extraction_enabled"],
+        false
+    );
+    for bad in [
+        r#"<w:sectPr r:id="hidden"/>"#,
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#,
+        r#"<w:sectPr><w:type w:val="not-a-section"/></w:sectPr>"#,
+        "<w:sectPr>\u{00a0}</w:sectPr>",
+    ] {
+        let body = format!(
+            "<w:p><w:r><w:t>Do not publish prefix</w:t></w:r></w:p><w:p><w:pPr>{bad}</w:pPr></w:p>"
+        );
+        std::fs::write(&path, fixture(&body)).unwrap();
+        let out = run(
+            dir.path(),
+            &["--json", "extract", "sections.docx", "--format", "docx"],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["document"].is_null());
+        for (command, target) in [("extract", "text"), ("extract", "md"), ("convert", "html")] {
+            let out = run(
+                dir.path(),
+                &[command, "sections.docx", "--format", "docx", "--to", target],
+            );
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            let out = run(
+                dir.path(),
+                &[
+                    "--json",
+                    command,
+                    "sections.docx",
+                    "--format",
+                    "docx",
+                    "--to",
+                    target,
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "not-created",
+                ],
+            );
+            assert!(!out.status.success());
+            assert!(!dir.path().join("not-created").exists());
+        }
+    }
+}

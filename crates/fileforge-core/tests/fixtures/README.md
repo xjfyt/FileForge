@@ -124,3 +124,5 @@ stored TAB/text compatibility, not Word layout or generated leader characters.
 No network, Word rendering or external resources. Optional regeneration script:
 `scripts/generate_docx_tab_stops_fixture.py`. The Rust runtime/tests do not depend
 on python-docx. ZIP timestamps may change when regenerated.
+
+`python-docx-sections.docx` is an original python-docx 1.2.0 public-API fixture with five section start kinds, landscape pages, a negative top margin, first-page layout declarations, body Unicode/TAB/empty paragraphs and a simple table. It has no header/footer parts or references. Regenerate optionally with `python scripts/generate_docx_sections_fixture.py`; source ZIP timestamps are not deterministic, and Python is not a Rust test/runtime dependency.
