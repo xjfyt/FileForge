@@ -103,7 +103,6 @@ struct Matcher<'a> {
     state: usize,
     processed: u64,
     start: u64,
-    suffix: Vec<u8>,
     result_limit: usize,
     total: u64,
     first_omitted: Option<u64>,
@@ -130,7 +129,6 @@ impl<'a> Matcher<'a> {
             state: 0,
             processed: 0,
             start,
-            suffix: Vec::with_capacity(needle.len() - 1),
             result_limit,
             total: 0,
             first_omitted: None,
@@ -169,24 +167,14 @@ impl<'a> Matcher<'a> {
                 self.state = self.prefix[self.state - 1];
             }
         }
-        let keep = self.needle.len() - 1;
-        if bytes.len() >= keep {
-            self.suffix.clear();
-            self.suffix.extend_from_slice(&bytes[bytes.len() - keep..]);
-        } else {
-            self.suffix.extend_from_slice(bytes);
-            if self.suffix.len() > keep {
-                self.suffix.drain(..self.suffix.len() - keep);
-            }
-        }
     }
     fn continuation(&self) -> u64 {
-        let lead = self
-            .suffix
-            .iter()
-            .position(|b| b & 0xc0 != 0x80)
-            .unwrap_or(self.suffix.len());
-        self.start + self.processed - self.suffix.len() as u64 + lead as u64
+        // Any future match crossing this validated end must start in a suffix
+        // equal to a literal prefix. KMP state is the longest such proper prefix;
+        // every shorter candidate is inside it. A valid UTF-8 literal cannot
+        // start on a continuation byte, and feed ends at a scalar boundary.
+        // This cursor may advance farther than the former fixed m-1 suffix.
+        self.start + self.processed - self.state as u64
     }
 }
 fn scan(
@@ -501,5 +489,196 @@ mod tests {
         );
         file.set_len(1).unwrap();
         assert!(unchanged(&before, &file.metadata().unwrap()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod continuation_audit_tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn positions(bytes: &[u8], needle: &[u8], start: usize, end: usize) -> Vec<u64> {
+        bytes[start..end]
+            .windows(needle.len())
+            .enumerate()
+            .filter_map(|(i, window)| (window == needle).then_some((start + i) as u64))
+            .collect()
+    }
+
+    // Independent reproduction of the previous UTF-8-aligned m-1 cursor.
+    fn former_cursor(bytes: &[u8], found: &Search) -> Option<u64> {
+        if found.end_of_file {
+            return None;
+        }
+        let end = found.end_byte as usize;
+        let keep = (found.literal_utf8_bytes - 1).min(end - found.start_byte as usize);
+        let begin = end - keep;
+        let lead = bytes[begin..end]
+            .iter()
+            .position(|b| b & 0xc0 != 0x80)
+            .unwrap_or(keep);
+        Some((begin + lead) as u64)
+    }
+
+    fn walk(
+        bytes: &[u8],
+        literal: &str,
+        initial: usize,
+        window: u64,
+        cap: usize,
+        former: bool,
+    ) -> (Vec<u64>, usize, usize) {
+        let mut offset = initial as u64;
+        let mut hits = Vec::new();
+        let mut calls = 0;
+        let mut read_bytes = 0;
+        loop {
+            let mut input = Cursor::new(bytes);
+            input.set_position(offset);
+            let mut read = 0;
+            let found = scan(
+                &mut input,
+                offset,
+                bytes.len() as u64,
+                window,
+                literal,
+                cap,
+                &mut read,
+            )
+            .unwrap();
+            calls += 1;
+            read_bytes += read;
+            assert!(read as u64 <= window + 3);
+            let expected = positions(
+                bytes,
+                literal.as_bytes(),
+                offset as usize,
+                found.end_byte as usize,
+            );
+            assert_eq!(found.total_matches_in_scan, expected.len() as u64);
+            let listed: Vec<_> = found.matches.iter().map(|m| m.start_byte).collect();
+            assert_eq!(
+                listed,
+                expected.iter().take(cap).copied().collect::<Vec<_>>()
+            );
+            assert_eq!(found.first_omitted_match_start, expected.get(cap).copied());
+            assert_eq!(found.results_truncated, expected.len() > cap);
+            for hit in &found.matches {
+                assert_eq!(hit.end_byte - hit.start_byte, literal.len() as u64);
+            }
+            let old_next = former_cursor(bytes, &found);
+            if let Some(next) = found.next_offset {
+                let end = found.end_byte as usize;
+                let longest = (0..literal.len().min(end - offset as usize + 1))
+                    .rev()
+                    .find(|&n| bytes[end - n..end] == literal.as_bytes()[..n])
+                    .unwrap();
+                assert_eq!(next, (end - longest) as u64);
+                assert!(next >= old_next.unwrap() && next <= found.end_byte);
+                assert!(std::str::from_utf8(bytes)
+                    .unwrap()
+                    .is_char_boundary(next as usize));
+            }
+            hits.extend(listed);
+            let next = found.first_omitted_match_start.or(if former {
+                old_next
+            } else {
+                found.next_offset
+            });
+            if let Some(next) = next {
+                assert!(next > offset);
+                offset = next;
+            } else {
+                break;
+            }
+            assert!(calls <= bytes.len() + 1);
+        }
+        assert_eq!(
+            hits,
+            positions(bytes, literal.as_bytes(), initial, bytes.len())
+        );
+        (hits, calls, read_bytes)
+    }
+
+    fn words(alphabet: &[&str], max_length: usize) -> Vec<String> {
+        let mut result = vec![String::new()];
+        let mut level = vec![String::new()];
+        for _ in 0..max_length {
+            let mut next = Vec::new();
+            for word in &level {
+                for symbol in alphabet {
+                    next.push(format!("{word}{symbol}"));
+                }
+            }
+            result.extend(next.iter().cloned());
+            level = next;
+        }
+        result
+    }
+
+    #[test]
+    fn exhaustive_ascii_and_unicode_cursors_match_former_and_independent_search() {
+        let mut combinations = 0;
+        for (alphabet, source_length, literal_length) in
+            [(vec!["a", "b"], 6, 4), (vec!["a", "雪", "😀"], 4, 3)]
+        {
+            for source in words(&alphabet, source_length) {
+                for literal in words(&alphabet, literal_length)
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                {
+                    for initial in (0..=source.len()).filter(|&n| source.is_char_boundary(n)) {
+                        for extra in [3, 4, 9] {
+                            for cap in [1, 2, 8] {
+                                let window = (literal.len() + extra) as u64;
+                                let old =
+                                    walk(source.as_bytes(), &literal, initial, window, cap, true);
+                                let new =
+                                    walk(source.as_bytes(), &literal, initial, window, cap, false);
+                                assert_eq!(old.0, new.0);
+                                combinations += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("Exhaustive cursor combinations checked: {combinations}");
+    }
+
+    #[test]
+    fn impossible_suffix_advances_but_possible_prefix_is_preserved() {
+        let bytes = vec![b'a'; 8192];
+        for literal in ["Z".repeat(4096), "a".repeat(4095) + "b"] {
+            let old = walk(&bytes, &literal, 0, 4099, 1000, true);
+            let new = walk(&bytes, &literal, 0, 4099, 1000, false);
+            assert_eq!(old.1, 1025);
+            if literal.starts_with('Z') {
+                assert_eq!(new.1, 2);
+                assert_eq!(new.2, bytes.len());
+            } else {
+                assert_eq!((old.1, old.2), (new.1, new.2));
+            }
+        }
+    }
+
+    #[test]
+    fn continuation_byte_initial_offsets_still_fail_closed() {
+        let source = "a雪😀aba雪";
+        for initial in (0..source.len()).filter(|&n| !source.is_char_boundary(n)) {
+            let mut input = Cursor::new(source.as_bytes());
+            input.set_position(initial as u64);
+            let error = scan(
+                &mut input,
+                initial as u64,
+                source.len() as u64,
+                16,
+                "a",
+                1,
+                &mut 0,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "unsupported_encoding");
+        }
     }
 }
