@@ -1862,3 +1862,106 @@ fn spacing_keeps_stored_text_and_rejects_bad_unselected_hidden_slides() {
         true
     );
 }
+
+#[test]
+fn text_hyperlinks_expose_targets_only_in_structured_results_and_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("links.pptx"),
+        include_bytes!("../../fileforge-core/tests/fixtures/python-pptx-text-links.pptx"),
+    )
+    .unwrap();
+    let full = run(
+        dir.path(),
+        &["--json", "extract", "links.pptx", "--format", "pptx"],
+    );
+    assert!(full.status.success());
+    let j = json(&full);
+    assert_eq!(
+        j["presentation"]["slides"][0]["hyperlinks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(j["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["code"] == "pptx_hyperlinks"));
+    assert!(String::from_utf8_lossy(&full.stdout).contains("file:///not-fetched/sample.txt"));
+    for (command, target) in [("extract", "text"), ("convert", "html"), ("convert", "md")] {
+        let raw = run(
+            dir.path(),
+            &[command, "links.pptx", "--format", "pptx", "--to", target],
+        );
+        assert!(raw.status.success());
+        let text = String::from_utf8(raw.stdout).unwrap();
+        assert!(text.contains("Local file label"));
+        for secret in [
+            "example.invalid",
+            "file:///not-fetched",
+            "token=sample",
+            "href=",
+            "src=",
+        ] {
+            assert!(!text.contains(secret));
+        }
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(caps["pptx_support"]["hyperlinks"]["targets_fetched"], false);
+    for suffix in ["image", "oleObject", "audio", "hyperlink"] {
+        let first = shape("safe selected slide");
+        let second = shape("Do not publish partial text")
+            .replace("<a:r>", "<a:r><a:rPr><a:hlinkClick r:id=\"h\"/></a:rPr>");
+        let mut ps = parts(&[(&first, false), (&second, true)]);
+        // The hyperlink case has an unused extra hyperlink relation.
+        let extra = if suffix == "hyperlink" {
+            format!(
+                r#"<Relationship Id="unused" Type="{R}/hyperlink" Target="file:///private" TargetMode="External"/>"#
+            )
+        } else {
+            String::new()
+        };
+        ps.push(("ppt/slides/_rels/slide1.xml.rels".into(), format!(r#"<Relationships xmlns="{REL}"><Relationship Id="h" Type="{R}/{suffix}" Target="https://example.invalid" TargetMode="External"/>{extra}</Relationships>"#)));
+        std::fs::write(dir.path().join("bad.pptx"), archive(&ps)).unwrap();
+        let full = run(
+            dir.path(),
+            &[
+                "--json", "extract", "bad.pptx", "--format", "pptx", "--slides", "1",
+            ],
+        );
+        assert!(!full.status.success());
+        assert!(json(&full)["presentation"].is_null());
+        for (command, target) in [("extract", "text"), ("convert", "html"), ("convert", "md")] {
+            let raw = run(
+                dir.path(),
+                &[
+                    command, "bad.pptx", "--format", "pptx", "--to", target, "--slides", "1",
+                ],
+            );
+            assert!(!raw.status.success());
+            assert!(raw.stdout.is_empty());
+            let out = run(
+                dir.path(),
+                &[
+                    "--json",
+                    command,
+                    "bad.pptx",
+                    "--format",
+                    "pptx",
+                    "--to",
+                    target,
+                    "--slides",
+                    "1",
+                    "--output-root",
+                    dir.path().to_str().unwrap(),
+                    "--output",
+                    "not-created",
+                ],
+            );
+            assert!(!out.status.success());
+            assert!(!dir.path().join("not-created").exists());
+        }
+    }
+}

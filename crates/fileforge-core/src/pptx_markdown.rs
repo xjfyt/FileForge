@@ -120,7 +120,7 @@ pub(crate) fn convert_opened(
     report.engine = "fileforge-pptx-markdown";
     report.fidelity = "slide_local_structure_not_visual_fidelity";
     report.requested_target = Some("md".into());
-    report.warnings.push(Diagnostic { code: "pptx_markdown_subset".into(), message: "Markdown contains generated slide headings, fenced stored paragraphs, GFM tables with generated column labels, and fixed missing-image placeholders in XML storage order, not visual reading order or PowerPoint rendering. Original slide indices, hidden markers and blank slides remain. Master/theme/layout text, styling, bullets, numbering and picture/field-source metadata are omitted; field caches may be stale. Source paragraph fences are length-delimited and table punctuation/control whitespace is entity-encoded for CommonMark/GFM, not arbitrary Markdown engines. Table paragraph separators and CR/LF/TAB are character references, whose visual whitespace may collapse. This prevents accidental Markdown/HTML/link structure, not semantic prompt injection, Unicode spoofing or untrusted instructions: source text remains untrusted data. No decoding, OCR, active source links, embedded resources or external fetching. Selection follows full presentation parsing and source-wide budgets, not a privacy or parsing-budget boundary.".into() });
+    report.warnings.push(Diagnostic { code: "pptx_markdown_subset".into(), message: "Markdown contains generated slide headings, fenced stored paragraphs, GFM tables with generated column labels, and fixed missing-image placeholders in XML storage order, not visual reading order or PowerPoint rendering. Original slide indices, hidden markers and blank slides remain. Master/theme/layout text, styling, bullets, numbering and picture/field-source metadata and hyperlink destinations/spans are omitted; field caches may be stale. Source paragraph fences are length-delimited and table punctuation/control whitespace is entity-encoded for CommonMark/GFM, not arbitrary Markdown engines. Table paragraph separators and CR/LF/TAB are character references, whose visual whitespace may collapse. This prevents accidental Markdown/HTML/link structure, not semantic prompt injection, Unicode spoofing or untrusted instructions: source text remains untrusted data. No decoding, OCR, active source links, embedded resources or external fetching. Selection follows full presentation parsing and source-wide budgets, not a privacy or parsing-budget boundary.".into() });
     let markdown = match extracted.presentation {
         Some(presentation) => match render(&presentation.slides, MAX_OUTPUT_BYTES) {
             Ok(markdown) => Some(markdown),
@@ -149,6 +149,7 @@ mod tests {
             part: "unused".into(),
             hidden,
             cached_fields: vec![],
+            hyperlinks: vec![],
             blocks,
         }
     }

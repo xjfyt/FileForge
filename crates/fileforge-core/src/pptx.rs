@@ -8,6 +8,9 @@ use std::{
     time::Instant,
 };
 use xlsx::{ContentTypes, Node};
+mod links;
+pub use links::Hyperlink;
+use links::Links;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_SLIDES: usize = 256;
@@ -19,6 +22,8 @@ pub const MAX_CACHED_FIELDS: usize = 10_000;
 pub const MAX_TABLE_CELLS: usize = 10_000;
 pub const MAX_RELATIONSHIPS: usize = 4096;
 pub const MAX_RELATIONSHIP_BYTES: usize = 1024 * 1024;
+pub const MAX_HYPERLINKS: usize = 10_000;
+pub const MAX_HYPERLINK_METADATA_BYTES: usize = 1024 * 1024;
 pub const MAX_PICTURE_METADATA_BYTES: usize = 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_XML_NODES: usize = 250_000;
@@ -65,6 +70,7 @@ pub struct Slide {
     pub hidden: bool,
     pub blocks: Vec<Block>,
     pub cached_fields: Vec<CachedField>,
+    pub hyperlinks: Vec<Hyperlink>,
 }
 /// Untrusted stored field results, never evaluated or refreshed.
 /// Spans are UTF-8 bytes in the slide-local indexed paragraph.
@@ -123,6 +129,8 @@ struct Budget {
     xml_bytes: usize,
     pictures: usize,
     picture_metadata_bytes: usize,
+    hyperlinks: usize,
+    hyperlink_metadata_bytes: usize,
     field_ids: BTreeSet<String>,
     fields: Vec<CachedField>,
     slide_paragraph_start: usize,
@@ -517,7 +525,7 @@ fn paragraph_spacing(n: &Node) -> Result<(), Error> {
     }
     Ok(())
 }
-fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
+fn paragraph(n: &Node, b: &mut Budget, links: &mut Links<'_>) -> Result<String, Error> {
     charge(&mut b.paragraphs, 1, MAX_PARAGRAPHS)?;
     only(n, A, &["pPr", "r", "br", "fld", "endParaRPr"])?;
     unique(n, A, "pPr")?;
@@ -529,10 +537,10 @@ fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
             "endParaRPr" => decoration(c)?,
             "r" => {
                 only(c, A, &["rPr", "t"])?;
-                if let Some(p) = unique(c, A, "rPr")? {
-                    decoration(p)?;
-                }
                 let t = scalar(required(c, A, "t")?)?;
+                if let Some(p) = unique(c, A, "rPr")? {
+                    links.run_properties(p, b, text.len(), t.len())?;
+                }
                 charge(&mut b.text, t.len(), MAX_OUTPUT_BYTES)?;
                 append(&mut text, t)?;
             }
@@ -628,7 +636,7 @@ fn paragraph(n: &Node, b: &mut Budget) -> Result<String, Error> {
     }
     Ok(text)
 }
-fn text_body(n: &Node, b: &mut Budget) -> Result<Vec<String>, Error> {
+fn text_body(n: &Node, b: &mut Budget, links: &mut Links<'_>) -> Result<Vec<String>, Error> {
     only(n, A, &["bodyPr", "lstStyle", "p"])?;
     props(required(n, A, "bodyPr")?)?;
     if let Some(s) = unique(n, A, "lstStyle")? {
@@ -647,7 +655,7 @@ fn text_body(n: &Node, b: &mut Budget) -> Result<Vec<String>, Error> {
     let mut result = Vec::new();
     for p in &n.children {
         if p.is(A, "p") {
-            result.push(paragraph(p, b)?);
+            result.push(paragraph(p, b, links)?);
         }
     }
     if result.is_empty() {
@@ -662,7 +670,7 @@ fn nonvisual(n: &Node, names: &[&str]) -> Result<(), Error> {
     }
     Ok(())
 }
-fn table(n: &Node, b: &mut Budget) -> Result<Block, Error> {
+fn table(n: &Node, b: &mut Budget, links: &mut Links<'_>) -> Result<Block, Error> {
     only(n, A, &["tblPr", "tblGrid", "tr"])?;
     if let Some(p) = unique(n, A, "tblPr")? {
         structural(p)?;
@@ -711,7 +719,7 @@ fn table(n: &Node, b: &mut Budget) -> Result<Block, Error> {
             if let Some(p) = unique(c, A, "tcPr")? {
                 props(p)?;
             }
-            cells.push(text_body(required(c, A, "txBody")?, b)?);
+            cells.push(text_body(required(c, A, "txBody")?, b, links)?);
         }
         rows.push(cells);
     }
@@ -853,6 +861,7 @@ fn shapes(
     b: &mut Budget,
     blocks: &mut Vec<Block>,
     pictures: &mut Pictures<'_>,
+    links: &mut Links<'_>,
 ) -> Result<(), Error> {
     only(
         n,
@@ -877,7 +886,7 @@ fn shapes(
             "nvGrpSpPr" | "grpSpPr" => (),
             "grpSp" => {
                 charge(&mut b.shapes, 1, MAX_SHAPES)?;
-                shapes(s, b, blocks, pictures)?;
+                shapes(s, b, blocks, pictures, links)?;
             }
             "sp" => {
                 charge(&mut b.shapes, 1, MAX_SHAPES)?;
@@ -888,7 +897,7 @@ fn shapes(
                     props(p)?;
                 }
                 if let Some(t) = unique(s, P, "txBody")? {
-                    for text in text_body(t, b)? {
+                    for text in text_body(t, b, links)? {
                         blocks.push(Block::Paragraph { text });
                     }
                 }
@@ -930,7 +939,7 @@ fn shapes(
                     return Err(unsupported("Only simple table graphics are supported; charts and diagrams are unsupported"));
                 }
                 only(d, A, &["tbl"])?;
-                blocks.push(table(required(d, A, "tbl")?, b)?);
+                blocks.push(table(required(d, A, "tbl")?, b, links)?);
             }
             _ => return Err(invalid()),
         }
@@ -941,11 +950,13 @@ fn shapes(
 struct Relation {
     kind: String,
     target: String,
+    external: bool,
 }
 fn relationships(
     n: &Node,
     base: &str,
     parts: &BTreeMap<String, Vec<u8>>,
+    allow_text_hyperlinks: bool,
     b: &mut Budget,
 ) -> Result<BTreeMap<String, Relation>, Error> {
     if !n.is(REL, "Relationships") {
@@ -958,20 +969,29 @@ fn relationships(
         if !r.children.is_empty() {
             return Err(invalid());
         }
-        if r.attr("TargetMode").is_some_and(|s| s != "Internal") {
-            return Err(unsupported(
-                "External PPTX relationships are unsupported and never fetched",
-            ));
-        }
         let id = r.required("Id").map_err(mapped)?;
         let kind = r.required("Type").map_err(mapped)?;
-        if id.is_empty() || kind.is_empty() {
+        let raw = r.required("Target").map_err(mapped)?;
+        if id.is_empty() || kind.is_empty() || raw.is_empty() {
             return Err(invalid());
         }
-        let target = xlsx::resolve(base, r.required("Target").map_err(mapped)?).map_err(mapped)?;
-        if !parts.contains_key(&target) {
-            return Err(invalid());
-        }
+        let external = r.attr("TargetMode") == Some("External");
+        let target = match r.attr("TargetMode").unwrap_or("Internal") {
+            "External" if allow_text_hyperlinks && kind == format!("{R}/hyperlink") => {
+                // Newly admitted relationships get strict syntax checks. The
+                // raw target is data, never a package path or network request.
+                if !n.attrs.is_empty() || r.attrs.keys().any(|(ns, key)| !ns.is_empty() || !["Id", "Type", "Target", "TargetMode"].contains(&key.as_str())) {
+                    return Err(unsupported("Unsupported hyperlink relationship attributes"));
+                }
+                raw.to_owned()
+            }
+            "Internal" if kind != format!("{R}/hyperlink") => {
+                let target = xlsx::resolve(base, raw).map_err(mapped)?;
+                if !parts.contains_key(&target) { return Err(invalid()); }
+                target
+            }
+            _ => return Err(unsupported("Only slide-local inert external text hyperlinks are supported; other external relationships and internal hyperlinks are unsupported and never fetched")),
+        };
         charge(&mut b.relations, 1, MAX_RELATIONSHIPS)?;
         charge(
             &mut b.relation_bytes,
@@ -984,6 +1004,7 @@ fn relationships(
                 Relation {
                     kind: kind.into(),
                     target,
+                    external,
                 },
             )
             .is_some()
@@ -999,7 +1020,7 @@ fn related<'a>(
     kind: &str,
 ) -> Result<&'a str, Error> {
     let r = rels.get(id).ok_or_else(invalid)?;
-    if r.kind != format!("{R}/{kind}") {
+    if r.external || r.kind != format!("{R}/{kind}") {
         return Err(invalid());
     }
     Ok(&r.target)
@@ -1043,7 +1064,12 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
                 }
                 (source, base.into())
             };
-            graph.insert(source, relationships(n, &base, parts, &mut b)?);
+            let allow_text_hyperlinks = types.get(&source).map(String::as_str) == Some(SLIDE_TYPE)
+                && xml.get(&source).is_some_and(|node| node.is(P, "sld"));
+            graph.insert(
+                source,
+                relationships(n, &base, parts, allow_text_hyperlinks, &mut b)?,
+            );
         }
     }
     let roots = graph.get("").ok_or_else(invalid)?;
@@ -1175,12 +1201,15 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
             content_types: &content_types,
             used: BTreeSet::new(),
         };
+        let mut links = Links::new(graph.get(target));
         shapes(
             required(common, P, "spTree")?,
             &mut b,
             &mut blocks,
             &mut pictures,
+            &mut links,
         )?;
+        links.finish()?;
         if let Some(relations) = pictures.relations {
             if relations
                 .iter()
@@ -1198,6 +1227,7 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
             hidden: !boolean(slide, "show", true)?,
             blocks,
             cached_fields: std::mem::take(&mut b.fields),
+            hyperlinks: links.items,
         });
     }
     // Closed relationship classes. Layout/master/theme payloads are metadata only;
@@ -1222,6 +1252,7 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
                 })
             } else if targets.contains(source) {
                 matches!(suffix, Some("slideLayout" | "image"))
+                    || (suffix == Some("hyperlink") && r.external)
             } else {
                 match types.get(source).map(String::as_str) {
                     Some(LAYOUT_TYPE) => {
@@ -1449,7 +1480,8 @@ pub(crate) fn extract_opened(
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
-            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images and external links are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            report.warnings.push(Diagnostic { code: "pptx_hyperlinks".into(), message: "Supported slide-local text-run click targets are untrusted inert metadata in structured slide reports only. Targets may contain private paths, credentials or tokens; review before sharing reports or logs. They are never opened, fetched, executed, safety-checked or emitted as active links. Text/HTML/Markdown preserve labels only and omit destinations. A target string is not authorization to access it or evidence that it is a safe URL. Internal navigation, shape/picture/field/rollover links and other external relationships are unsupported.".into() });
             if p.selection.is_some() {
                 report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
             }
@@ -1534,6 +1566,228 @@ mod tests {
         assert!(s.contains(from));
         *s = s.replace(from, to);
     }
+    fn link_parts(body: &str, relationships: &str) -> Vec<(String, String)> {
+        let mut p = parts(&[(body, false)]);
+        p.push((
+            "ppt/slides/_rels/slide1.xml.rels".into(),
+            format!(r#"<Relationships xmlns="{REL}">{relationships}</Relationships>"#),
+        ));
+        p
+    }
+    fn link_rel(id: &str, target: &str) -> String {
+        format!(
+            r#"<Relationship Id="{id}" Type="{R}/hyperlink" Target="{target}" TargetMode="External"/>"#
+        )
+    }
+    fn linked_shape(text: &str, id: &str) -> String {
+        shape(text).replace(
+            "<a:r>",
+            &format!(r#"<a:r><a:rPr><a:hlinkClick r:id="{id}"/></a:rPr>"#),
+        )
+    }
+    #[test]
+    fn text_hyperlinks_are_inert_metadata_with_exact_slide_local_utf8_spans() {
+        let link = linked_shape("雪&#160;&#x2028;&lt;&amp;&gt;", "h");
+        let body = link.replace(
+            "<a:r><a:rPr>",
+            "<a:r><a:t>prefix</a:t></a:r><a:br/><a:r><a:rPr>",
+        );
+        for target in [
+            "https://example.invalid/?token=secret",
+            "mailto:a@example.invalid",
+            "file:///tmp/never-open",
+            "../local/never-open",
+            "javascript:alert(1)",
+            "data:text/html,not-executed",
+        ] {
+            let p = parse(&archive(&link_parts(&body, &link_rel("h", target)))).unwrap();
+            let slide = &p.slides[0];
+            let h = &slide.hyperlinks[0];
+            assert_eq!((h.paragraph_index, h.start_byte, h.end_byte), (0, 7, 18));
+            assert_eq!(h.target, target);
+            assert_eq!(h.target_mode, "External");
+            assert_eq!(h.relationship_id, "h");
+            assert_eq!(p.text, "[Slide 1]\nprefix\n雪\u{a0}\u{2028}<&>\n");
+            assert!(!p.text.contains(target));
+        }
+        let body = linked_shape("", "h");
+        let p = parse(&archive(&link_parts(&body, &link_rel("h", "not a URL")))).unwrap();
+        assert_eq!(
+            (
+                p.slides[0].hyperlinks[0].start_byte,
+                p.slides[0].hyperlinks[0].end_byte
+            ),
+            (0, 0)
+        );
+    }
+    #[test]
+    fn text_hyperlinks_fail_closed_for_actions_references_and_wrong_contexts() {
+        let good = linked_shape("label", "h");
+        let good_node = r#"<a:hlinkClick r:id="h"/>"#;
+        for replacement in [
+            "<a:hlinkClick/>",
+            r#"<a:hlinkClick r:id=""/>"#,
+            r#"<a:hlinkClick r:id="missing"/>"#,
+            r#"<a:hlinkClick r:id="h" tooltip="private"/>"#,
+            r#"<a:hlinkClick r:id="h" action="ppaction://hlinkshowjump?jump=nextslide"/>"#,
+            r#"<a:hlinkClick r:id="h" history="true"/>"#,
+            r#"<a:hlinkClick r:id="h"><a:snd r:embed="h"/></a:hlinkClick>"#,
+            r#"<a:hlinkClick r:id="h"><a:extLst/></a:hlinkClick>"#,
+            "<a:hlinkClick r:id=\"h\">\u{a0}</a:hlinkClick>",
+            r#"<a:hlinkClick r:id="h"><![CDATA[hidden]]></a:hlinkClick>"#,
+            r#"<a:hlinkClick r:id="h"/><a:hlinkClick r:id="h"/>"#,
+            r#"<a:hlinkMouseOver r:id="h"/>"#,
+            r#"<x:hlinkClick xmlns:x="urn:spoof" r:id="h"/>"#,
+        ] {
+            assert!(
+                parse(&archive(&link_parts(
+                    &good.replace(good_node, replacement),
+                    &link_rel("h", "https://example.invalid")
+                )))
+                .is_err(),
+                "{replacement}"
+            );
+        }
+        for body in [
+            shape("text").replace(
+                "<a:p>",
+                &format!("<a:p><a:pPr><a:defRPr>{good_node}</a:defRPr></a:pPr>"),
+            ),
+            shape("text").replace(
+                "</a:p>",
+                &format!("<a:endParaRPr>{good_node}</a:endParaRPr></a:p>"),
+            ),
+            shape("text").replace(
+                "<a:r>",
+                &format!("<a:br><a:rPr>{good_node}</a:rPr></a:br><a:r>"),
+            ),
+            shape("text").replace(
+                "name=\"Text\"/>",
+                &format!("name=\"Text\">{good_node}</p:cNvPr>"),
+            ),
+            shape("text").replace(
+                "</a:r>",
+                &format!(
+                    "</a:r>{}",
+                    field(1, "slidenum", "1")
+                        .replace("<a:t>", &format!("<a:rPr>{good_node}</a:rPr><a:t>"))
+                ),
+            ),
+        ] {
+            assert!(parse(&archive(&link_parts(
+                &body,
+                &link_rel("h", "https://example.invalid")
+            )))
+            .is_err());
+        }
+        for relationship in [
+            link_rel("h", "https://example.invalid")
+                + &link_rel("unused", "https://example.invalid"),
+            link_rel("h", "https://example.invalid").replace("/hyperlink", "/image"),
+            link_rel("h", "../presentation.xml").replace("External", "Internal"),
+            link_rel("h", "https://example.invalid").replace(" TargetMode=\"External\"", ""),
+            link_rel("h", "https://example.invalid").replace(" Id=", " unknown=\"private\" Id="),
+            link_rel("h", "https://example.invalid") + &link_rel("h", "https://other.invalid"),
+        ] {
+            assert!(
+                parse(&archive(&link_parts(&good, &relationship))).is_err(),
+                "{relationship}"
+            );
+        }
+        // A valid link never masks an unrelated external relationship.
+        let mixed = link_rel("h", "https://example.invalid")
+            + &link_rel("image", "file:///secret").replace("/hyperlink", "/image");
+        assert!(parse(&archive(&link_parts(&good, &mixed))).is_err());
+    }
+    #[test]
+    fn text_hyperlink_budgets_are_global_and_count_every_occurrence() {
+        let run = r#"<a:r><a:rPr><a:hlinkClick r:id="h"/></a:rPr><a:t/></a:r>"#;
+        for count in [MAX_HYPERLINKS, MAX_HYPERLINKS + 1] {
+            let body = shape("").replace("<a:r><a:t></a:t></a:r>", &run.repeat(count));
+            let result = parse(&archive(&link_parts(
+                &body,
+                &link_rel("h", "https://x.invalid"),
+            )));
+            assert_eq!(result.is_ok(), count == MAX_HYPERLINKS);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+        // The occurrence budget is global, including a hidden later slide.
+        for extra in [0, 1] {
+            let first = shape("").replace("<a:r><a:t></a:t></a:r>", &run.repeat(5000));
+            let second = shape("").replace("<a:r><a:t></a:t></a:r>", &run.repeat(5000 + extra));
+            let mut ps = parts(&[(&first, false), (&second, true)]);
+            for number in [1, 2] {
+                ps.push((
+                    format!("ppt/slides/_rels/slide{number}.xml.rels"),
+                    format!(
+                        r#"<Relationships xmlns="{REL}">{}</Relationships>"#,
+                        link_rel("h", "https://x.invalid")
+                    ),
+                ));
+            }
+            let result = parse(&archive(&ps));
+            assert_eq!(result.is_ok(), extra == 0);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+        // 16 occurrences * (one ID byte + 65527 target bytes + 8 mode bytes).
+        for extra in [0, 1] {
+            let target = "x".repeat(65527);
+            let body = shape("").replace(
+                "<a:r><a:t></a:t></a:r>",
+                &(run.repeat(15) + &run.replace("\"h\"", "\"j\"")),
+            );
+            let rels = link_rel("h", &target) + &link_rel("j", &(target + &"x".repeat(extra)));
+            let result = parse(&archive(&link_parts(&body, &rels)));
+            assert_eq!(result.is_ok(), extra == 0);
+            if let Err(e) = result {
+                assert_eq!(e.exit_code, 4);
+            }
+        }
+    }
+    #[test]
+    fn real_text_hyperlink_fixture_and_hidden_unselected_guards() {
+        let p = parse(include_bytes!(
+            "../tests/fixtures/python-pptx-text-links.pptx"
+        ))
+        .unwrap();
+        assert_eq!(p.slides[0].hyperlinks.len(), 3);
+        assert_eq!(p.slides[1].hyperlinks.len(), 1);
+        assert_eq!(p.slides[0].hyperlinks[2].paragraph_index, 2);
+        assert_eq!(p.slides[1].hyperlinks[0].paragraph_index, 0);
+        assert!(!p.text.contains("example.invalid"));
+        let body = linked_shape("hidden link", "h");
+        let mut ps = parts(&[(&shape("selected"), false), (&body, true)]);
+        ps.push((
+            "ppt/slides/_rels/slide1.xml.rels".into(),
+            format!(
+                r#"<Relationships xmlns="{REL}">{}</Relationships>"#,
+                link_rel("h", "https://example.invalid")
+            ),
+        ));
+        let full = parse(&archive(&ps)).unwrap();
+        assert!(full.slides[1].hidden);
+        assert_eq!(full.slides[1].hyperlinks.len(), 1);
+        let selected = select(
+            full,
+            &Selection {
+                slides: Some("1".into()),
+            },
+        )
+        .unwrap();
+        assert!(selected.slides[0].hyperlinks.is_empty());
+        replace(
+            &mut ps,
+            "ppt/slides/slide1.xml",
+            "<a:hlinkClick ",
+            "<a:hlinkClick action=\"evil\" ",
+        );
+        assert!(parse(&archive(&ps)).is_err());
+    }
+
     #[test]
     fn python_pptx_paragraph_spacing_fixture_keeps_stored_text() {
         let p = parse(include_bytes!(

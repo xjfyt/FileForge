@@ -126,3 +126,5 @@ No network, Word rendering or external resources. Optional regeneration script:
 on python-docx. ZIP timestamps may change when regenerated.
 
 `python-docx-sections.docx` is an original python-docx 1.2.0 public-API fixture with five section start kinds, landscape pages, a negative top margin, first-page layout declarations, body Unicode/TAB/empty paragraphs and a simple table. It has no header/footer parts or references. Regenerate optionally with `python scripts/generate_docx_sections_fixture.py`; source ZIP timestamps are not deterministic, and Python is not a Rust test/runtime dependency.
+
+`python-pptx-text-links.pptx` is original public-API output from python-pptx 1.0.2. It contains Unicode/empty/mixed linked text, a table-cell link and a second-slide local-file target string that is never accessed. All addresses are synthetic; `.invalid` domains are reserved. Regenerate optionally with `python scripts/generate_pptx_text_links_fixture.py`; ZIP timestamps are not stable, and Python is not a Rust runtime/test dependency.

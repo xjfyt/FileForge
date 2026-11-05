@@ -166,7 +166,7 @@ Windows 输出源码测试覆盖 local-NTFS 发布/暂存链接寿命、独占�
 
 ## 十四、PPTX 本地文本子集检查
 
-运行 `cargo test --locked -p fileforge-core pptx` 和 `cargo test --locked -p fileforge-cli --test pptx`。检查 presentation 关系顺序（不按文件名排序）、空白/隐藏页、局部段落/矩形表格、母版/版式文字不注入、动态字段/对象/外部关系拒绝、预算和后页失败不返回部分结果。烟测不等于复杂幻灯片兼容性或视觉提取认证，完整语义见[PPTX 契约](pptx-extraction.md)。新提交仍须独立完成原生 CI 验证。
+运行 `cargo test --locked -p fileforge-core pptx` 和 `cargo test --locked -p fileforge-cli --test pptx`。检查 presentation 关系顺序（不按文件名排序）、空白/隐藏页、局部段落/矩形表格、母版/版式文字不注入、不支持的字段/对象/外部关系拒绝、预算和后页失败不返回部分结果。普通 text-run 外部 hyperlink 仅作惰性目标元数据；另检查 UTF-8 span/空标签/表格、目标不进入 text/HTML/MD、无访问或执行、混合关系和隐藏/未选页全量准入、跨页次数及复制字节预算。烟测不等于复杂幻灯片兼容性或视觉提取认证，完整语义见[PPTX 契约](pptx-extraction.md)。新提交仍须独立完成原生 CI 验证。
 
 PPTX 图片引用专项检查内部 PNG/JPEG 声明、组/隐藏页顺序、未信任 alt/name 不进入 text、固定标记的来源歧义、错误/外部/未使用关系与扩展拒绝、元数据预算。有效小 PNG fixture 仅检查引用保留；无效图片载荷仍可返回引用的负例明确证明未进行图片验证/解码，不能作为图像兼容性通过证据。
 

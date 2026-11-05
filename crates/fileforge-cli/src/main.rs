@@ -539,6 +539,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "max_json_bytes":docx::MAX_JSON_BYTES,
                 "optional_file_output":{"paired_flags":["--output-root","--output"],"requires_to":true,"content_in_report":false,"metadata_field":"conversion","digest_field":"publication.sha256","policy":"same_as_file_publication"}
             });
+            value["pptx_support"]["hyperlinks"] = json!({"metadata":"slides[].hyperlinks","context":"direct_slide_local_text_run_click_only","relationship_type":"hyperlink","target_mode":"External","targets":"untrusted_inert_raw_strings_may_contain_secrets","targets_fetched":false,"targets_executed":false,"url_safety_checked":false,"active_output_links":false,"target_metadata_in_text_html_markdown":false,"unused_relationships":"rejected","internal_navigation":"unsupported","max_occurrences":pptx::MAX_HYPERLINKS,"max_copied_metadata_bytes":pptx::MAX_HYPERLINK_METADATA_BYTES,"budgets_before_slide_selection":true});
             value["pptx_cached_fields"] = json!({
                 "scope": "slide_local_stored_cache_only", "types": ["slidenum", "datetime1", "datetime2", "datetime3", "datetime4", "datetime5", "datetime6", "datetime7", "datetime8", "datetime9", "datetime10", "datetime11", "datetime12", "datetime13"],
                 "metadata": "slides[].cached_fields", "max_occurrences": pptx::MAX_CACHED_FIELDS,
@@ -561,7 +562,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "representation":"slide_local_stored_text_and_generated_markers",
                 "includes_hidden_and_blank_slides":true,"rendering_performed":false,
                 "complete_presentation_content":false,"markdown_supported":false,
-                "omitted_metadata":["structured_slides","paragraph_and_table_blocks","picture_references","picture_names_titles_and_alt_descriptions","cached_fields"],
+                "omitted_metadata":["structured_slides","paragraph_and_table_blocks","picture_references","picture_names_titles_and_alt_descriptions","cached_fields","hyperlink_targets_and_spans"],
                 "plain_text_markers":"generated_slide_and_picture_markers_not_picture_alt_text",
                 "raw_stdout":"exact_utf8_artifact_bytes","raw_warnings_and_digest":"stderr",
                 "json_fields":{"target":"output_format","text":"text","digest":"output_sha256"},
@@ -1819,7 +1820,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             if result.presentation.is_some() {
                 result.report.warnings.push(fileforge_core::Diagnostic {
                     code: "pptx_selected_representation".into(),
-                    message: "Selected output includes only slide-local stored text and generated slide/picture markers. Structured slide, paragraph/table and picture-reference metadata (including untrusted names, titles and alt descriptions) are omitted; use extraction without --to for those metadata. Cached-field source metadata is also omitted; included field text may be stale or arbitrary and is never refreshed. Hidden and blank slides remain included. This is not PowerPoint rendering or complete presentation content.".into(),
+                    message: "Selected output includes only slide-local stored text and generated slide/picture markers. Structured slide, paragraph/table and picture-reference metadata (including untrusted names, titles and alt descriptions) are omitted; use extraction without --to for those metadata. Hyperlink destinations/spans and cached-field source metadata are also omitted; included field text may be stale or arbitrary and is never refreshed. Hidden and blank slides remain included. This is not PowerPoint rendering or complete presentation content.".into(),
                 });
             }
             let content = result

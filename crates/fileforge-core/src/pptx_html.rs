@@ -55,7 +55,7 @@ pub(crate) fn convert_opened(
     report.engine = "fileforge-pptx-html";
     report.fidelity = "slide_local_structure_not_visual_fidelity";
     report.requested_target = Some("html".into());
-    report.warnings.push(Diagnostic { code: "pptx_html_subset".into(), message: "Offline HTML contains generated slide headings, stored slide-local paragraphs/tables in XML order and fixed missing-image placeholders, not PowerPoint rendering or visual reading order. Original source indices, blank slides and explicit hidden-slide markers are retained. Master/theme/layout text, position, styling, effects, bullets and numbering are not restored; picture names, alt text, paths and field-source metadata are omitted. Stored field caches may be stale and are not refreshed. No image decoding, OCR, active links, embedded resources or external fetches. Selection filters output after full presentation parsing and source-wide budgets, and is not a privacy boundary. Browser text layout may differ; this is not Unicode sanitization.".into() });
+    report.warnings.push(Diagnostic { code: "pptx_html_subset".into(), message: "Offline HTML contains generated slide headings, stored slide-local paragraphs/tables in XML order and fixed missing-image placeholders, not PowerPoint rendering or visual reading order. Original source indices, blank slides and explicit hidden-slide markers are retained. Master/theme/layout text, position, styling, effects, bullets and numbering are not restored; picture names, alt text, paths and field-source metadata and hyperlink destinations/spans are omitted. Stored field caches may be stale and are not refreshed. No image decoding, OCR, active links, embedded resources or external fetches. Selection filters output after full presentation parsing and source-wide budgets, and is not a privacy boundary. Browser text layout may differ; this is not Unicode sanitization.".into() });
     let html = match extracted.presentation {
         Some(presentation) => match render(&presentation.slides, MAX_HTML_BYTES) {
             Ok(html) => Some(html),
@@ -86,6 +86,7 @@ mod tests {
                 part: "unused".into(),
                 hidden: true,
                 cached_fields: vec![],
+                hyperlinks: vec![],
                 blocks: vec![pptx::Block::Paragraph {
                     text: "雪😀<script>\r\n\t&".into(),
                 }],
@@ -96,6 +97,7 @@ mod tests {
                 part: "unused".into(),
                 hidden: false,
                 cached_fields: vec![],
+                hyperlinks: vec![],
                 blocks: vec![],
             },
         ];

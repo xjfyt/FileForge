@@ -37,12 +37,34 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slid
 - 间距声明只校验后忽略，不生成空行、不改变段落文字/次序，不恢复视觉间距或继承；所有输出继续附带格式丢失警告。容器/值中的非 XML 空白文本、未知子元素/属性、关系属性、嵌套内容和扩展均拒绝；其他上下文不会因同名元素获准。原有全篇输入、ZIP/XML、文字、段落、形状和输出预算不变，隐藏/未选页同样先检查。母版/版式仍维持原来的省略范围，不新增格式求解。
 
 整数范围和单选结构参考 [Microsoft Open XML SDK 的 SpacingPoints/SpacingPercent schema 定义](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_drawingml_2006_main.json)，单位参考 [Microsoft 的 spcPts 说明](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.drawing.spacingpoints?view=openxml-3.0.1) 和 [python-pptx 的段落间距与 schema 摘录](https://github.com/scanny/python-pptx/blob/master/docs/dev/analysis/txt-para-spacing.rst)。
-- 图片内容提取/OCR、图表、SmartArt/图示、音视频、OLE/嵌入对象、内容部件、不支持的字段类型或缺少缓存的 `a:fld`、备注、批注、超链接和外部关系不支持。
+- 图片内容提取/OCR、图表、SmartArt/图示、音视频、OLE/嵌入对象、内容部件、不支持的字段类型或缺少缓存的 `a:fld`、备注、批注、不受支持上下文/动作的超链接和其他外部关系不支持。
 - 合并或不规则表格、AlternateContent、未知 graphic frame、超出子集的形状/格式/关系拒绝。Strict、宏启用、加密、ZIP64 和不支持的压缩/XML 特性拒绝。
 
-所有外部关系均拒绝且不访问目标。主文档允许有限的幻灯片、母版及属性/主题/表格样式/打印设置关系；slide 接受 slideLayout 和受支持图片实际使用的内部 image 关系，未使用的局部 image 关系拒绝。版式/母版/主题内部的有限图像关系可作为被省略的辅助资源接受，不表示解码图片或提取其像素内容。包缩略图同样不输出。
+仅下述实际使用的幻灯片本地文字超链接可保留外部目标字符串；其他外部关系均拒绝，所有目标都不访问。主文档允许有限的幻灯片、母版及属性/主题/表格样式/打印设置关系；slide 接受 slideLayout 和受支持图片实际使用的内部 image 关系，未使用的局部 image/hyperlink 关系拒绝。版式/母版/主题内部的有限图像关系可作为被省略的辅助资源接受，不表示解码图片或提取其像素内容。包缩略图同样不输出。
 
 **整体成功或整体失败。** 任意受检局部内容或关系超出子集，即使先前幻灯片已解析，也不返回部分 presentation。母版/版式被省略且不完整语义验证，是明确的支持范围，不应误读为全包所有内容均已验证。
+
+## 幻灯片本地文字超链接：只保存不可信元数据
+
+普通 `a:r/a:rPr/a:hlinkClick` 现可引用本幻灯片关系文件中的外部 hyperlink，以保留文字标签并返回惰性来源元数据。这是默认有限子集的明确兼容扩展：以前因普通文字链接失败的文件可以成功，但并未加入网络访问、动作执行或实时链接输出。
+
+- 仅支持普通 run，包括形状、组内形状和简单表格的实际局部段落。`hlinkClick` 在此直接 `rPr` 内至多一次，必须为空叶节点，只允许非空 `r:id`；结构文字仅允许 XML 空白。未知/额外属性、tooltip、action、history、声音、扩展、嵌套文本、命名空间伪装和重复声明均拒绝。这是窄子集，不表示这些其他属性在 OOXML 中均非法。
+- 关系 ID 必须存在且唯一，类型精确为 Office `hyperlink`，TargetMode 显式为 `External`，Target 非空。只在实际 presentation 引用的正常 slide 本地允许；母版、版式、主题、备注、主 presentation 和包根不因其声明为 hyperlink 而被放行。所有新增外部关系和关系容器有严格属性白名单，未被受支持文字 run 使用的 hyperlink 整体拒绝。
+- 内部包/幻灯片跳转、shape/picture 链接、字段和换行/段落结束属性中的链接、列表/默认样式链接、mouseover、action/snd/extLst 仍拒绝。外部图片、媒体、OLE、模板等其他关系仍拒绝；混入一个受支持链接不改变这些拒绝策略。不使用删除关系或跳过子树的方式获得部分成功。
+
+结构化完整结果的每个 `slides[]` 新增 `hyperlinks` 数组，无链接时为 `[]`；每个条目包含：
+
+- `paragraph_index`：本幻灯片从 0 起的段落序号，含空段落、组内段落和表格单元格段落，顺序与现有遍历相同，不是 blocks 索引。
+- `start_byte/end_byte`：标签所在段落 text 的 UTF-8 半开字节区间，允许空标签的相等偏移；不是 UTF-16/字符位置、整篇 text 偏移或视觉坐标。
+- `relationship_id`、`target`、`target_mode`：原关系 ID、XML 解码后的原目标字符串、固定 `External`。不做路径解析、URL 规范化、scheme 安全检查、目标存在检查、访问或执行。多个 run 引用同一关系时逐次记录，不合并不同 span。
+
+**目标可能包含私密信息，而且不是安全 URL。** 本地路径、查询令牌、凭据、mailto 地址或危险 scheme 的字符串都可能作为源数据出现在完整 JSON/非 JSON 结构报告，以及下游复制的 Agent 上下文和日志中，不脱敏。成功提取不证明目的地安全或授权 Agent 访问它；不得直接自动点击、下载或执行。分享报告前审查元数据。新增 `pptx_hyperlinks` 警告明确此风险。目标本身没有被跟随，本地文件内容和远程资源也不会被读取。
+
+text、HTML、Markdown 和相应文件/verify 路线只使用原标签文字，省略目标与 span 目录，不生成 href、src 或 Markdown 活动链接。标签本身仍可能包含敏感信息或原本就是 URL，因此省略目录不是脱敏。转换保留的文本和字节不等于源链接语义、点击行为、继承样式或 PowerPoint 视觉效果；相关警告明确目标信息损失。
+
+**先检查完整输入，后筛选输出。** 隐藏和未选页的链接、所有关系、实际文字及原有预算都先检查。全篇最多 10000 次链接引用，独立累计最多 1 MiB 元数据，逐次计 ID、Target 和 `External` 的 UTF-8 字节；重复引用仍重复计量。两个上限跨页共享，不因 `--slides` 或选择 text 而重置。原有全包关系 4096 条/1 MiB、输入/解压/XML 树/形状/段落/文字和最终报告预算保持不变。元数据先按全源准入，所以小输出也不能绕过超限或未选页错误。
+
+JSON 字段为加法变化；公开 Rust `Slide` 新增字段，外部结构字面量调用方需更新。不完整校验旧格式父属性或整个 OOXML schema，非链接的原有支持范围不因此扩大。生产器的常规 run API 与上下文结构见 [python-pptx 文字文档](https://python-pptx.readthedocs.io/en/latest/user/text.html) 和 [超链接结构说明](https://python-pptx.readthedocs.io/en/latest/dev/analysis/txt-hyperlink.html)。
 
 <a id="有限图片引用不读取图片内容"></a>
 
@@ -71,7 +93,7 @@ picture block 是扁平对象，含 `kind=picture` 和：
 成功使用 `engine=fileforge-pptx-subset`、`input.detected_format=ooxml_presentation`、`input.evidence=bounded_transitional_pptx_subset_parse`、`fidelity=slide_local_stored_text_and_picture_references` 和 `pptx_subset` 警告。未指定 `--to` 时 `outputs` 为空、不写文件，`presentation` 包含：
 
 - `format`：`pptx`。
-- `slides`：每项含 `index`、`id`、`part`、`hidden`、`blocks`。空白页的 blocks 可以为 `[]`。
+- `slides`：每项含 `index`、`id`、`part`、`hidden`、`blocks`、`cached_fields`、`hyperlinks`。空白页的 blocks 可以为 `[]`。
 - 段落 block：`{"kind":"paragraph","text":"..."}`。
 - 表格 block：`{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
 - 图片 block：上述 `kind=picture` 的扁平引用元数据，不包含图片字节。
@@ -102,7 +124,7 @@ PPTX 仅支持 `--to text`，可配合 `--slides` 选择输出页；`--to md` �
 
 已发布但目录持久性未确认仍可返回退出 1 和 published_not_durable，带字节数/摘要；publication_unknown 的发布状态/字节数为 null、无摘要，须核对目标，不能盲目重试或删除。Windows/macOS 确认发布遵循未确认目录持久性合同。stdout 写入本身不原子，I/O 失败可能截断；文件已发布后的报告失败也不意味着文件不存在。
 
-**不提供渲染/可见文字保真。** 隐藏/空白页仍保留，母版/版式/主题文字仍不合并，图片像素、图片内文字及 OCR 均缺失。`pptx_selected_representation` 警告明确：选定 text 省略结构化页/段落/表格/图片引用元数据（含未信任 name/title/alt）及字段缓存来源目录，需要这些字段时不使用 `--to`。固定标记也可与源段落文字相同，不能由 raw text 反推页/图片来源或边界。省略元数据不等于正文已脱敏。
+**不提供渲染/可见文字保真。** 隐藏/空白页仍保留，母版/版式/主题文字仍不合并，图片像素、图片内文字及 OCR 均缺失。`pptx_selected_representation` 警告明确：选定 text 省略结构化页/段落/表格/图片引用元数据（含未信任 name/title/alt）、字段缓存来源目录及超链接目标/span，需要这些字段时不使用 `--to`。固定标记也可与源段落文字相同，不能由 raw text 反推页/图片来源或边界。省略元数据不等于正文已脱敏。
 
 文本最多 8 MiB，含页/图片标记和分隔符；JSON/完成报告最多 16 MiB，含最终换行。JSON 转义可使小于 8 MiB 的文本先触发报告上限；文件报告不嵌入正文，仍在发布前检查报告预算。完整解析/关系/图片元数据/解压/XML 预算照常执行，选择 text 不跳过这些检查。`capabilities.pptx_selected_output` 公布该输出合同，`formats.pptx_output_targets` 为 `["text"]`，不扩展通用 convert/verify 路线。
 
@@ -136,6 +158,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files extract slides.pptx
 | 保留局部文字 / 合成 text | 各 8 MiB，合成 text 包含页标记/分隔符 |
 | 图片引用元数据字符串 | 独立 1 MiB，累计 name/title/description/relationship_id/part/declared_content_type；重复引用重复计量 |
 | 图片引用数 | 计入全局 10000 形状预算 |
+| 文字超链接次数 / 复制的链接元数据 | 全源共享 10000 次 / 独立 1 MiB，重复目标逐次计量 |
 | 全包关系数 / 关系字符串 | 4096 / 1 MiB，计 Id、Type 和解析后的 Target 字节 |
 | 全包保留 XML 节点 / 字符串 | 250000 / 32 MiB |
 | 单 XML 部件 | 100000 节点、400000 事件、深度 64、每节点 32 属性（含命名空间声明） |
