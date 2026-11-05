@@ -104,7 +104,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract sample.docx --format docx --to text --output-root /path/to/output --output body.txt
 ```
 
-`--to` 只接受 DOCX 的 text/md；JSON 仍由全局 `--json` 控制。文件输出必须同时给出 `--output-root`、`--output` 和 `--to`，根目录须已存在，文件名为单一叶名称。不提供 `--out` 别名，不按扩展名选择格式。完整子集仍先解析，选择 text 不跳过 Markdown/元数据解析或其预算。
+`--to` 只接受 DOCX 的 text/md；JSON 仍由全局 `--json` 控制。文件输出必须同时给出 `--output-root`、`--output` 和 `--to`，根目录须已存在，文件名为单一叶名称。不提供 `--out` 别名，不按扩展名选择格式。完整源包仍先通过原有 ZIP、XML、关系和元数据检查，再只生成选定的正文表示。选择 text 不再生成未请求的 Markdown，也不受其转义后大小限制；选择 md 同样不另建纯文本表示。未指定 --to 的完整提取仍生成 text 和 markdown，两份表示各自受原预算限制。
 
 - **raw stdout：** 精确写出选中的 UTF-8 字符串，不附加换行、BOM 或 JSON 包装。限制警告到 stderr；写出并 flush 后，stderr 输出 `Output SHA-256: ...`。失败不输出部分解析结果，stdout I/O 错误仍可能截断。丢弃 stderr 会丢失警告和摘要。
 - **JSON stdout：** 普通报告加 `output_format=text|md`，内容在顶层 `text` 或 `markdown`。没有完整 document/blocks/hyperlinks/numbering。成功带 `output_sha256`；普通失败内容 null、无摘要，序列化超限为顶层错误信封。
@@ -116,7 +116,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 **格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor、编号/主样式声明和 layout_breaks 来源目录，`docx_selected_representation` 警告明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
 
-每份内容最多 8 MiB，JSON/文件完成报告最多 16 MiB（含最终换行）。JSON 转义膨胀可先触发报告上限；文件报告不再嵌入正文，但在发布前仍做报告预算检查。所有原提取预算不变。`formats.docx_output_targets` 列出 text/md，命令仍是 extract，不将其列为通用 convert 路线。
+选定的 text 或 markdown 内容最多 8 MiB，JSON/文件完成报告最多 16 MiB（含最终换行）。JSON 转义膨胀可先触发报告上限；文件报告不再嵌入正文，但在发布前仍做报告预算检查。完整源包的输入、解压、XML、结构和元数据预算不变；未生成的另一正文表示不计输出预算。`formats.docx_output_targets` 列出 text/md，命令仍是 extract，不将其列为通用 convert 路线。
 
 ## 六、预算与安全边界
 
@@ -139,7 +139,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 | 单 XML 节点文本 / 单属性值 | 65536 UTF-8 字节 |
 | 每个 XML 部件 | 100000 节点、400000 事件、深度 64、每节点 32 属性（含命名空间声明） |
 | 每 XML 树保留的名称、命名空间、属性和文本 | 8 MiB，重复展开的命名空间重复计量 |
-| 每份 text / markdown 表示 | 各 8 MiB |
+| text / markdown 表示 | 完整提取各 8 MiB；--to 仅生成选定表示并限制为 8 MiB |
 | CLI 完整序列化输出 | 16 MiB，包含换行；非 JSON 模式包含说明文字 |
 
 另继承 [ZIP 元数据预算](container-inspection.md#二固定安全预算)。`capabilities.docx_extraction_limits` 公布输入、JSON、块数、格数、每份输出表示及关系/链接元数据的主要预算；`docx_support` 声明存储文本语义、未渲染/未解析样式/未生成列表标签和整体失败策略，并在 `hyperlinks` 中声明段落/字节索引、只支持主文档链接、不访问/不验证 URL 安全/不生成实时链接及不解析 anchor。`docx_support.numbering` 另外声明仅有直接段落/主样式元数据、不计算有效样式/计数器/标签，以及全局段落索引；`max_numbering_definitions_per_collection=1024` 和 `max_numbering_metadata_bytes=1048576` 公布编号预算。关系字符串、输出链接字符串和编号保留字符串各有独立的 1 MiB 预算。固定预算不能通过 CLI 调高。
@@ -243,15 +243,15 @@ fileforge --root /path/to/files --json extract document.docx --format docx --inc
 - 正文按 XML 顺序输出 `<p>` 和简单矩形 `<table><tbody>`；每个表格单元格保留独立段落，不发明表头。空段落保留；缺少行或单元格的空表结构仍由现有解析器拒绝。没有自动标题或列表标签。
 - 全部源文本只进入文本节点，`& < > " '` 转义，CR 编码为字符引用，LF/TAB 保留；固定 CSS `white-space:pre-wrap` 只帮助呈现文本，不恢复原格式。浏览器空段落、空白及换行的视觉表现不保证与 Word 一致。
 - 固定 CSP 为 `default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'`；仅包含固定内联 CSS，不生成脚本、活动超链接、嵌入图片、表单或远程资源。超链接显示文字仍保留，但目标和书签、编号/样式及换页来源元数据不进入 HTML。URL 字符串作为普通文本不会被转换成链接。CSP 不是源文本转义的替代，亦不保证浏览器扩展不改变页面行为。
-- 不恢复分页、分栏、样式、编号、可见性或视觉阅读顺序；显式源换页/分栏仍只是提取器的 LF 替代。可能包含未解析继承样式下的隐藏文本。仅支持默认正文提取子集；不接受 `--include-headers-footers`，有页眉/页脚或其他默认不支持结构仍整体失败。
-- 既有 ZIP/XML、4 MiB 输入及正文预算不变；提取器先完整生成其受限正文表示，再整体转换，所有段落和表格共享 **16 MiB HTML** 上限，转义后字节计入预算；JSON 上限 **32 MiB**。失败不返回部分 HTML，且不发布文件。stdout 的操作系统写入错误仍不能回滚已写入的字节。HTML 不是 Unicode/终端内容净化器。
+- 不恢复分页、分栏、样式、编号、可见性或视觉阅读顺序；显式源换页/分栏仍只是提取器的 LF 替代。可能包含未解析继承样式下的隐藏文本。默认仅支持不含图片的正文子集；显式 `--include-pictures` 可启用下述固定缺图标记模式。不接受 `--include-headers-footers`，有页眉/页脚或其他默认不支持结构仍整体失败。
+- 既有 ZIP/XML、4 MiB 输入、结构和元数据检查不变；完整解析正文，并保留 **8 MiB 纯文本** 上限，不生成未使用的 Markdown。因此仅因 Markdown 转义膨胀超过 8 MiB 的文档，不再阻止 text/HTML 输出。所有段落和表格共享 **16 MiB HTML** 上限，转义后字节计入预算；JSON 上限 **32 MiB**。失败不返回部分 HTML，且不发布文件。stdout 的操作系统写入错误仍不能回滚已写入的字节。HTML 不是 Unicode/终端内容净化器。
 - 只接受 `--to html`；`--sheet` / `--sheet-index` / `--range` / `--value-policy` 等不适用参数明确拒绝，不静默忽略。
 
 `fileforge --root ./inputs verify report.docx --format docx --to html --against report.html --json` 从同一受限已打开源句柄重新生成完整 HTML，逐字节比较另一文件并报告两者 SHA-256；不输出重生成内容、不写文件。匹配退出 0，不同退出 6，来源与对照文件同身份、超限或解析失败不返回比较证据。仍是当前版本与明确参数的可重复字节检查，不是语义/视觉/Office 验证，也不是锁定快照；对照文件限 `min(--max-bytes,16 MiB)`。
 
 ## 显式正文 inline 图片引用与原图导出
 
-`extract INPUT --format docx --include-pictures` 显式扩展完整报告的正文子集：支持正文及简单表格段落中的有限 DrawingML inline 图片，返回 `document.pictures`，并按 XML 存储顺序插入固定 `[Picture N: image content not extracted]` 文本标记。**默认提取和既有 DOCX→HTML/text/md 路线不变，仍拒绝图片**。此选项与 `--to`、`--include-headers-footers` 冲突，不做组合故事或页面索引推断。
+`extract INPUT --format docx --include-pictures` 显式扩展完整报告的正文子集：支持正文及简单表格段落中的有限 DrawingML inline 图片，返回 `document.pictures`，并按 XML 存储顺序插入固定 `[Picture N: image content not extracted]` 文本标记。**默认提取、未启用选项的DOCX→HTML和既有text/md路线仍拒绝图片**。在extract命令中，此选项与 `--to`、`--include-headers-footers` 冲突，不做组合故事或页面索引推断。
 
 ### 接纳范围与来源
 
@@ -269,3 +269,26 @@ fileforge --root /path/to/files --json extract document.docx --format docx --inc
 `extract-image INPUT --format docx --picture N --output-root DIR --output chosen.png --json` 使用同一显式正文图片子集，完整检查文档后移动选定部件的原始字节，调用与 PPTX 相同的[PNG/JPEG 有界检查和单文件发布](pptx-extraction.md#单张内嵌-png-原始字节导出)。`extract-image` 不给 `--format` 时仍默认 `pptx`，保持原接口；DOCX 必须明确指定。输出名始终是用户选择的安全叶文件名，与包内 part 路径无关；JSON/裸 stdout 只有收据，绝不含二进制。收据中的同 part 引用列出图片序号、段落索引及跨度。
 
 这是原始完整图像，不应用文档尺寸、裁剪、旋转、遮挡、隐藏、主题或效果，可能暴露文档中不可见像素。PNG 的元数据或 JPEG APP/COM 可能包含私密文本、EXIF/GPS、设备信息和嵌入缩略图。原样保留，不解析其中 offset/URL，不预览、净化、解码或送给外部视觉工具；压缩像素/熵数据仍可能无效或危险。图片声明成功不代表编码验证成功，严格检查失败不会发布文件。文件碰撞、未知结果及 Windows/macOS 持久性未确认规则完全沿用现有发布契约。
+
+## HTML 显式缺图兼容模式
+
+```sh
+fileforge --root ./inputs convert report.docx --format docx --to html --include-pictures
+fileforge --root ./inputs --json verify report.docx --format docx --to html --include-pictures --against report.html
+```
+
+此选项使带受支持正文行内图片的文档可以转换周围文字，而不因这些图片整体拒绝。**图片内容实际上不包含在HTML中**：复用上述严格DrawingML inline子集及全篇关系/内容类型/预算检查，按源XML出现顺序只插入固定`[Picture N: image content not extracted]`文字。段落和表格格内顺序保持；同一图片部件被引用两次就有两个不同序号，不合并内容位置。不是视觉顺序、页面或图片位置还原。
+
+不生成img/data URL、活动链接、像素、OCR或导出文件；不从图片元数据复制alt/title/name、包内part路径或关系目标。正文中本来就有的URL/相同字符串仍作为转义的普通文本保留，不能将此当作隐私清洗。原正文还可以仿冒相同标记，标记不是认证注释。CSP、固定CSS和文本节点转义保持不变，尺寸/裁剪/旋转/遮挡/隐藏/效果不应用。
+
+图片声明只允许既有PNG/JPEG类型和内部关系；**图片负载不做像素解码或编码有效性检查**，即使无效负载也可能得到缺图HTML，这不证明原图安全。原图导出仍是独立的extract-image受限检查路线，不由此选项调用。浮动anchor、VML、AlternateContent、图表、外链/未使用的主文档图像关系、未知节点及其他不支持结构仍整体失败，不能借助“缺图”跳过未知内容。页眉/页脚及其图片仍不支持组合输出。
+
+单源句柄、一次ZIP解包，复用正文图片模式的全篇XML节点/保留字节、元数据和文字预算；不会因为最终不输出图片元数据而免除其预算。所有源部件均按现有规则检查，无选页/选图绕过；与普通DOCX HTML路线相同，保留8 MiB正文纯文本预算，不生成或计量未使用的Markdown。HTML仍最多16 MiB，JSON/发布回执仍最多32 MiB。失败不输出或发布部分HTML，既有原子不覆盖/持久性回执语义不变。
+
+成功报告含`docx_html_missing_pictures`警告；`docx_picture_content_omitted`损失项记录被替代的图片出现次数。文件回执明确`include_pictures=true`及`picture_content=omitted_fixed_text_markers_only`，不带图像目录或二进制。原默认JSON和未启用路线字节不变，未启用时含图片来源仍失败。
+
+仅convert/verify的DOCX→HTML可使用此参数；其他格式/目标、sheet/range/slides/all-sheets/value-policy或include-headers-footers仍拒绝。extract的既有include-pictures仅用于完整报告，其与--to冲突不变。
+
+verify须使用该模式才能接纳带图片的同一来源；只比较**生成HTML字节**，不核对省略的像素或元数据。仅改变图像负载/alt/name且结构仍受支持时，HTML可能完全相同且verify匹配；不能据此推断图片内容相同。无图片的兼容文档在两模式下也可能生成相同HTML。仍不锁定源快照。
+
+测试覆盖重复引用/正文与表格顺序、Unicode与恶意正文转义、源图片元数据缺省、默认拒绝、无效像素不冒称验证、外链/路径/未知结构/全篇XML失败、HTML扩张预算、参数冲突、明确文件回执/不覆盖以及同模式verify。独立评审检查原DOCX HTML字节兼容；没有运行图片解码器或Office渲染器。

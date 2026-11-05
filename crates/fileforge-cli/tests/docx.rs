@@ -1217,3 +1217,299 @@ fn inline_picture_options_are_explicit_and_cannot_change_existing_conversions() 
     assert_eq!(caps["docx_inline_pictures"]["default"], false);
     assert_eq!(caps["pptx_image_export"]["default_source_format"], "pptx");
 }
+
+#[test]
+fn docx_html_explicit_picture_markers_and_same_option_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes =
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-inline-pictures.docx");
+    std::fs::write(dir.path().join("doc"), bytes).unwrap();
+    let args = [
+        "convert",
+        "doc",
+        "--format",
+        "docx",
+        "--to",
+        "html",
+        "--include-pictures",
+    ];
+    let out = run(dir.path(), &args);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = String::from_utf8(out.stdout.clone()).unwrap();
+    assert!(html.contains("[Picture 1: image content not extracted]"));
+    assert!(html.contains("[Picture 2: image content not extracted]"));
+    assert!(html.find("[Picture 1:").unwrap() < html.find("[Picture 2:").unwrap());
+    for text in ["<img", "data:image", "word/media/", "src="] {
+        assert!(!html.contains(text));
+    }
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("docx_html_missing_pictures"));
+    let mut json_args = vec!["--json"];
+    json_args.extend(args);
+    let value = json(&run(dir.path(), &json_args));
+    assert_eq!(value["html"], html);
+    assert!(value["losses"]
+        .to_string()
+        .contains("2 inline picture occurrences"));
+    std::fs::write(dir.path().join("expected"), &html).unwrap();
+    let verify = [
+        "--json",
+        "verify",
+        "doc",
+        "--format",
+        "docx",
+        "--to",
+        "html",
+        "--include-pictures",
+        "--against",
+        "expected",
+    ];
+    let matched = run(dir.path(), &verify);
+    assert!(matched.status.success());
+    assert_eq!(json(&matched)["verification"]["matches"], true);
+    let no_flag = run(
+        dir.path(),
+        &[
+            "--json",
+            "verify",
+            "doc",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--against",
+            "expected",
+        ],
+    );
+    assert!(!no_flag.status.success());
+    assert!(json(&no_flag)["verification"].is_null());
+    std::fs::write(dir.path().join("expected"), html + " ").unwrap();
+    assert_eq!(run(dir.path(), &verify).status.code(), Some(6));
+    assert_eq!(std::fs::read(dir.path().join("doc")).unwrap(), bytes);
+}
+#[test]
+fn docx_html_picture_option_is_narrow_and_file_receipts_are_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    for format in ["text", "pptx", "xlsx", "csv", "tsv"] {
+        let o = run(
+            dir.path(),
+            &[
+                "convert",
+                "missing",
+                "--format",
+                format,
+                "--to",
+                "html",
+                "--include-pictures",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(2));
+        assert!(o.stdout.is_empty());
+        let o = run(
+            dir.path(),
+            &[
+                "verify",
+                "missing",
+                "--format",
+                format,
+                "--to",
+                "html",
+                "--include-pictures",
+                "--against",
+                "other",
+            ],
+        );
+        assert_eq!(o.status.code(), Some(2));
+    }
+    for extra in [
+        vec!["--sheet-index", "1"],
+        vec!["--range", "A1"],
+        vec!["--all-sheets"],
+        vec!["--slides", "1"],
+        vec!["--value-policy", "preserve"],
+        vec!["--include-headers-footers"],
+    ] {
+        let mut args = vec![
+            "convert",
+            "missing",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--include-pictures",
+        ];
+        args.extend(extra);
+        assert_eq!(run(dir.path(), &args).status.code(), Some(2));
+    }
+    std::fs::write(
+        dir.path().join("doc"),
+        include_bytes!("../../fileforge-core/tests/fixtures/python-docx-inline-pictures.docx"),
+    )
+    .unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let args = [
+        "--json",
+        "convert",
+        "doc",
+        "--format",
+        "docx",
+        "--to",
+        "html",
+        "--include-pictures",
+        "--output-root",
+        root.to_str().unwrap(),
+        "--output",
+        "out.html",
+    ];
+    let result = run(dir.path(), &args);
+    let v = json(&result);
+    assert_eq!(v["conversion"]["include_pictures"], true);
+    assert_eq!(
+        v["conversion"]["picture_content"],
+        "omitted_fixed_text_markers_only"
+    );
+    assert!(v.get("html").is_none());
+    if v["publication"]["published"] == true {
+        let original = std::fs::read(root.join("out.html")).unwrap();
+        assert_eq!(
+            v["publication"]["sha256"],
+            fileforge_core::sha256_bytes(&original)
+        );
+        let again = json(&run(dir.path(), &args));
+        assert_eq!(again["publication"]["published"], false);
+        assert_eq!(std::fs::read(root.join("out.html")).unwrap(), original);
+    } else {
+        assert!(std::env::var_os("FILEFORGE_REQUIRE_ATOMIC_OUTPUT").is_none());
+        assert!(!root.join("out.html").exists());
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["docx_html_inline_pictures"]["image_content_included"],
+        false
+    );
+    assert_eq!(caps["docx_html_inline_pictures"]["default"], false);
+}
+#[test]
+fn docx_html_picture_mode_retains_the_output_expansion_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let drawing = r#"<w:drawing xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="PRIVATE_NAME" descr="PRIVATE_ALT"/><wp:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"/></wp:graphic></wp:inline></w:drawing>"#;
+    // Match the existing supported DrawingML graph, not a permissive image bypass.
+    let drawing=drawing.replace("<wp:graphic>","<a:graphic>").replace("</wp:graphic>","</a:graphic>").replace("<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"/>","<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic><pic:nvPicPr><pic:cNvPr id=\"0\" name=\"PRIVATE_PICTURE\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"img\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>");
+    let quote = "'".repeat(60000);
+    let body = format!("<w:p><w:r><w:t>{quote}</w:t></w:r></w:p>").repeat(57)
+        + &format!("<w:p><w:r>{drawing}</w:r></w:p>");
+    let parts=vec![
+        ("[Content_Types].xml".into(),r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/media/a.bin" ContentType="image/png"/></Types>"#.into()),
+        ("_rels/.rels".into(),r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.into()),
+        ("word/_rels/document.xml.rels".into(),r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="img" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.bin"/></Relationships>"#.into()),
+        ("word/document.xml".into(),format!("<w:document xmlns:w=\"{W}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>{body}</w:body></w:document>")),
+        ("word/media/a.bin".into(),"image payload deliberately not decoded".into()),
+    ];
+    std::fs::write(dir.path().join("doc"), archive(&parts)).unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "convert",
+            "doc",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--include-pictures",
+            "--output-root",
+            root.to_str().unwrap(),
+            "--output",
+            "out.html",
+        ],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!root.join("out.html").exists());
+    assert_eq!(json(&out)["publication"]["published"], false);
+    assert!(String::from_utf8(out.stdout)
+        .unwrap()
+        .contains("Office HTML exceeds"));
+}
+
+#[test]
+fn docx_selected_text_and_html_ignore_unused_markdown_budget_but_validate_all_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let paragraph = format!(
+        "<w:p><w:r><w:t><![CDATA[{}]]></w:t></w:r></w:p>",
+        "&".repeat(60_000)
+    );
+    let body = paragraph.repeat(40);
+    let path = dir.path().join("large.docx");
+    std::fs::write(&path, fixture(&body)).unwrap();
+    let text = run(
+        dir.path(),
+        &["extract", "large.docx", "--format", "docx", "--to", "text"],
+    );
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert_eq!(
+        text.stdout,
+        vec!["&".repeat(60_000); 40].join("\n\n").as_bytes()
+    );
+    let html = run(
+        dir.path(),
+        &["convert", "large.docx", "--format", "docx", "--to", "html"],
+    );
+    assert!(
+        html.status.success(),
+        "{}",
+        String::from_utf8_lossy(&html.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(html.stdout)
+            .unwrap()
+            .matches("&amp;")
+            .count(),
+        2_400_000
+    );
+    // Full extraction and selected Markdown keep their unchanged 8 MiB limit.
+    for args in [
+        vec!["--json", "extract", "large.docx", "--format", "docx"],
+        vec![
+            "--json",
+            "extract",
+            "large.docx",
+            "--format",
+            "docx",
+            "--to",
+            "md",
+        ],
+    ] {
+        let output = run(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(4));
+        assert_eq!(json(&output)["status"], "failed");
+    }
+    // A late unsupported object still rejects the whole selected output.
+    std::fs::write(
+        &path,
+        fixture(&format!("{body}<w:p><w:r><w:drawing/></w:r></w:p>")),
+    )
+    .unwrap();
+    for args in [
+        vec!["extract", "large.docx", "--format", "docx", "--to", "text"],
+        vec!["convert", "large.docx", "--format", "docx", "--to", "html"],
+    ] {
+        let output = run(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(3));
+        assert!(output.stdout.is_empty());
+    }
+}

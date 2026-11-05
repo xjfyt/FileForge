@@ -7,6 +7,7 @@ const MAX_DIRECTORY: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const MAX_READ: usize = 4 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_ENTRY_COMPRESSION_RATIO: u64 = 1000;
 
 fn rejected() -> Error {
     Error::security(
@@ -120,7 +121,7 @@ pub(crate) fn inspect<R: Read + Seek>(
             || u16_at(header, 34) != 0
             || [compressed, uncompressed, offset].contains(&(u32::MAX as u64))
             || expanded > MAX_EXPANDED
-            || uncompressed > compressed.saturating_mul(1000)
+            || uncompressed > compressed.saturating_mul(MAX_ENTRY_COMPRESSION_RATIO)
             || name_len == 0
         {
             return Err(rejected());

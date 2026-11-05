@@ -26,13 +26,36 @@ pub(crate) fn convert_opened(
     path: &Path,
     file: Result<File, Error>,
 ) -> (Report, Option<String>) {
+    convert_opened_options(policy, path, false, file)
+}
+/// Explicit missing-picture markers only; no image content is included.
+pub fn convert_with_pictures(
+    policy: &Policy,
+    path: &Path,
+    include_pictures: bool,
+) -> (Report, Option<String>) {
+    convert_opened_options(policy, path, include_pictures, policy.open(path))
+}
+pub(crate) fn convert_opened_options(
+    policy: &Policy,
+    path: &Path,
+    include_pictures: bool,
+    file: Result<File, Error>,
+) -> (Report, Option<String>) {
     let start = Instant::now();
-    let extracted = docx::extract_opened(policy, path, false, file);
+    let extracted = docx::extract_opened_for_html(policy, path, include_pictures, file);
     let mut report = extracted.report;
     report.engine = "fileforge-docx-html";
     report.fidelity = "stored_body_structure_not_visual_fidelity";
     report.requested_target = Some("html".into());
     report.warnings.push(Diagnostic { code: "docx_html_subset".into(), message: "Offline HTML preserves supported stored body paragraphs and simple rectangular tables in XML order, not Word visual fidelity or visible-text semantics. Styles, numbering labels, pagination and column layout are not restored. Source text is escaped; hyperlink labels remain plain text, and targets, numbering, layout-break source metadata and auxiliary stories are omitted. No active links, scripts, embedded resources or external fetches are generated. Browser text layout and whitespace presentation may differ; this is not Unicode sanitization.".into() });
+    if include_pictures {
+        report.fidelity = "stored_body_text_with_missing_inline_picture_markers";
+        report.warnings.push(Diagnostic {code:"docx_html_missing_pictures".into(),message:"Explicit inline-picture compatibility mode: HTML contains only fixed missing-image markers in source XML occurrence order, never image pixels, alt text, names, part paths or relationship targets. No decoding, OCR, image embedding/export, crop, positioning or visibility reconstruction. Source text can imitate a marker; this is not an authenticated annotation. Unsupported structures and relationships still fail entirely. Full source budgets apply before output; this is not a privacy boundary.".into()});
+        if let Some(document) = &extracted.document {
+            report.losses.push(Diagnostic {code:"docx_picture_content_omitted".into(),message:format!("{} inline picture occurrences are represented only by fixed text markers; all picture content and reference metadata are omitted from HTML.",document.pictures.as_ref().map_or(0,Vec::len))});
+        }
+    }
     let html = match extracted.document {
         Some(document) => match render(&document.blocks, MAX_HTML_BYTES) {
             Ok(html) => Some(html),

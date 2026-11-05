@@ -80,6 +80,95 @@ class LicenseGateTests(unittest.TestCase):
         self.assertEqual((self.output / 'THIRD-PARTY-NOTICES.txt').read_bytes().count(
             b'Exact fixture license\n'), 2)
 
+    def add_upstream_fixture(self):
+        import hashlib
+        data = b'Original upstream copyright and grant.\r\n'
+        path = self.root / 'licenses/upstream/example/LICENSE'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        notice = dict(path='upstream/example/LICENSE', sha256=licenses.sha(data),
+            git_blob_sha1=hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest(),
+            source_url='https://github.com/example/source/blob/' + 'a' * 40 + '/LICENSE')
+        self.record['upstream_notices'] = [notice]
+        self.save_inventory()
+        return path, data, notice
+
+    def test_upstream_notice_preserves_bytes_and_provenance(self):
+        _, data, notice = self.add_upstream_fixture()
+        self.assertEqual(self.collect(), [])
+        self.assertIn(data, (self.output / 'THIRD-PARTY-NOTICES.txt').read_bytes())
+        report = json.loads((self.output / 'license-audit.json').read_text())
+        self.assertEqual(report['packages'][0]['upstream_notices'], [notice])
+
+    def test_upstream_notice_does_not_clear_review_gates(self):
+        self.add_upstream_fixture()
+        self.policy['project']['distribution_approval']['approved'] = False
+        self.policy['unresolved_common'] = ['Source review pending']
+        self.policy['unresolved_targets']['x86_64-unknown-linux-gnu'] = ['Runtime review pending']
+        self.save_policy()
+        errors = self.collect()
+        self.assertEqual(len(errors), 3)
+        self.assertIn('Source review pending', errors)
+        self.assertIn('Runtime review pending', errors)
+
+    def test_upstream_notice_missing_or_tampered_is_rejected(self):
+        path, _, _ = self.add_upstream_fixture()
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+            self.collect()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, 'Missing'):
+            licenses.upstream_notice(self.record['upstream_notices'][0])
+
+    def test_upstream_notice_path_and_source_are_validated(self):
+        _, _, notice = self.add_upstream_fixture()
+        for path in ['../secret', '/tmp/secret', 'upstream/../secret', 'upstream//LICENSE', 'upstream/./LICENSE']:
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'Unsafe'):
+                licenses.upstream_notice(dict(notice, path=path))
+        with self.assertRaisesRegex(ValueError, 'immutable'):
+            licenses.upstream_notice(dict(notice, source_url='https://github.com/example/source/blob/main/LICENSE'))
+        with self.assertRaisesRegex(ValueError, 'checksum'):
+            licenses.upstream_notice(dict(notice, git_blob_sha1='0' * 40))
+        with self.assertRaisesRegex(ValueError, 'fields'):
+            licenses.upstream_notice(dict(notice, unexpected=True))
+
+    def test_upstream_notice_source_dot_segments_are_rejected(self):
+        _, data, notice = self.add_upstream_fixture()
+        prefix = 'https://github.com/example/source/blob/' + 'a' * 40
+        for url in [prefix + '/../main/LICENSE', prefix + '/./LICENSE',
+                    prefix + '/nested/../../main/LICENSE',
+                    'https://github.com/./source/blob/' + 'a' * 40 + '/LICENSE',
+                    'https://github.com/example/../blob/' + 'a' * 40 + '/LICENSE']:
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, 'immutable'):
+                licenses.upstream_notice(dict(notice, source_url=url))
+        self.assertEqual(licenses.upstream_notice(dict(notice,
+            source_url=prefix + '/nested/LICENSE')), (notice['path'], data))
+
+    def test_upstream_notice_non_utf8_and_size_are_rejected(self):
+        import hashlib
+        path, _, notice = self.add_upstream_fixture()
+        data = b'\xff'
+        path.write_bytes(data)
+        notice['sha256'] = licenses.sha(data)
+        notice['git_blob_sha1'] = hashlib.sha1(b'blob 1\0' + data).hexdigest()
+        with self.assertRaises(UnicodeDecodeError):
+            licenses.upstream_notice(notice)
+        path.write_bytes(b'x' * (8 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, 'oversized'):
+            licenses.upstream_notice(notice)
+
+    def test_upstream_notice_symlink_is_rejected(self):
+        path, data, notice = self.add_upstream_fixture()
+        path.unlink()
+        real = self.root / 'original'
+        real.write_bytes(data)
+        try:
+            path.symlink_to(real)
+        except (OSError, NotImplementedError):
+            self.skipTest('Host does not permit test symlinks')
+        with self.assertRaisesRegex(ValueError, 'Symlinked'):
+            licenses.upstream_notice(notice)
+
     def test_invalid_inline_range_is_rejected(self):
         self.record['inline_notices'] = {'LICENSE': {
             'sha256': licenses.sha(b'Exact fixture license\n'), 'lines': [1, 99]}}

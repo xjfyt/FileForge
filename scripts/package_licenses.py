@@ -9,7 +9,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import subprocess
 import sys
 import tarfile
@@ -29,6 +30,46 @@ def sha(data: bytes) -> str:
 
 def run(*args: str) -> str:
     return subprocess.check_output(args, cwd=ROOT, text=True, encoding='utf-8')
+
+
+
+def upstream_notice(record: dict) -> tuple[str, bytes]:
+    """Validate a locally retained, immutable upstream notice without network I/O."""
+    fields = {'path', 'sha256', 'git_blob_sha1', 'source_url'}
+    if not isinstance(record, dict) or set(record) != fields:
+        raise ValueError('Invalid upstream notice fields')
+    if any(not isinstance(record[field], str) for field in fields):
+        raise ValueError('Invalid upstream notice field type')
+    relative = record['path']
+    parts = PurePosixPath(relative).parts
+    if (not re.fullmatch(r'upstream/[A-Za-z0-9._/-]+', relative)
+            or '..' in parts or PurePosixPath(relative).as_posix() != relative):
+        raise ValueError('Unsafe upstream notice path')
+    source_parts = record['source_url'].split('/')
+    if (any(part in {'.', '..'} for part in source_parts)
+            or not re.fullmatch(r'[0-9a-f]{64}', record['sha256'])
+            or not re.fullmatch(r'[0-9a-f]{40}', record['git_blob_sha1'])
+            or not re.fullmatch(
+                r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/'
+                r'[0-9a-f]{40}/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*',
+                record['source_url'])):
+        raise ValueError('Invalid upstream notice digest or immutable source URL')
+    path = ROOT / 'licenses'
+    if path.is_symlink():
+        raise ValueError('Symlinked upstream notice directory')
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError('Symlinked upstream notice path')
+    if not path.is_file() or path.stat().st_size > 8 * 1024 * 1024:
+        raise ValueError('Missing or oversized upstream notice')
+    with path.open('rb') as source:
+        data = source.read(8 * 1024 * 1024 + 1)
+    blob = hashlib.sha1(b'blob ' + str(len(data)).encode() + b'\0' + data).hexdigest()
+    if len(data) > 8 * 1024 * 1024 or sha(data) != record['sha256'] or blob != record['git_blob_sha1']:
+        raise ValueError('Upstream notice checksum mismatch')
+    data.decode('utf-8')
+    return relative, data
 
 
 def collect(target: str, flavor: str, output: Path) -> list[str]:
@@ -97,6 +138,17 @@ def collect(target: str, flavor: str, output: Path) -> list[str]:
                           f'Source: https://crates.io/crates/{p["name"]}/{p["version"]}\n'
                           f'Crate SHA-256: {record["archive_sha256"]}\n\n')
                 notices += [header.encode(), content]
+        supplements = record.get('upstream_notices', [])
+        if not isinstance(supplements, list):
+            raise ValueError('Invalid upstream notice list')
+        for supplement in supplements:
+            relative, content = upstream_notice(supplement)
+            header = (f'\n\n===== {p["name"]} {p["version"]}: upstream {relative} =====\n'
+                      f'Original upstream notice; not a replacement project or package license.\n'
+                      f'Source: {supplement["source_url"]}\n'
+                      f'SHA-256: {supplement["sha256"]}\n'
+                      f'Git blob SHA-1: {supplement["git_blob_sha1"]}\n\n')
+            notices += [header.encode(), content]
         report_packages.append(record)
     (output / 'THIRD-PARTY-NOTICES.txt').write_bytes(b''.join(notices))
 

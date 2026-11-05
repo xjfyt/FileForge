@@ -27,7 +27,7 @@ the gate. Artifact access is still access to a copy of a binary.
   invent a license, copyright owner, or permission from the repository name or
   its private status.
 - Source-embedded notices and other bundled code need a complete review. Named
-  license files alone are not proof of coverage. The inventory preserves 208 full notice files and 90 source-inline ranges,
+  license files alone are not proof of coverage. The inventory preserves 208 full archive notice files, 92 source-inline ranges and one pinned upstream license,
   including the original queue/regex licenses and source attributions. The
   [source notice review](third-party-notice-review.md) records verified additions,
   reproducible scanning and outstanding provenance/coverage limits. These
@@ -73,7 +73,11 @@ The collector:
    lines, package/version, provenance and archive checksum. It preserves both
    Apache/MIT texts when supplied, the Unicode notice, nested spin license, and
    rmcp's complete Apache/MIT transition statement. It does not shorten rmcp's
-   license to the Cargo `Apache-2.0` label.
+   license to the Cargo `Apache-2.0` label. Separately retained original upstream
+   notices are appended only for their matching locked package, after local path,
+   immutable source URL, SHA-256, Git blob SHA-1, encoding and size checks. The
+   pinned upstream text supplements rather than replaces the crate's own license;
+   it does not create a FileForge license or clear a review gate.
 5. Copies the installed Rust toolchain's `COPYRIGHT-library.html` and referenced
    `licenses/` directory, recording their hashes and `rustc -vV`. These inputs
    are from the selected toolchain, not regenerated license approximations.
@@ -133,7 +137,9 @@ The offline synthetic tests cover original-byte preservation and rejection of
 pending review, archive/notice tampering, unknown dependencies, missing owner
 approval/evidence, unexpected project license declarations, enabled project
 crate publishing, old policy schemas, missing Rust notices, missing target
-review and stale output. Real metadata checks
+review and stale output. Supplemental-notice tests cover original bytes,
+unchanged policy gates, missing/changed files, invalid paths/source refs (including URL dot segments), unknown
+fields, invalid encoding, size and symlinks. Real metadata checks
 also run separately against all twelve target/flavor combinations. Expected
 failure while the review policy is unresolved is a successful safety test, not
 a completed distribution review.

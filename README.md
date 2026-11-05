@@ -217,3 +217,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ### 在大文本中定位字面内容
 
 `search-text manual.txt --literal '配置' --scan-bytes 4194304 --max-results 100` 流式返回精确字节偏移供read-text查看。硬上限16 MiB扫描、最多1000返回命中；有界KMP支持重叠与跨块，末尾坏编码不会被早期命中掩盖。截断结果用first_omitted_match_start取回，范围续读用next_offset；两者用途不同。命令行字面参数可能被本机其他进程/历史看到，范围未覆盖部分不验证且非快照；见[搜索契约](docs/text-search.md)。
+
+### 含行内图片的 DOCX 转文字 HTML
+
+`convert report.docx --format docx --to html --include-pictures` 显式允许已支持的正文行内图片，以固定缺图文字标记保留位置，周围段落/表格正常转换。**不含图片内容、源alt/name/URL，不渲染或解码**；默认仍拒绝图片，未知结构不跳过。verify使用同选项，文件发布仍原子不覆盖；见[模式边界](docs/docx-extraction.md#html-显式缺图兼容模式)。

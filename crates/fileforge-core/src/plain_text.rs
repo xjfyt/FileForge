@@ -144,22 +144,24 @@ fn render(text: &str, target: Target, limit: usize) -> Result<String, Error> {
     match target {
         Target::Html => {
             append(&mut out,"<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><title>FileForge text</title><style>pre{white-space:pre-wrap}</style></head><body><pre><code>",limit)?;
-            for ch in text.chars() {
-                let mut buf = [0; 4];
-                append(
-                    &mut out,
-                    match ch {
-                        '&' => "&amp;",
-                        '<' => "&lt;",
-                        '>' => "&gt;",
-                        '"' => "&quot;",
-                        '\'' => "&#39;",
-                        '\r' => "&#13;",
-                        ch => ch.encode_utf8(&mut buf),
-                    },
-                    limit,
-                )?;
+            // Escapes are ASCII, so each split is also a UTF-8 boundary. Keep
+            // unescaped spans intact rather than appending one scalar at a time.
+            let mut start = 0;
+            for (index, byte) in text.bytes().enumerate() {
+                let escaped = match byte {
+                    b'&' => "&amp;",
+                    b'<' => "&lt;",
+                    b'>' => "&gt;",
+                    b'"' => "&quot;",
+                    b'\'' => "&#39;",
+                    b'\r' => "&#13;",
+                    _ => continue,
+                };
+                append(&mut out, &text[start..index], limit)?;
+                append(&mut out, escaped, limit)?;
+                start = index + 1;
             }
+            append(&mut out, &text[start..], limit)?;
             append(&mut out, "</code></pre></body></html>\n", limit)?;
         }
         Target::Md => {
@@ -285,6 +287,35 @@ mod tests {
             assert_eq!(render(text, target, out.len()).unwrap(), out);
             assert_eq!(
                 render(text, target, out.len() - 1).unwrap_err().exit_code,
+                4
+            );
+        }
+    }
+    #[test]
+    fn html_spans_preserve_all_scalar_values_and_escape_boundaries() {
+        let source: String = (0..=0x10ffff).filter_map(char::from_u32).collect();
+        // Independent scalar reference includes controls and noncharacters too:
+        // input admission is tested separately; this checks renderer equivalence.
+        let escaped = source
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;")
+            .replace('\r', "&#13;");
+        let empty = render("", Target::Html, MAX_OUTPUT_BYTES).unwrap();
+        let expected = empty.replacen("<code></code>", &format!("<code>{escaped}</code>"), 1);
+        assert_eq!(
+            render(&source, Target::Html, MAX_OUTPUT_BYTES).unwrap(),
+            expected
+        );
+        for text in ["", "&", "&<>\"'\r", "&雪&", "雪😀", "雪&😀<tail", "plain"] {
+            let out = render(text, Target::Html, MAX_OUTPUT_BYTES).unwrap();
+            assert_eq!(render(text, Target::Html, out.len()).unwrap(), out);
+            assert_eq!(
+                render(text, Target::Html, out.len() - 1)
+                    .unwrap_err()
+                    .exit_code,
                 4
             );
         }

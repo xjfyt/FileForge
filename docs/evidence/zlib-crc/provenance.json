@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "purpose": "Review evidence only; not a release notice bundle or distribution approval",
+  "package": {
+    "name": "zlib-rs",
+    "version": "0.6.8",
+    "archive_sha256": "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112",
+    "release_commit": "0254e07204884bfc902d6ebb68c8b703d0ea49cf",
+    "port_commit": "0556a3a907b8a7079ae488dd1b5501d2bb3a77c3",
+    "port_pull_request": "https://github.com/trifectatechfoundation/zlib-rs/pull/513"
+  },
+  "upstream_history_commit": "52fc78baf216dac4e76c5eb3bd940f68e87086da",
+  "exact_imported_upstream_revision": null,
+  "exact_imported_revision_established": false,
+  "distribution_approval": false,
+  "excerpt_files": [
+    {
+      "file": "zlib-2019-header-notice.txt",
+      "source_url": "https://github.com/madler/zlib/blob/52fc78baf216dac4e76c5eb3bd940f68e87086da/zlib.h",
+      "source_sha256": "df2a0fd020405e181627aebae1153a934d36741dc243503263a890e0844acc6c",
+      "source_git_blob_sha1": "d33db136afee0d3292a1b0f0d005cff05931023d",
+      "lines": [
+        1,
+        29
+      ],
+      "excerpt_sha256": "c6c1e0e1031e45d4da5bf0bebab8850655459ea683d54df2a9dd1082e08a4cb5",
+      "role": "Original complete opening copyright/license comment referenced by crc32.c"
+    },
+    {
+      "file": "zlib-2019-crc-header.txt",
+      "source_url": "https://github.com/madler/zlib/blob/52fc78baf216dac4e76c5eb3bd940f68e87086da/crc32.c",
+      "source_sha256": "0a6bdcb864ffd5e715b08dc37176b300e68ec6e97081b6c73fb01b10e7d070a7",
+      "source_git_blob_sha1": "2d2082904048b1a19eaeb2bfd203245e94cfc23b",
+      "lines": [
+        1,
+        8
+      ],
+      "excerpt_sha256": "6179e7ca91f43c15d25772e15463668954b18ddf72bad5adb7d1d7d1c01f80b8",
+      "role": "Original CRC copyright and algorithm attribution"
+    },
+    {
+      "file": "zlib-2019-main-loop.txt",
+      "source_url": "https://github.com/madler/zlib/blob/52fc78baf216dac4e76c5eb3bd940f68e87086da/crc32.c",
+      "source_sha256": "0a6bdcb864ffd5e715b08dc37176b300e68ec6e97081b6c73fb01b10e7d070a7",
+      "source_git_blob_sha1": "2d2082904048b1a19eaeb2bfd203245e94cfc23b",
+      "lines": [
+        672,
+        688
+      ],
+      "excerpt_sha256": "d24f51ac07252891ea872bd39cef95099274cfa18bffb8572623d74a0b0994f1",
+      "role": "Historical three-stream loop, byte-identical in separately observed zlib 1.3.2 source"
+    }
+  ],
+  "comparison": {
+    "source_url": "https://github.com/madler/zlib/blob/da607da739fa6047df13e66a2af6b8bec7c2a498/crc32.c",
+    "source_sha256": "da37f3483e77c20f64c28cf55d62d7bed9d62af33eb401be906835d84539b9c9",
+    "source_git_blob_sha1": "d9ade51502393a910646bcc19bbee7976ac2c5d3",
+    "matched_loop_bytes": 629,
+    "matched_loop_sha256": "d24f51ac07252891ea872bd39cef95099274cfa18bffb8572623d74a0b0994f1",
+    "meaning": "An identical loop at two dates cannot identify the exact revision selected by the Rust port author."
+  }
+}

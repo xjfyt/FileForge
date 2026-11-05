@@ -539,4 +539,85 @@ mod tests {
             4
         );
     }
+    #[test]
+    fn html_picture_mode_keeps_body_order_and_omits_source_picture_metadata() {
+        let body=format!("<w:p><w:r><w:t>雪😀before</w:t>{}<w:t>&lt;script&gt;after</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t>{}</w:r></w:p></w:tc></w:tr></w:tbl>",drawing(1),drawing(2));
+        let p = parts(&body);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("doc"), archive(&p)).unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        assert!(crate::docx_html::convert(&policy, Path::new("doc"))
+            .1
+            .is_none());
+        let (report, html) =
+            crate::docx_html::convert_with_pictures(&policy, Path::new("doc"), true);
+        assert_eq!(report.exit_code, 0, "{:?}", report.diagnostics);
+        let html = html.unwrap();
+        assert!(
+            html.contains("雪😀before[Picture 1: image content not extracted]&lt;script&gt;after")
+        );
+        assert!(html.contains("<td><p>cell[Picture 2: image content not extracted]</p>"));
+        for forbidden in ["PRIVATE_ALT", "picture.bin", "r:embed", "<img", "<script>"] {
+            assert!(!html.contains(forbidden));
+        }
+        assert!(report
+            .losses
+            .iter()
+            .any(|l| l.code == "docx_picture_content_omitted" && l.message.starts_with("2 ")));
+        let mut p = p;
+        *p.get_mut("word/media/picture.bin").unwrap() = b"not a decoded image".to_vec();
+        std::fs::write(dir.path().join("doc"), archive(&p)).unwrap();
+        assert_eq!(
+            crate::docx_html::convert_with_pictures(&policy, Path::new("doc"), true)
+                .1
+                .unwrap(),
+            html
+        );
+    }
+    #[test]
+    fn html_picture_mode_keeps_relationship_and_global_budget_failures() {
+        let base = parts(&format!("<w:p><w:r>{}</w:r></w:p>", drawing(1)));
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        let mut cases = Vec::new();
+        for replacement in [
+            "Target=\"https://evil.invalid/p.png\" TargetMode=\"External\"",
+            "Target=\"../../escape.png\"",
+        ] {
+            let mut p = base.clone();
+            let rel = p.get_mut("word/_rels/document.xml.rels").unwrap();
+            *rel = String::from_utf8(rel.clone())
+                .unwrap()
+                .replace("Target=\"media/picture.bin\"", replacement)
+                .into_bytes();
+            cases.push(p);
+        }
+        let mut anchor = base.clone();
+        let xml = anchor.get_mut("word/document.xml").unwrap();
+        *xml = String::from_utf8(xml.clone())
+            .unwrap()
+            .replace("wp:inline", "wp:anchor")
+            .into_bytes();
+        cases.push(anchor);
+        let mut unknown = base.clone();
+        let xml = unknown.get_mut("word/document.xml").unwrap();
+        *xml = String::from_utf8(xml.clone())
+            .unwrap()
+            .replace("</w:body>", "<w:altChunk/></w:body>")
+            .into_bytes();
+        cases.push(unknown);
+        let mut overflow = base.clone();
+        overflow.insert(
+            "unused.xml".into(),
+            format!("<root>{}</root>", "<n/>".repeat(100000)).into_bytes(),
+        );
+        cases.push(overflow);
+        for p in cases {
+            std::fs::write(dir.path().join("doc"), archive(&p)).unwrap();
+            let (report, html) =
+                crate::docx_html::convert_with_pictures(&policy, Path::new("doc"), true);
+            assert_ne!(report.exit_code, 0);
+            assert!(html.is_none());
+        }
+    }
 }

@@ -699,42 +699,76 @@ fn html_text(text: &str) -> String {
         .replace('"', "&quot;")
         .replace('\n', "<br />")
 }
+/// Select an output representation without changing package validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Representation {
+    Text,
+    Markdown,
+}
 fn render(blocks: &[Block]) -> Result<(String, String), Error> {
+    render_selected(blocks, None)
+}
+fn render_selected(
+    blocks: &[Block],
+    representation: Option<Representation>,
+) -> Result<(String, String), Error> {
+    let want_text = representation != Some(Representation::Markdown);
+    let want_markdown = representation != Some(Representation::Text);
     let mut text = String::new();
     let mut md = String::new();
     for (i, b) in blocks.iter().enumerate() {
         if i > 0 {
-            append(&mut text, "\n\n")?;
-            append(&mut md, "\n\n")?;
+            if want_text {
+                append(&mut text, "\n\n")?;
+            }
+            if want_markdown {
+                append(&mut md, "\n\n")?;
+            }
         }
         match b {
             Block::Paragraph { text: p } => {
-                append(&mut text, p)?;
-                append(&mut md, &markdown_text(p))?;
+                if want_text {
+                    append(&mut text, p)?;
+                }
+                if want_markdown {
+                    append(&mut md, &markdown_text(p))?;
+                }
             }
             Block::Table { rows } => {
-                append(&mut md, "<table>\n")?;
+                if want_markdown {
+                    append(&mut md, "<table>\n")?;
+                }
                 for (ri, row) in rows.iter().enumerate() {
-                    if ri > 0 {
+                    if want_text && ri > 0 {
                         append(&mut text, "\n")?;
                     }
-                    append(&mut md, "<tr>")?;
+                    if want_markdown {
+                        append(&mut md, "<tr>")?;
+                    }
                     for (ci, cell) in row.iter().enumerate() {
-                        if ci > 0 {
+                        if want_text && ci > 0 {
                             append(&mut text, "\t")?;
                         }
-                        append(&mut text, &cell.join("\n"))?;
-                        append(&mut md, "<td>")?;
-                        for p in cell {
-                            append(&mut md, "<p>")?;
-                            append(&mut md, &html_text(p))?;
-                            append(&mut md, "</p>")?;
+                        if want_text {
+                            append(&mut text, &cell.join("\n"))?;
                         }
-                        append(&mut md, "</td>")?;
+                        if want_markdown {
+                            append(&mut md, "<td>")?;
+                            for p in cell {
+                                append(&mut md, "<p>")?;
+                                append(&mut md, &html_text(p))?;
+                                append(&mut md, "</p>")?;
+                            }
+                            append(&mut md, "</td>")?;
+                        }
                     }
-                    append(&mut md, "</tr>\n")?;
+                    if want_markdown {
+                        append(&mut md, "</tr>\n")?;
+                    }
                 }
-                append(&mut md, "</table>")?;
+                if want_markdown {
+                    append(&mut md, "</table>")?;
+                }
             }
         }
     }
@@ -820,6 +854,7 @@ fn relationships(
 fn parse(bytes: &[u8]) -> Result<Document, Error> {
     parse_with_options(bytes, false)
 }
+#[cfg(test)]
 fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, Error> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(budget());
@@ -831,6 +866,14 @@ pub(crate) fn parse_parts(
     parts: &BTreeMap<String, Vec<u8>>,
     include_stories: bool,
     include_pictures: bool,
+) -> Result<Document, Error> {
+    parse_parts_selected(parts, include_stories, include_pictures, None)
+}
+fn parse_parts_selected(
+    parts: &BTreeMap<String, Vec<u8>>,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
 ) -> Result<Document, Error> {
     if include_stories && include_pictures {
         return Err(unsupported(
@@ -871,9 +914,18 @@ pub(crate) fn parse_parts(
             return Err(unsupported("Macro-enabled packages are unsupported"));
         }
         if name.ends_with(".xml") && !include_pictures {
-            let node = xlsx::xml(data).map_err(mapped)?;
-            if extended {
-                stories::count_xml(&node, &mut xml_nodes)?;
+            if name == "[Content_Types].xml" {
+                // Already fully parsed above, and still owned in this scope.
+                // Charge the original tree at the same traversal position; do
+                // not retain other trees or bypass any XML/aggregate budget.
+                if extended {
+                    stories::count_xml(&type_node, &mut xml_nodes)?;
+                }
+            } else {
+                let node = xlsx::xml(data).map_err(mapped)?;
+                if extended {
+                    stories::count_xml(&node, &mut xml_nodes)?;
+                }
             }
         }
         if name.ends_with(".rels") && name != "_rels/.rels" {
@@ -1058,7 +1110,7 @@ pub(crate) fn parse_parts(
             table(n, &mut cells, &mut paragraphs, &mut links, 0)?
         });
     }
-    let (text, markdown) = render(&blocks)?;
+    let (text, markdown) = render_selected(&blocks, representation)?;
     let mut totals = stories::Totals {
         blocks: blocks.len(),
         paragraphs,
@@ -1121,11 +1173,58 @@ pub(crate) fn extract_opened(
 pub fn extract_with_pictures(policy: &Policy, path: &Path) -> ExtractionReport {
     extract_opened_options(policy, path, false, true, policy.open(path))
 }
-fn extract_opened_options(
+pub(crate) fn extract_opened_options(
     policy: &Policy,
     path: &Path,
     include_stories: bool,
     include_pictures: bool,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
+    extract_opened_selected(policy, path, include_stories, include_pictures, None, file)
+}
+/// Complete source validation, with only the requested body representation built.
+/// Does not expose a partial Document as a full extraction report.
+pub fn extract_representation(
+    policy: &Policy,
+    path: &Path,
+    representation: Representation,
+) -> (Report, Option<String>) {
+    let extracted = extract_opened_selected(
+        policy,
+        path,
+        false,
+        false,
+        Some(representation),
+        policy.open(path),
+    );
+    let content = extracted.document.map(|document| match representation {
+        Representation::Text => document.text,
+        Representation::Markdown => document.markdown,
+    });
+    (extracted.report, content)
+}
+pub(crate) fn extract_opened_for_html(
+    policy: &Policy,
+    path: &Path,
+    include_pictures: bool,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
+    // Retain the existing body-text budget; HTML enforces its own output budget.
+    extract_opened_selected(
+        policy,
+        path,
+        false,
+        include_pictures,
+        Some(Representation::Text),
+        file,
+    )
+}
+fn extract_opened_selected(
+    policy: &Policy,
+    path: &Path,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
     let start = Instant::now();
@@ -1147,12 +1246,8 @@ fn extract_opened_options(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        if include_pictures {
-            let parts = xlsx::decode_parts(&bytes).map_err(mapped)?;
-            parse_parts(&parts, false, true)
-        } else {
-            parse_with_options(&bytes, include_stories)
-        }
+        let parts = xlsx::decode_parts(&bytes).map_err(mapped)?;
+        parse_parts_selected(&parts, include_stories, include_pictures, representation)
     })();
     let document = match result {
         Ok(doc) => {
@@ -1262,6 +1357,104 @@ mod tests {
         parse(&archive(&fixture(s), true))
     }
     #[test]
+    fn reused_content_types_keep_exact_extended_node_accounting() {
+        let mut parts = fixture("<w:p/>");
+        let extra_types = (0..1000)
+            .map(|i| format!(r#"<Default Extension="x{i}" ContentType="application/xml"/>"#))
+            .collect::<String>();
+        parts[0].1 = parts[0].1.replace("</Types>", &(extra_types + "</Types>"));
+        let mut base = 0;
+        for (_, xml) in &parts {
+            stories::count_xml(&xlsx::xml(xml.as_bytes()).unwrap(), &mut base).unwrap();
+        }
+        // The type tree must still count exactly once, alongside all other XML.
+        let remaining = stories::MAX_TOTAL_XML_NODES - base - 1;
+        for extra in [0, 1] {
+            let mut parts = parts.clone();
+            parts.push((
+                "unused.xml".into(),
+                format!("<x>{}</x>", "<n/>".repeat(remaining + extra)),
+            ));
+            let bytes = archive(&parts, true);
+            assert!(parse(&bytes).is_ok()); // No new global cap for default mode.
+            let decoded = xlsx::decode_parts(&bytes).unwrap();
+            for (stories, pictures) in [(true, false), (false, true)] {
+                let result = parse_parts(&decoded, stories, pictures);
+                assert_eq!(result.is_ok(), extra == 0);
+                if let Err(e) = result {
+                    assert_eq!(e.exit_code, 4);
+                }
+            }
+        }
+    }
+    #[test]
+    fn reused_content_types_keep_exact_xml_event_budget() {
+        // Types start/end, one Override and EOF account for four events.
+        for extra in [0, 1] {
+            let mut parts = fixture("<w:p/>");
+            let comments = "<!--x-->".repeat(400_000 - 4 + extra);
+            parts[0].1 = parts[0].1.replace("</Types>", &(comments + "</Types>"));
+            let decoded = xlsx::decode_parts(&archive(&parts, true)).unwrap();
+            for (stories, pictures) in [(false, false), (true, false), (false, true)] {
+                let result = parse_parts(&decoded, stories, pictures);
+                assert_eq!(result.is_ok(), extra == 0);
+                if let Err(e) = result {
+                    assert_eq!(e.exit_code, 4);
+                }
+            }
+        }
+    }
+    #[test]
+    fn reused_content_types_do_not_skip_full_xml_validation() {
+        let original = fixture("<w:p/>");
+        let normal = &original[0].1;
+        let bad = [
+            (normal.replace("</Types>", "</Wrong>"), 2),
+            (format!("<!DOCTYPE Types>{normal}"), 3),
+            (format!("<?unsafe instruction?>{normal}"), 3),
+            (
+                normal.replace(
+                    "</Types>",
+                    &("<x>".repeat(65) + &"</x>".repeat(65) + "</Types>"),
+                ),
+                4,
+            ),
+            (
+                normal.replace("application/", &("a".repeat(65_537) + "application/")),
+                4,
+            ),
+            (
+                normal.replace("</Types>", &("<x/>".repeat(100_000) + "</Types>")),
+                4,
+            ),
+        ];
+        for (xml, exit) in bad {
+            let mut parts = original.clone();
+            parts[0].1 = xml;
+            let decoded = xlsx::decode_parts(&archive(&parts, true)).unwrap();
+            for (stories, pictures) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    parse_parts(&decoded, stories, pictures)
+                        .unwrap_err()
+                        .exit_code,
+                    exit
+                );
+            }
+            for selected in [Representation::Text, Representation::Markdown] {
+                assert_eq!(
+                    parse_parts_selected(&decoded, false, false, Some(selected))
+                        .unwrap_err()
+                        .exit_code,
+                    exit
+                );
+            }
+        }
+        let mut parts = original;
+        parts.push(("z-omitted.xml".into(), "<broken>".into()));
+        let decoded = xlsx::decode_parts(&archive(&parts, true)).unwrap();
+        assert!(parse_parts(&decoded, false, false).is_err());
+    }
+    #[test]
     fn stored_deflated_order_unicode_and_tables() {
         let p = fixture(
             r#"<w:p><w:r><w:t xml:space="preserve">雪 &amp; </w:t><w:tab/><w:t>ice</w:t><w:br/><w:t>end</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p><w:p/></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>last</w:t></w:r></w:p>"#,
@@ -1273,6 +1466,47 @@ mod tests {
             assert!(doc.markdown.contains("<td><p>A</p><p></p></td>"));
             assert!(!doc.markdown.contains("<th>"));
         }
+    }
+    #[test]
+    fn selected_representations_keep_independent_exact_output_budgets() {
+        let blocks = [Block::Paragraph {
+            text: "&".repeat(MAX_OUTPUT_BYTES),
+        }];
+        let (text, markdown) = render_selected(&blocks, Some(Representation::Text)).unwrap();
+        assert_eq!(text.len(), MAX_OUTPUT_BYTES);
+        assert!(markdown.is_empty());
+        assert_eq!(render(&blocks).unwrap_err().exit_code, 4);
+        assert_eq!(
+            render_selected(&blocks, Some(Representation::Markdown))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let over = [Block::Paragraph {
+            text: "x".repeat(MAX_OUTPUT_BYTES + 1),
+        }];
+        assert_eq!(
+            render_selected(&over, Some(Representation::Text))
+                .unwrap_err()
+                .exit_code,
+            4
+        );
+        let ordinary = [Block::Paragraph {
+            text: "雪<&>😀\n\"'".into(),
+        }];
+        let both = render(&ordinary).unwrap();
+        assert_eq!(
+            render_selected(&ordinary, Some(Representation::Text))
+                .unwrap()
+                .0,
+            both.0
+        );
+        assert_eq!(
+            render_selected(&ordinary, Some(Representation::Markdown))
+                .unwrap()
+                .1,
+            both.1
+        );
     }
     #[test]
     fn markdown_and_html_are_literal() {

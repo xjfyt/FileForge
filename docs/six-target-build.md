@@ -31,3 +31,20 @@ Linux 两种变体均运行于 glibc 2.28 容器和强制输出检查的 tmpfs �
 报告只接受固定schema及依赖名称白名单；未识别名称仅计数，不上传原名称。只允许公开的标准系统依赖标识，不保留账户、工作目录、绝对私有路径、原始工具输出、环境变量或链接map。上传路径明确限定为 `dist/runtime-audit.json`，解析或校验失败令任务失败且不上传该报告；二进制上传仍关闭。元数据中的 `distribution_allowed` 永远为false，完整静态对象、传递依赖和notice覆盖均未建立。详见[运行库证据与剩余限制](native-runtime-notice-review.md)。
 
 离线负控运行 `python -O scripts/test_runtime_audit.py`。合成格式测试和本地通过只证明诊断程序行为；精确提交对应的12项CI仍须实际运行，不能提前声称真实运行库许可或引擎许可获批。
+
+## 七、可选的本地小体积构建
+
+默认 `release` 配置和现有六目标工作流不变。可显式选择 `release-small`：仅继承 release 后设置 `strip = "symbols"`，不启用 LTO、不改变优化级别、目标 CPU、panic 策略或任何输入/输出安全预算。
+
+```sh
+cargo build --locked --offline -p fileforge-cli --profile release-small
+./target/release-small/fileforge --version
+./target/release-small/fileforge --json capabilities
+python3 -O tests/corpus/corpus.py --binary target/release-small/fileforge --report /tmp/fileforge-small-corpus.json
+```
+
+Windows 可执行文件为 `target/release-small/fileforge.exe`；显式 `--target` 或 `CARGO_TARGET_DIR` 会改变产物位置。`--offline` 要求依赖已缓存，不表示运行时 OS 网络隔离。需要 MCP 时另外添加 `--features mcp`，并为不同变体选用独立 target 目录。
+
+**代价是诊断能力下降。** `symbols` 会按平台支持移除符号表及调试信息；panic 回溯、性能分析和调试可能只剩地址或 `<unknown>`，不能把它当成安全加固或混淆措施。发生故障时，使用默认 release 重现，或覆盖 `CARGO_PROFILE_RELEASE_SMALL_STRIP=none` 并按需设置 `CARGO_PROFILE_RELEASE_SMALL_DEBUG=1` 生成诊断构建。另一次编译不能保证与已分发二进制地址相同；需要精确离线符号化时，应保留同一构建的匹配符号与二进制身份。Windows PDB/macOS dSYM 的实际生成和可用性须原生核实，不能从 Linux 推断。详见 [Cargo profile 文档](https://doc.rust-lang.org/cargo/reference/profiles.html#strip)和 [rustc strip 诊断警告](https://doc.rust-lang.org/rustc/codegen-options/index.html#strip)。
+
+此 profile 仅是可选本地构建方式，不启用二进制归档、上传或正式发布，也不改变当前分发暂停及许可门禁。采用该产物前，应对它本身运行版本/能力 smoke、原创 corpus、默认/MCP 路线测试和相应平台运行库审计；本地单平台通过不等于六目标或最低系统验收。

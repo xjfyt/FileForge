@@ -137,33 +137,13 @@ fn render(table: &delimited::Table) -> Result<(Vec<u8>, Metadata), Error> {
         append(&mut sheet, "</row>", limit)?;
     }
     append(&mut sheet, "</sheetData></worksheet>", limit)?;
-    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .system(zip::System::Unix)
-        .last_modified_time(zip::DateTime::default())
-        .unix_permissions(0o644);
-    // Fixed names and five Stored members: ZIP framing is bounded independently
-    // of the source, under 4 KiB, in addition to <=8 MiB aggregate XML.
-    for (name, content) in [
+    let bytes = adaptive_archive(&[
         ("[Content_Types].xml", CONTENT_TYPES),
         ("_rels/.rels", ROOT_RELS),
         ("xl/workbook.xml", WORKBOOK),
         ("xl/_rels/workbook.xml.rels", WORKBOOK_RELS),
         ("xl/worksheets/sheet1.xml", sheet.as_str()),
-    ] {
-        archive
-            .start_file(name, options)
-            .map_err(|e| Error::io(std::io::Error::other(e)))?;
-        archive.write_all(content.as_bytes()).map_err(Error::io)?;
-    }
-    let bytes = archive
-        .finish()
-        .map_err(|e| Error::io(std::io::Error::other(e)))?
-        .into_inner();
-    if bytes.len() > MAX_OUTPUT_BYTES {
-        return Err(Error::security("Generated XLSX exceeds ZIP byte budget"));
-    }
+    ])?;
     Ok((
         bytes,
         Metadata {
@@ -180,6 +160,73 @@ fn render(table: &delimited::Table) -> Result<(Vec<u8>, Metadata), Error> {
             current_reader_roundtrip_checked: false,
         },
     ))
+}
+// Fixed level and metadata; no wall clock, randomness or host paths enter ZIP bytes.
+// Existing zip/flate2/zlib-rs features already provide this encoder.
+const DEFLATE_LEVEL: i64 = 1;
+fn write_archive(parts: &[(&str, &str)], stored: &[bool], level: i64) -> Result<Vec<u8>, Error> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for ((name, content), stored) in parts.iter().zip(stored) {
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(if *stored {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            })
+            .compression_level((!*stored).then_some(level))
+            .system(zip::System::Unix)
+            .last_modified_time(zip::DateTime::default())
+            .unix_permissions(0o644);
+        archive
+            .start_file(*name, options)
+            .map_err(|e| Error::io(std::io::Error::other(e)))?;
+        archive.write_all(content.as_bytes()).map_err(Error::io)?;
+    }
+    let bytes = archive
+        .finish()
+        .map_err(|e| Error::io(std::io::Error::other(e)))?
+        .into_inner();
+    if bytes.len() > MAX_OUTPUT_BYTES {
+        return Err(Error::security("Generated XLSX exceeds ZIP byte budget"));
+    }
+    Ok(bytes)
+}
+fn prefer_stored(uncompressed: u64, compressed: u64) -> bool {
+    compressed >= uncompressed
+        || uncompressed > compressed.saturating_mul(crate::container::MAX_ENTRY_COMPRESSION_RATIO)
+}
+fn adaptive_archive(parts: &[(&str, &str)]) -> Result<Vec<u8>, Error> {
+    adaptive_archive_at_level(parts, DEFLATE_LEVEL)
+}
+fn adaptive_archive_at_level(parts: &[(&str, &str)], level: i64) -> Result<Vec<u8>, Error> {
+    // Only the five fixed, already byte-bounded XML parts reach this function.
+    let mut stored = vec![false; parts.len()];
+    let candidate = write_archive(parts, &stored, level)?;
+    {
+        // Inspect our own candidate's actual entry sizes, not estimates. Final
+        // publication still requires the unchanged complete reader/readback.
+        let mut archive = zip::ZipArchive::new(Cursor::new(candidate.as_slice()))
+            .map_err(|e| Error::io(std::io::Error::other(e)))?;
+        for (i, ((name, content), use_stored)) in parts.iter().zip(&mut stored).enumerate() {
+            let entry = archive
+                .by_index_raw(i)
+                .map_err(|e| Error::io(std::io::Error::other(e)))?;
+            if entry.name() != *name || entry.size() != content.len() as u64 {
+                return Err(Error::io(std::io::Error::other(
+                    "Generated XLSX member metadata mismatch",
+                )));
+            }
+            *use_stored = prefer_stored(entry.size(), entry.compressed_size());
+        }
+    }
+    if stored.iter().any(|stored| *stored) {
+        // One bounded rebuild at most. Drop the first ZIP before allocating its
+        // replacement; never relax the reader's ratio, decoded or XML limits.
+        drop(candidate);
+        write_archive(parts, &stored, level)
+    } else {
+        Ok(candidate)
+    }
 }
 // Reuse the existing reader's complete budget/structure rules, without any
 // filesystem I/O. The decoded workbook is dropped before publication.
@@ -301,7 +348,16 @@ mod tests {
         assert_eq!(zip.len(), 5);
         for i in 0..zip.len() {
             let member = zip.by_index(i).unwrap();
-            assert_eq!(member.compression(), zip::CompressionMethod::Stored);
+            assert!(matches!(
+                member.compression(),
+                zip::CompressionMethod::Stored | zip::CompressionMethod::Deflated
+            ));
+            assert!(
+                member.size()
+                    <= member
+                        .compressed_size()
+                        .saturating_mul(crate::container::MAX_ENTRY_COMPRESSION_RATIO)
+            );
             assert_eq!(member.unix_mode(), Some(0o100644));
         }
         drop(zip);
@@ -375,10 +431,126 @@ mod tests {
         source.rows.last_mut().unwrap()[0].push('a');
         assert!(render(&source).is_err());
     }
+    fn stored_render(table: &delimited::Table) -> Vec<u8> {
+        let bytes = render(table).unwrap().0;
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut owned = Vec::new();
+        for i in 0..zip.len() {
+            let mut part = zip.by_index(i).unwrap();
+            let name = part.name().to_owned();
+            let mut content = String::new();
+            std::io::Read::read_to_string(&mut part, &mut content).unwrap();
+            owned.push((name, content));
+        }
+        let parts: Vec<_> = owned
+            .iter()
+            .map(|(name, content)| (name.as_str(), content.as_str()))
+            .collect();
+        write_archive(&parts, &vec![true; parts.len()], DEFLATE_LEVEL).unwrap()
+    }
+    #[test]
+    fn adaptive_compression_preserves_ratio_boundary_and_falls_back_for_real_high_ratio() {
+        assert!(!prefer_stored(1_000_000, 1000));
+        assert!(prefer_stored(1_000_001, 1000));
+        assert!(prefer_stored(1, 0));
+        assert!(prefer_stored(0, 0));
+        assert!(prefer_stored(10, 10));
+        // Real pinned encoder output, not forged ZIP size fields or a lowered cap.
+        let repeat = "a".repeat(4 * 1024 * 1024);
+        let normal = "normal XML-like source content 中文".repeat(100);
+        let parts = [
+            ("repeat.xml", repeat.as_str()),
+            ("tiny.xml", "x"),
+            ("normal.xml", normal.as_str()),
+        ];
+        // Level 6 stress case exercises a real ratio violation. Production uses
+        // faster level 1, but the guard must survive encoder/configuration changes.
+        let forced = write_archive(&parts, &[false, false, false], 6).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(forced.as_slice())).unwrap();
+        let entry = zip.by_index_raw(0).unwrap();
+        assert!(
+            entry.size() > entry.compressed_size() * crate::container::MAX_ENTRY_COMPRESSION_RATIO
+        );
+        assert!(crate::container::inspect(
+            &mut Cursor::new(forced.as_slice()),
+            forced.len() as u64,
+            &mut 0
+        )
+        .is_err());
+        let admitted = adaptive_archive_at_level(&parts, 6).unwrap();
+        assert_eq!(admitted, adaptive_archive_at_level(&parts, 6).unwrap());
+        crate::container::inspect(
+            &mut Cursor::new(admitted.as_slice()),
+            admitted.len() as u64,
+            &mut 0,
+        )
+        .unwrap();
+        let decoded = crate::xlsx::decode_parts(&admitted).unwrap();
+        for (name, expected) in parts {
+            assert_eq!(decoded[name], expected.as_bytes());
+        }
+        let mut zip = zip::ZipArchive::new(Cursor::new(admitted)).unwrap();
+        assert_eq!(
+            zip.by_index_raw(2).unwrap().compression(),
+            zip::CompressionMethod::Deflated
+        );
+        for i in 0..2 {
+            assert_eq!(
+                zip.by_index_raw(i).unwrap().compression(),
+                zip::CompressionMethod::Stored
+            );
+        }
+    }
+    #[test]
+    fn compressed_workbook_is_small_deterministic_and_exactly_readable() {
+        let mut source = table(vec![vec!["alpha", "0001", "雪😀", "=1+1", ""]; 3000]);
+        source.row_count = 3000;
+        let (bytes, _) = render(&source).unwrap();
+        validate_readback(&bytes, &source).unwrap();
+        assert_eq!(bytes, render(&source).unwrap().0);
+        assert!(bytes.len() * 5 < stored_render(&source).len());
+        let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        assert_eq!(zip.len(), 5);
+    }
+    #[test]
+    fn exact_source_input_cap_can_compress_and_one_extra_byte_still_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.csv");
+        let source = ("a".repeat(MAX_CELL_UTF16_UNITS) + "\n").repeat(128);
+        assert_eq!(source.len() as u64, delimited::MAX_INPUT_BYTES);
+        std::fs::write(&path, &source).unwrap();
+        let policy = Policy::new(dir.path(), u64::MAX).unwrap();
+        let result = convert(&policy, Path::new("source.csv"), delimited::Delimiter::Csv);
+        assert_eq!(
+            result.report.exit_code, 0,
+            "{:?}",
+            result.report.diagnostics
+        );
+        assert!(result.metadata.unwrap().current_reader_roundtrip_checked);
+        assert!(result.bytes.unwrap().len() < 100_000);
+        std::fs::write(&path, source + "a").unwrap();
+        let result = convert(&policy, Path::new("source.csv"), delimited::Delimiter::Csv);
+        assert_eq!(result.report.exit_code, 4);
+        assert!(result.bytes.is_none());
+        assert!(result.metadata.is_none());
+    }
+    #[test]
+    fn compressed_output_has_a_fixed_cross_target_golden_hash() {
+        let source = table(vec![
+            vec!["=1+1", "0001", "雪😀", "line\r\n", "_x0041_"],
+            vec!["", "ragged"],
+        ]);
+        let bytes = render(&source).unwrap().0;
+        validate_readback(&bytes, &source).unwrap();
+        assert_eq!(
+            crate::sha256_bytes(&bytes),
+            "3d39222e02a9173dc336e52906202ad5a27e97d59687a89ea376d20a8b62728a"
+        );
+    }
     #[test]
     fn current_reader_size_boundary_and_node_budget_are_enforced() {
         let mut table = table(vec![vec![""]; 130]);
-        let overhead = render(&table).unwrap().0.len();
+        let overhead = stored_render(&table).len();
         let mut remaining = crate::xlsx::MAX_INPUT_BYTES as usize - overhead;
         for row in &mut table.rows {
             let count = remaining.min(MAX_CELL_UTF16_UNITS);
@@ -386,11 +558,11 @@ mod tests {
             remaining -= count;
         }
         assert_eq!(remaining, 0);
-        let exact = render(&table).unwrap().0;
+        let exact = stored_render(&table);
         assert_eq!(exact.len(), crate::xlsx::MAX_INPUT_BYTES as usize);
         validate_readback(&exact, &table).unwrap();
         table.rows.last_mut().unwrap()[0].push('a');
-        let over = render(&table).unwrap().0;
+        let over = stored_render(&table);
         assert_eq!(over.len(), crate::xlsx::MAX_INPUT_BYTES as usize + 1);
         assert_eq!(validate_readback(&over, &table).unwrap_err().exit_code, 4);
         // Even a ZIP below 4 MiB can exceed retained expanded-namespace/XML work.

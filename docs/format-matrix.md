@@ -135,3 +135,7 @@ XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidd
 ## 局部 UTF-8 字面搜索
 
 `search-text --literal TEXT` 对指定物理字节范围做有界流式KMP，返回精确偏移而非正文，不提供正则/归一化/全文格式认证。默认扫描4 MiB、硬上限16 MiB、字面≤4096字节、返回≤1000命中，报告≤1 MiB；整个文件仍受max-bytes许可。范围内编码或控制失败无部分命中，结果截断不停止验证。跨页归属、两类续读游标、参数隐私及非快照限制见[契约](text-search.md)。
+
+## DOCX HTML 行内图片兼容增量
+
+`convert/verify --format docx --to html --include-pictures` 显式复用已支持的正文inline图片子集，HTML只保留固定缺图文字标记和周围正文/表格，不包含图片内容或图片引用元数据，不是渲染。默认仍拒图，未知结构/外链/预算失败仍无部分输出；共享原CSP/转义/发布，详细限制见[DOCX契约](docx-extraction.md#html-显式缺图兼容模式)。
