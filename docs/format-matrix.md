@@ -27,7 +27,7 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 一、显式 CSV/TSV 表格提取
 
-`formats` 的 `extraction_formats` 列出 `csv`、`tsv`、`xlsx`、`docx` 和 `pptx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_office_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
+`formats` 的 `extraction_formats` 列出 `text`、`csv`、`tsv`、`xlsx`、`docx` 和 `pptx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_office_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
 
 | 提取方言 | 输入与解析 | 返回内容 | 限制 |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ CSV/TSV 另支持显式 `--to csv|tsv` 分隔符转换及同方言规范化，�
 
 ## 六、确定性产物核对（不是通用格式验证）
 
-`verify` 仅重跑当前已支持的 CSV/TSV → CSV/TSV/HTML、选定 XLSX 表 → CSV/TSV/HTML 路线，并将结果与同一根目录中的另一普通文件逐字节比较。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
+`verify` 支持 text → HTML/MD、CSV/TSV → CSV/TSV/HTML/MD/XLSX、DOCX → HTML、PPTX → HTML/MD，以及 XLSX → CSV/TSV/HTML/MD，共 19 个源/目标组合。XLSX 必须明确选单表，或仅对 HTML/MD 显式 `--all-sheets`（包含 hidden/veryHidden 和空表）；DOCX 可选图片占位、PPTX 可选源页号。选项适用范围及预算见[完整 CLI 核对契约](architecture.md#十五确定性转换产物核对)。它在内存重新生成预期字节，与同一根目录中的另一已有普通文件逐字节比较；不写文件，也不接纳 `--output-root/--output`。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
 
 <a id="显式-pptx-本地文本子集提取"></a>
 

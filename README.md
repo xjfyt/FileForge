@@ -92,7 +92,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `formats` | 列出前缀格式及 OOXML 家族候选 | 不代表转换或完整验证支持；另列显式提取方言 |
 | `extract <input> --format csv\|tsv` | 提取完整 UTF-8 表格到报告 | 必须指定方言；4 MiB 输入、10000 行、每行 256 列、每格 64 KiB；不推断类型或表头 |
 | `extract <input> --format text` | 完整有界 UTF-8 报告；非JSON为ASCII化JSON，不是raw text | 去最多一个首BOM并记录；拒绝指定控制字符；[契约](docs/plain-text.md) |
-| `convert/verify <input> --format text --to html\|md` | 惰性离线 HTML/围栏 Markdown与精确核对，可不覆盖发布 | 不猜编码/执行指令；4MiB输入/16MiB产物；[契约](docs/plain-text.md) |
+| `convert/verify <input> --format text --to html\|md` | 惰性离线 HTML/围栏 Markdown；convert 可不覆盖发布，verify 仅只读核对 | 不猜编码/执行指令；4MiB输入/16MiB产物；[契约](docs/plain-text.md) |
 | `extract <input> --format xlsx [--sheet <名称> 或 --sheet-index <序号>] [--range A1:D20]` | 提取受限 XLSX 的已存储工作表数据，选择仅过滤输出 | 4 MiB 输入、32 MiB 总解压、32 工作表、100000 单元格；不计算、不渲染；[完整边界](docs/xlsx-extraction.md) |
 | `extract <input> --format docx [--to text\|md]` | 提取已存储正文，不是可见/渲染文本 | 4 MiB 输入；段落和简单表格；继承的隐藏文字可能被包含，生成的列表标签可能缺失；[完整边界](docs/docx-extraction.md) |
 | `convert <input> --format xlsx --sheet-index <序号> --to csv\|tsv\|html` | 单张表的已存储值转换，可选名称、区域和文本策略 | 矩形/输出预算与损失见[XLSX 转换](docs/xlsx-table-conversion.md)；必须明确选表 |
@@ -110,7 +110,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `convert <input> --format pptx --to html [--slides 1,3-5]` | 按源页序的离线文本/表格 HTML，图片为固定缺失占位；支持同路线 `verify` | 包含隐藏/空白选中页；不还原布局/主题/视觉；[契约](docs/pptx-extraction.md#pptx--独立离线-html) |
 | `convert <input> --format pptx --to md [--slides 1,3-5]` | 源页序围栏段落、转义 GFM 表格、固定图片占位；支持同参数 `verify` | 包含隐藏/空白页；非视觉还原、不净化提示注入；[契约](docs/pptx-extraction.md#pptx--保守-markdown-文本子集) |
 | `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
-| `verify <input> --format csv\|tsv\|xlsx --to html\|csv\|tsv --against <artifact>` | 重生成受支持路线并逐字节核对另一文件 | CSV/TSV 或 XLSX 到 HTML/CSV/TSV；XLSX 必须选表或显式 all-sheets HTML；不是语义/视觉/Office 验证；[合同](docs/architecture.md#十五确定性转换产物核对) |
+| `verify <input> --format <format> --to <format> --against <artifact>` | 只读重生成受支持路线并逐字节核对已有文件，不发布产物 | 19 个源/目标组合及路线选项见[合同](docs/architecture.md#十五确定性转换产物核对)；XLSX 明确选表或仅对 HTML/MD 显式 all-sheets；不是语义/视觉/Office 验证 |
 | `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
@@ -208,7 +208,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ### CSV/TSV 生成文本 XLSX
 
-`convert table.csv --format csv --to xlsx --output-root /trusted/output --output table.xlsx` 生成固定 Sheet1、全部明确文本单元格；必须文件发布，无二进制 stdout。保留前导零和公式式文字，不生成公式，不做类型/视觉还原。复制粘贴/再次导出仍有解释风险，特殊 OOXML 转义有消费者差异。发布前强制现有受限读取器内存回读并核对文本，超其4 MiB/节点等预算则无输出。支持同参数 `verify --against table.xlsx`；预算、参差/空字段与限制见[文本 XLSX 契约](docs/delimited-xlsx.md)。
+`convert table.csv --format csv --to xlsx --output-root /trusted/output --output table.xlsx` 生成固定 Sheet1、全部明确文本单元格；必须文件发布，无二进制 stdout。保留前导零和公式式文字，不生成公式，不做类型/视觉还原。复制粘贴/再次导出仍有解释风险，特殊 OOXML 转义有消费者差异。发布前强制现有受限读取器内存回读并核对文本，超其4 MiB/节点等预算则无输出。使用相同源格式/方言执行 `verify table.csv --format csv --to xlsx --against table.xlsx`；verify 只读比较已有文件，不接纳 `--output-root/--output`；预算、参差/空字段与限制见[文本 XLSX 契约](docs/delimited-xlsx.md)。
 
 ### 大文件局部文字读取
 

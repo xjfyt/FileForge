@@ -203,21 +203,31 @@ JSON 不能直接承载任意 Unix 路径字节，因此 `input.path` 和 `outpu
 
 ## 十五、确定性转换产物核对
 
-`verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。支持 CSV/TSV → CSV/TSV/HTML，以及明确选择单张 XLSX 工作表的 CSV/TSV/HTML。CSV/TSV 重新编码保留解码字符串及不齐行，固定全字段引用与 CRLF 记录；详见[重新编码契约](delimited-conversion.md)。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
+`verify` 的范围是 **当前 FileForge 版本按显式转换选项重新生成的精确字节**（`exact_generated_bytes`）。当前 CLI 支持以下 19 个源/目标组合；all-sheets 和图片占位为路线选项，不额外计数，也不根据扩展名推断格式：
 
-这不是通用 HTML/CSV/TSV 有效性检查，不是语义等价、视觉保真、Office 兼容性、来源认证或安全认证。即使两个文件显示完全一样，换行、引号、空白、编码/BOM 或标记写法不同也会不匹配。候选文件不按 HTML/CSV 重新解析。不同 FileForge 版本的输出也不保证字节稳定。
+| 源格式 | 目标格式 | 路线与选项边界 |
+| --- | --- | --- |
+| `text` | `html`、`md` | [完整有界 UTF-8 子集](plain-text.md)，无选表、选页或值策略选项 |
+| `csv`、`tsv` | `csv`、`tsv`、`html`、`md`、`xlsx` | `--value-policy` 仅用于 CSV/TSV/MD 目标；[二进制 XLSX](delimited-xlsx.md) 在内存重建并回读后比较原始 ZIP 字节，不接纳文件发布参数 |
+| `xlsx` | `csv`、`tsv`、`html`、`md` | 必须明确选单表，或仅对 HTML/MD 显式 `--all-sheets`；见[XLSX 合同](xlsx-table-conversion.md) |
+| `docx` | `html` | 正文子集，可选 `--include-pictures` 只保留固定缺图文字标记；见[DOCX 合同](docx-extraction.md) |
+| `pptx` | `html`、`md` | 可选 `--slides`，完整解析后按源序号选择；见[PPTX 合同](pptx-extraction.md) |
+
+verify 不核对 extract 的 text/md 输出或渲染器产物，也不执行外部引擎。CSV/TSV 到 CSV/TSV 的重新编码保留解码字符串及不齐行，固定全字段引用与 CRLF 记录；其他目标各自有不同损失，详见[重新编码与 Markdown 契约](delimited-conversion.md)。它逐字节比较并检查 EOF，不通过摘要相同推断相等；SHA-256 只是补充证据。
+
+这不是通用格式有效性检查，不是语义等价、视觉保真、Office 兼容性、来源认证或安全认证。即使两个文件显示完全一样，换行、引号、空白、编码/BOM 或标记写法不同也会不匹配。候选文件只按字节读取，不按目标格式重新解析。不同 FileForge 版本的输出也不保证字节稳定。
 
 源文件与 `--against` 候选必须位于同一 `--root` 策略下，均为普通文件，禁止符号链接组件、越界或父目录遍历。根据已打开句柄的身份拒绝源/候选为同一文件（包括硬链接别名）：Unix 使用 device/inode，Windows 使用 volume/file index。源句柄直接交给转换器，不在身份检查后按路径重新打开。两者均只读；不生成、发布、修复或删除输出文件。
 
-源解析/转换继续遵守原路线全部限制（`min(--max-bytes, 4 MiB)` 源文件、XLSX 完整工作簿解析及解压/结构预算、矩形膨胀与 16 MiB 转换内容上限）。候选独立受 `min(--max-bytes, 16 MiB)` 限制，先检查文件大小，再以 64 KiB 缓冲区读取；实际读取最多上限加 1 个超限探测字节。发现不匹配后仍读取至 EOF 或预算/读取失败，以覆盖尾随字节。该上限不是源文件加候选的总 I/O 上限；两者分别计量。
+源解析/转换继续遵守原路线全部限制，包括 `min(--max-bytes, 4 MiB)` 源文件及各路线的解析、解压、结构、文本/矩形和产物预算；16 MiB 候选上限不放宽生成器自身更严格的预算。候选独立受 `min(--max-bytes, 16 MiB)` 限制，先检查文件大小，再以 64 KiB 缓冲区读取；实际读取最多上限加 1 个超限探测字节。发现不匹配后仍读取至 EOF 或预算/读取失败，以覆盖尾随字节。该上限不是源文件加候选的总 I/O 上限；两者分别计量。
 
-XLSX 仍须明确选表；范围和值策略必须与所核对的转换一致，选择仅限定转换矩形，不绕过完整工作簿验证。只使用已存储值/公式缓存，不重算，缺失缓存仍失败，陈旧缓存仍可能被成功复现。转换的损失和注入风险警告保留；`preserve` 不会因为核对相等变得安全。
+XLSX 必须使用 `--sheet NAME`、`--sheet-index N` 或 `--all-sheets` 三者之一，不默认选择第一张表。`--all-sheets` 仅用于 HTML/MD，与两个单表选项互斥，按源顺序包含所有 hidden/veryHidden 和空表，可能暴露通常不可见的数据；可选 `--range` 统一应用于各表。范围和值策略必须与所核对的转换一致，选择不是隐私边界，不绕过完整工作簿的子集准入和预算检查。只使用已存储值/公式缓存，不重算，缺失缓存仍失败，陈旧缓存仍可能被成功复现。转换的损失和注入风险警告保留；`preserve` 不会因为核对相等变得安全。
 
 JSON 增加原生路径表示的 `against` 与 `verification`。完整比较后，后者含 `scope`、`matches`、`expected_bytes`、`actual_bytes`、`expected_sha256` 和 `actual_sha256`。相等退出 0；不等为 `status=mismatch`、退出 6、诊断 `verification_mismatch`，仍带完整比较证据。读取、策略或转换错误时 `verification=null`，沿用对应错误退出码，不把失败当作普通不匹配。返回证据不包含源内容或候选内容，`outputs=[]`。
 
 文件未加锁、未原子快照化。固定句柄只能固定对象，不能阻止内容改写；读取期间的字节可能并不对应任何一个瞬时完整版本。匹配只能说明两次观察得到的生成/候选字节相同，不证明文件此后不变，也不证明打开时或结束时的完整文件一致。无硬超时或取消保证，慢文件系统仍可能阻塞。
 
-CLI `verify` 必须提供 `--format`、`--to`、`--against`。CSV/TSV 接受 `--to csv|tsv|html`，不可使用 XLSX 选择选项；CSV/TSV 输出可用 `--value-policy`，HTML 输出不可使用该选项；XLSX 必须使用 `--sheet NAME` 或 `--sheet-index N`，可加 `--range` 和 `--value-policy reject-formula-like|preserve`。不接受 convert 的文件发布参数。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。
+CLI `verify` 必须提供 `--format`、`--to`、`--against`，使用与生成待比较产物相同的路线和选项。`--sheet`、`--sheet-index`、`--range`、`--all-sheets` 仅用于 XLSX；`--slides` 仅用于 PPTX；`--include-pictures` 仅用于 DOCX → HTML，图片内容和引用元数据不进入生成 HTML。`--value-policy reject-formula-like|preserve` 适用于 CSV/TSV → CSV/TSV/MD、XLSX 单表及全表 MD；单表 XLSX → HTML 虽接纳该选项但不进行公式式文本筛查，全表 HTML 拒绝该选项。text、DOCX、PPTX 源和 CSV/TSV → HTML/XLSX 均不接纳值策略选项。不接受 convert 的 `--output-root`、`--output` 文件发布参数，也不接纳 `--include-headers-footers`。JSON 核对报告含最终换行最多 64 KiB，超限退出 4 且不输出部分证据；此预算也在普通文本模式先检查。参数/初始化/报告预算错误可能使用通用错误信封，而不含 `verification`。普通文本模式输出 Match/Mismatch、两侧字节数与摘要，警告走 stderr；不是转换内容流。
 
 ## 十六、可选只读 MCP 适配器
 
