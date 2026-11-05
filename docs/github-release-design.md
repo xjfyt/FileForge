@@ -22,9 +22,10 @@
   源码嵌入 notice/非 Cargo 代码覆盖及六个目标的原生运行库审查全部未解除。
 - [运行库报告](native-runtime-notice-review.md)仅为诊断，
   `diagnostic_only=true`、`distribution_allowed=false` 是设计要求，不能改写为批准凭证。
-- [Cargo.toml](../Cargo.toml)及 Cargo.lock 的工作区包版本为 `0.1.0`，
-  与用户要求的 `v0.0.1` 不符。若最终仍发布 v0.0.1，先统一包版本、lockfile、
-  CLI 版本测试和发布文件名，再重新构建；不能只给旧二进制贴新标签。
+- 原始检查时工作区包版本为 `0.1.0`；当前 [Cargo.toml](../Cargo.toml)及
+  Cargo.lock 的三个工作区包已统一为 `0.0.1`，CLI/MCP 版本断言跟随包版本。
+  这只解决源码版本一致性，不是构建或发布验收；最终仍须重新构建并核对发布文件名，
+  不能只给旧二进制贴新标签。
 - 最低 Windows 10、macOS 12 和目标 glibc 2.28 系统/内核的原始产物实测仍不足。
   现代 runner 和静态 ABI 检查不等于这些最低系统的验收。
 

@@ -13,6 +13,16 @@ cargo test --workspace --locked --target-dir target/check-default
 cargo test --workspace --all-features --locked --target-dir target/check-all-features
 ```
 
+版本一致性还可用 Python 3.11+ 标准库单独检查（不替代 Rust 编译或运行测试）：
+
+```sh
+python3 scripts/check_versions.py
+python3 -m unittest discover -s scripts -p test_check_versions.py
+```
+
+该检查要求工作区版本为 `0.0.1`，成员继承工作区版本，且 Cargo.lock 的本地成员版本一致。
+软件包版本与 JSON 报告 schema 是独立版本；schema 仍为 `1.0`，CLI/MCP 复用核心常量。
+
 不要用 `cargo fmt` 自动改写来代替格式检查结果。依赖首次获取可能需要网络；`--locked` 保证不隐式改写锁文件，不能保证依赖已缓存。
 
 默认与启用 feature 的检查必须使用不同 target 目录，尤其在多个终端或 worker 并行执行时。CLI 集成测试通过 Cargo 提供的 `CARGO_BIN_EXE_fileforge` 路径启动实际二进制；共用 target 时，不同 feature 构建会替换同一 `debug/fileforge`，导致启用 MCP 的测试误启动默认二进制。Cargo 的构建锁不能作为整个测试进程期间的产物隔离保证。不要跳过测试、降低断言或把此类失败算作通过；使用上面的独立目录重跑。并行使用不同工具链或其他 feature 组合时，也应各自选择独立目录。

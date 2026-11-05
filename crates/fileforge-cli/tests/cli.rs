@@ -11,15 +11,21 @@ fn json(output: &Output) -> serde_json::Value {
 #[test]
 fn help_and_version() {
     assert!(run(&["--help"]).status.success());
-    assert!(String::from_utf8(run(&["--version"]).stdout)
-        .unwrap()
-        .contains("0.1.0"));
+    let version = run(&["--version"]);
+    assert!(version.status.success());
+    assert!(version.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(version.stdout).unwrap().trim(),
+        format!("fileforge {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 #[test]
 fn truthful_capabilities() {
     let result = run(&["--json", "capabilities"]);
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
+    assert_eq!(json(&result)["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(json(&result)["schema_version"], fileforge_core::SCHEMA_VERSION);
     assert_eq!(json(&result)["conversions"][0]["to"], "html");
     assert_eq!(
         json(&result)["inspection_available"],
@@ -34,6 +40,7 @@ fn truthful_capabilities() {
         cfg!(windows)
     );
     let formats = json(&run(&["formats", "--json"]));
+    assert_eq!(formats["schema_version"], fileforge_core::SCHEMA_VERSION);
     assert_eq!(
         formats["conversion_output"],
         serde_json::json!(["csv", "tsv", "html", "md", "xlsx"])

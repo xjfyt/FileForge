@@ -29,4 +29,4 @@ fileforge --root /trusted/input --json inspect report.pdf
 
 JSON 报告的 `input.pdf_header` 是新增可选字段，`pdf_header_only` 是新增警告。既有前缀标签、`input.evidence = prefix_only` 和退出码不变，但依赖固定字段/警告数量或完整快照的消费者应更新。当前 schema 仍是发布前 `1.0`；按[报告契约](architecture.md)容忍新增字段。
 
-Rust API 与 JSON 兼容性须分别看待：公开 `fileforge_core::Input` 结构增加了 `pdf_header` 字段，因此下游直接使用 `Input { ... }` 字面量构造或未使用 `..` 的穷尽解构需要修改，否则无法编译。手动构造时可为缺少头部证据的输入设置 `pdf_header: None`；解构时明确读取字段或用 `..` 忽略新增字段。通过 `inspect`/`inspect_with_options` 获取报告并访问既有字段的调用方式不受此结构变动影响。当前 crate 为 `0.1.0` 发布前版本，不宣称此增量具有完整 Rust 源码兼容性。
+Rust API 与 JSON 兼容性须分别看待：公开 `fileforge_core::Input` 结构增加了 `pdf_header` 字段，因此下游直接使用 `Input { ... }` 字面量构造或未使用 `..` 的穷尽解构需要修改，否则无法编译。手动构造时可为缺少头部证据的输入设置 `pdf_header: None`；解构时明确读取字段或用 `..` 忽略新增字段。通过 `inspect`/`inspect_with_options` 获取报告并访问既有字段的调用方式不受此结构变动影响。当前 crate 为 `0.0.1` 发布前版本，不宣称此增量具有完整 Rust 源码兼容性。

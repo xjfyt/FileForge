@@ -41,6 +41,11 @@ impl Client {
         self.send(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"protocol-test","version":"1"}}})).await;
         let value = self.response().await;
         assert_eq!(value["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(value["result"]["serverInfo"]["name"], "fileforge");
+        assert_eq!(
+            value["result"]["serverInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
         assert!(value["result"]["capabilities"]["tools"].is_object());
         assert!(value["result"]["capabilities"].get("resources").is_none());
         self.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
@@ -91,6 +96,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
         }
         let caps = client.call("fileforge_capabilities", json!({})).await;
         let caps = &caps["result"]["structuredContent"];
+        assert_eq!(caps["schema_version"], fileforge_core::SCHEMA_VERSION);
         assert_eq!(caps["max_session_messages"], 256);
         assert_eq!(caps["extraction"], false);
         let inspect = client

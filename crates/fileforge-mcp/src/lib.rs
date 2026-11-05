@@ -1,6 +1,8 @@
 //! Experimental read-only MCP stdio adapter. No network or child-process code.
 //! Launch authorization is immutable; client roots and arguments cannot expand it.
-use fileforge_core::{inspect_with_options, plan, InspectOptions, Policy, DEFAULT_MAX_BYTES};
+use fileforge_core::{
+    inspect_with_options, plan, InspectOptions, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION,
+};
 use rmcp::{
     model::*,
     service::{RequestContext, RxJsonRpcMessage, TxJsonRpcMessage},
@@ -66,7 +68,7 @@ impl Server {
         })
     }
     fn capabilities(&self) -> Value {
-        json!({"schema_version":"1.0", "experimental":true,
+        json!({"schema_version":SCHEMA_VERSION, "experimental":true,
             "transport":"stdio", "protocol_versions":["2025-11-25"],
             "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan"],
             "read_only":true, "network_access_implemented":false, "network_sandbox":false,
