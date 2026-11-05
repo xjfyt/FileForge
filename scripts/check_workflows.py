@@ -2,9 +2,9 @@
 """Validate workflow YAML syntax and FileForge's required CI structure.
 
 Requires PyYAML==6.0.3. This is not a full GitHub Actions schema validator:
-Only runner context in job-level env is checked semantically; other expressions,
+Trigger policy and runner context in job-level env are checked; other expressions,
 action inputs, and runner execution still require native CI. All scanned workflows
-currently must declare the three repository-required triggers.
+must automatically run only on tag pushes, with manual dispatch for testing.
 BaseLoader deliberately preserves `on` as text (YAML 1.1 boolean coercion would
 otherwise silently rename this GitHub Actions key). No YAML objects execute.
 """
@@ -18,7 +18,7 @@ import sys
 import yaml
 
 REQUIRED_FILES = {"ci.yml", "docs-integrity.yml"}
-REQUIRED_EVENTS = {"push", "pull_request", "workflow_dispatch"}
+REQUIRED_EVENTS = {"push", "workflow_dispatch"}
 
 
 class UniqueKeyLoader(yaml.BaseLoader):
@@ -78,10 +78,14 @@ def validate(name: str, text: str) -> list[str]:
         return [f"{name}: workflow must be a mapping"]
     events = document.get("on")
     if not isinstance(events, dict):
-        errors.append(f"{name}: 'on' must map push, pull_request and workflow_dispatch triggers")
+        errors.append(f"{name}: 'on' must map tag-only push and workflow_dispatch triggers")
     else:
         for event in sorted(REQUIRED_EVENTS - events.keys()):
             errors.append(f"{name}: missing required trigger {event!r}")
+        for event in sorted(events.keys() - REQUIRED_EVENTS):
+            errors.append(f"{name}: trigger {event!r} is not allowed; use tag pushes or manual dispatch")
+        if "push" in events and events["push"] != {"tags": ["**"]}:
+            errors.append(f"{name}: push must contain only tags: ['**'] (all tags, no branch pushes)")
     jobs = document.get("jobs")
     if not isinstance(jobs, dict) or not jobs:
         errors.append(f"{name}: 'jobs' must be a non-empty mapping")

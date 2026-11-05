@@ -2,7 +2,8 @@ name: Documentation integrity
 
 on:
   push:
-  pull_request:
+    tags:
+      - "**"
   workflow_dispatch:
 
 permissions:

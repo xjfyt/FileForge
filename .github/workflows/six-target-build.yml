@@ -2,7 +2,8 @@ name: Six-target native builds
 
 on:
   push:
-  pull_request:
+    tags:
+      - "**"
   workflow_dispatch:
 
 permissions:

@@ -13,7 +13,8 @@ SPEC.loader.exec_module(MODULE)
 VALID = """name: Checks
 on:
   push:
-  pull_request:
+    tags:
+      - "**"
   workflow_dispatch:
 jobs:
   test:
@@ -34,7 +35,7 @@ class WorkflowTests(unittest.TestCase):
         text = VALID.replace("python -O script.py", "cargo test -p fileforge-core --locked output:: -- --nocapture")
         errors = MODULE.validate("ci.yml", text)
         self.assertEqual(len(errors), 1)
-        self.assertIn("ci.yml:10:59:", errors[0])
+        self.assertIn("ci.yml:11:59:", errors[0])
         self.assertIn("invalid YAML: mapping values are not allowed here", errors[0])
 
     def test_quoted_command_and_block_scalar_pass(self):
@@ -44,12 +45,52 @@ class WorkflowTests(unittest.TestCase):
 
     def test_duplicate_jobs_rejected(self):
         errors = MODULE.validate("ci.yml", VALID + "jobs: {}\n")
-        self.assertEqual(errors, ["ci.yml:11:1: invalid YAML: duplicate key 'jobs'"])
+        self.assertEqual(errors, ["ci.yml:12:1: invalid YAML: duplicate key 'jobs'"])
 
     def test_missing_each_required_trigger_fails(self):
         for event in MODULE.REQUIRED_EVENTS:
             with self.subTest(event=event):
-                self.assertEqual(MODULE.validate("ci.yml", VALID.replace(f"  {event}:\n", "")), [f"ci.yml: missing required trigger '{event}'"])
+                block = '  push:\n    tags:\n      - "**"\n' if event == "push" else f"  {event}:\n"
+                self.assertEqual(MODULE.validate("ci.yml", VALID.replace(block, "")), [f"ci.yml: missing required trigger '{event}'"])
+
+    def test_extra_automatic_triggers_rejected(self):
+        for event in ("pull_request", "pull_request_target", "schedule", "release", "workflow_run", "create"):
+            with self.subTest(event=event):
+                text = VALID.replace("  workflow_dispatch:\n", f"  workflow_dispatch:\n  {event}:\n")
+                self.assertEqual(MODULE.validate("ci.yml", text), [
+                    f"ci.yml: trigger '{event}' is not allowed; use tag pushes or manual dispatch"
+                ])
+
+    def test_unfiltered_branch_or_restricted_tag_pushes_rejected(self):
+        filters = (
+            "", " {}", " [tags]",
+            "\n    branches: ['**']",
+            "\n    tags: ['**']\n    branches: [main]",
+            "\n    tags: ['**']\n    branches-ignore: [main]",
+            "\n    tags-ignore: [draft]",
+            "\n    tags: []", "\n    tags: '**'",
+            "\n    tags: ['*']", "\n    tags: ['v*']",
+            "\n    tags: ['**', '!draft/**']",
+            "\n    tags: ['**']\n    paths: ['src/**']",
+        )
+        for push_filter in filters:
+            with self.subTest(push_filter=push_filter):
+                text = VALID.replace('  push:\n    tags:\n      - "**"\n', f"  push:{push_filter}\n")
+                self.assertEqual(MODULE.validate("ci.yml", text), [
+                    "ci.yml: push must contain only tags: ['**'] (all tags, no branch pushes)"
+                ])
+
+    def test_non_mapping_events_rejected(self):
+        for events in ("push", "[push, workflow_dispatch]", "null"):
+            with self.subTest(events=events):
+                text = VALID.replace('on:\n  push:\n    tags:\n      - "**"\n  workflow_dispatch:', f"on: {events}")
+                self.assertEqual(MODULE.validate("ci.yml", text), [
+                    "ci.yml: 'on' must map tag-only push and workflow_dispatch triggers"
+                ])
+
+    def test_manual_dispatch_inputs_allowed(self):
+        text = VALID.replace("  workflow_dispatch:\n", "  workflow_dispatch:\n    inputs:\n      note:\n        type: string\n")
+        self.assertEqual(MODULE.validate("ci.yml", text), [])
 
     def test_empty_jobs_and_invalid_step_fail(self):
         self.assertEqual(MODULE.validate("ci.yml", VALID[:VALID.index("jobs:")] + "jobs: {}\n"), ["ci.yml: 'jobs' must be a non-empty mapping"])
