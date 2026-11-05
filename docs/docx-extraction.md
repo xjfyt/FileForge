@@ -191,6 +191,17 @@ cargo test --locked -p fileforge-cli --test docx
 
 未知节点/属性、重复容器/边、非空内容、越界数值和无效字面值整体失败。全篇既有 ZIP/XML 深度/节点/输入预算、块/段落/单元格预算及输出预算不变，格式节点也计入 XML 限额。其他格式属性沿用原子集，不构成全 schema 验证；合并单元格、嵌套表格、修订、内容控件等原有拒绝策略不变。成功不表示还原了 Word 表格的视觉样式。
 
+## 直接段落自定义制表位声明
+
+正文、简单表格及已启用页眉/页脚中的直接 `pPr/tabs/tab` 声明现可作为有限格式接纳。这是兼容性扩展，不是 Word 对齐或可见文字渲染；原先仅因为此格式声明失败的文件可以成功，但不会生成点线等前导字符。实际 run 中的 `w:tab` 仍输出一个 U+0009，原有文字、段落/单元格次序与空白不变。JSON、text、Markdown 和 HTML 均不保存或应用制表位目录；浏览器/终端的 TAB 显示位置可能不同，不能从输出推断源对齐。成功警告明确此视觉信息丢失。
+
+- 只允许一个无属性的 `w:tabs`，必须含至少一个无子节点的 `w:tab`。容器和叶节点只允许 XML 空白，不允许被丢弃的其他文字。
+- 每个声明必须有 `w:val`、`w:pos`，可有 `w:leader`，其他属性、关系属性、命名空间伪装、扩展和嵌套内容均拒绝。`val` 仅为 `clear/left/start/center/right/end/decimal/bar/num`；leader 仅为 `none/dot/hyphen/underscore/heavy/middleDot`，缺省也可接受。旧式 `list` 仍不支持。
+- `pos` 只接受可选负号加十进制数字，限定 -31680–31680 twips。这是 [Word 实现范围](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/c52e929c-fa38-4f88-9ee7-f6ec4b1ab882)，不是对完整 XML Schema integer 取值的限制。范围外、单位字符串、正号及周围空白等未支持表示返回 `unsupported_docx`，不据此宣称输入在所有 OOXML 版本下非法。
+- 重复位置和 `clear` 只作为独立格式声明校验，不排序、去重、合并或求解最终制表位；不生成有效格式。样式/编号中的原有制表位解析、默认制表位、节声明和页眉页脚引用策略不变，也不扩大其他父节点的内容白名单。
+
+完整包、关系、XML 节点/文本/深度以及原有块、段落、表格和输出预算均保留；这些格式节点继续计入 XML 限额，不因无正文而跳过。原有继承隐藏文字、布局、合并表格等限制仍适用。默认模式仍拒绝页眉页脚；只有显式故事模式才检查并返回其受支持文本。结构及枚举参考 [Microsoft Open XML SDK 的 TabStop 定义](https://github.com/dotnet/Open-XML-SDK/blob/main/data/schemas/schemas_openxmlformats_org_wordprocessingml_2006_main.json)。
+
 ## 可选的独立页眉/页脚存储文本
 
 ```sh

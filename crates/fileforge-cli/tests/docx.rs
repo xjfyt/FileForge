@@ -1575,3 +1575,84 @@ fn non_xml_structural_text_never_returns_or_publishes_partial_docx() {
         assert!(json(&out)["verification"].is_null());
     }
 }
+
+#[test]
+fn custom_tab_stops_preserve_tabs_and_fail_before_output_on_late_bad_declarations() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = r#"<w:tabs><w:tab w:val="right" w:pos="1440" w:leader="dot"/></w:tabs>"#;
+    let source =
+        format!("<w:p><w:pPr>{good}</w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>");
+    std::fs::write(dir.path().join("good"), fixture(&source)).unwrap();
+    let out = run(
+        dir.path(),
+        &["--json", "extract", "good", "--format", "docx"],
+    );
+    assert!(out.status.success());
+    let report = json(&out);
+    assert_eq!(report["document"]["text"], "A\tB");
+    assert!(report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["message"].as_str().unwrap().contains(
+            "custom tab stop positions, alignment and leaders are validated but ignored"
+        )));
+    let raw = run(
+        dir.path(),
+        &["extract", "good", "--format", "docx", "--to", "text"],
+    );
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, b"A\tB");
+    for bad in [
+        good.replace("<w:tabs>", "<w:tabs>&#160;"),
+        good.replace("w:pos=", "r:id=\"evil\" w:pos="),
+        good.replace("/>", "><w:t>HIDDEN</w:t></w:tab>"),
+        good.replace("1440", "31681"),
+    ] {
+        let source = format!(
+            "<w:p><w:r><w:t>FIRST_PRIVATE</w:t></w:r></w:p><w:p><w:pPr>{bad}</w:pPr></w:p>"
+        );
+        std::fs::write(dir.path().join("bad"), fixture(&source)).unwrap();
+        let out = run(
+            dir.path(),
+            &["--json", "extract", "bad", "--format", "docx"],
+        );
+        assert!(!out.status.success());
+        assert!(json(&out)["document"].is_null());
+        assert!(!String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("FIRST_PRIVATE"));
+        for args in [
+            vec!["extract", "bad", "--format", "docx", "--to", "text"],
+            vec!["extract", "bad", "--format", "docx", "--to", "md"],
+            vec!["convert", "bad", "--format", "docx", "--to", "html"],
+        ] {
+            let out = run(dir.path(), &args);
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            let mut file_args = args.clone();
+            file_args.extend([
+                "--output-root",
+                dir.path().to_str().unwrap(),
+                "--output",
+                "must-not-exist",
+            ]);
+            let out = run(dir.path(), &file_args);
+            assert!(!out.status.success());
+            assert!(!dir.path().join("must-not-exist").exists());
+        }
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["docx_support"]["custom_tab_stops"]["positions_alignment_leaders_rendered"],
+        false
+    );
+    assert_eq!(
+        caps["docx_support"]["custom_tab_stops"]["position_min"],
+        -31680
+    );
+    assert_eq!(
+        caps["docx_support"]["custom_tab_stops"]["position_max"],
+        31680
+    );
+}

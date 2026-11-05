@@ -296,10 +296,74 @@ fn bounded_unsigned(v: &str, max: u32) -> Result<(), Error> {
 }
 // Property trees can alter interpretation (hidden text, numbering, revisions,
 // embedded objects). Admit only explicitly enumerated formatting declarations.
+// A direct paragraph declaration, distinct from the w:tab text token in runs.
+// Styles and numbering retain their existing validation and interpretation.
+fn paragraph_tab_stops(n: &Node) -> Result<(), Error> {
+    only(n, &["tab"])?;
+    if !n.attrs.is_empty() {
+        return Err(unsupported(
+            "Unsupported custom tab stop container attributes",
+        ));
+    }
+    if n.children.is_empty() {
+        return Err(invalid());
+    }
+    for tab in &n.children {
+        structural(tab)?;
+        if !tab.children.is_empty() {
+            return Err(unsupported("Nested custom tab stop content is unsupported"));
+        }
+        let (mut value, mut position, mut leader) = (None, None, None);
+        for ((ns, key), v) in &tab.attrs {
+            if ns != W {
+                return Err(unsupported("Unsupported custom tab stop attributes"));
+            }
+            match key.as_str() {
+                "val" => value = Some(v.as_str()),
+                "pos" => position = Some(v.as_str()),
+                "leader" => leader = Some(v.as_str()),
+                _ => return Err(unsupported("Unsupported custom tab stop attributes")),
+            }
+        }
+        let value = value.ok_or_else(invalid)?;
+        if ![
+            "clear", "left", "start", "center", "right", "end", "decimal", "bar", "num",
+        ]
+        .contains(&value)
+        {
+            return Err(unsupported("Unsupported custom tab stop alignment"));
+        }
+        if leader.is_some_and(|v| {
+            !["none", "dot", "hyphen", "underscore", "heavy", "middleDot"].contains(&v)
+        }) {
+            return Err(unsupported("Unsupported custom tab stop leader"));
+        }
+        let position = position.ok_or_else(invalid)?;
+        let digits = position.strip_prefix('-').unwrap_or(position);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(unsupported(
+                "Only signed decimal custom tab positions are supported",
+            ));
+        }
+        let position: i32 = position
+            .parse()
+            .map_err(|_| unsupported("Unsupported custom tab position range"))?;
+        // Word's implementation range, not a claim about all schema integers.
+        if !(-31_680..=31_680).contains(&position) {
+            return Err(unsupported("Unsupported custom tab position range"));
+        }
+    }
+    Ok(())
+}
 fn property(n: &Node, allowed: &[&str]) -> Result<(), Error> {
     only(n, allowed)?;
     for c in &n.children {
         structural(c)?;
+        if n.is(W, "pPr") && c.is(W, "tabs") {
+            unique(n, "tabs")?;
+            paragraph_tab_stops(c)?;
+            continue;
+        }
         if n.is(W, "pPr") && c.is(W, "numPr") {
             numbering::declaration(c)?;
             continue;
@@ -489,6 +553,7 @@ fn paragraph(n: &Node, paragraph_index: usize, links: &mut Links<'_>) -> Result<
             &[
                 "pStyle",
                 "numPr",
+                "tabs",
                 "keepNext",
                 "keepLines",
                 "pageBreakBefore",
@@ -1275,7 +1340,7 @@ fn extract_opened_selected(
             if include_stories {
                 report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {
@@ -1364,6 +1429,155 @@ mod tests {
     }
     fn body(s: &str) -> Result<Document, Error> {
         parse(&archive(&fixture(s), true))
+    }
+    #[test]
+    fn direct_tab_stops_preserve_text_without_applying_formatting() {
+        for val in [
+            "clear", "left", "start", "center", "right", "end", "decimal", "bar", "num",
+        ] {
+            for leader in [
+                None,
+                Some("none"),
+                Some("dot"),
+                Some("hyphen"),
+                Some("underscore"),
+                Some("heavy"),
+                Some("middleDot"),
+            ] {
+                let leader = leader
+                    .map(|v| format!(" w:leader=\"{v}\""))
+                    .unwrap_or_default();
+                for pos in ["-31680", "-1", "0", "1440", "31680"] {
+                    let source = format!("<w:p><w:pPr><w:tabs> \t<w:tab w:val=\"{val}\" w:pos=\"{pos}\"{leader}/>\n</w:tabs></w:pPr><w:r><w:t>  雪&#160;&#x2028;</w:t><w:tab/><w:t>123.45</w:t></w:r></w:p>");
+                    assert_eq!(body(&source).unwrap().text, "  雪\u{a0}\u{2028}\t123.45");
+                }
+            }
+        }
+        // Duplicate positions are independent ignored declarations; no fake
+        // effective-style resolution, sorting or deduplication is performed.
+        assert_eq!(body(r#"<w:p><w:pPr><w:tabs><w:tab w:val="clear" w:pos="1440"/><w:tab w:val="right" w:pos="1440"/></w:tabs></w:pPr><w:r><w:tab/></w:r></w:p>"#).unwrap().text, "\t");
+    }
+    #[test]
+    fn direct_tab_stops_reject_text_relationships_and_unknown_structure() {
+        let good = r#"<w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs>"#;
+        let mut bad = vec![
+            "<w:tabs/>".into(),
+            format!("{good}{good}"),
+            good.replace(
+                "<w:tabs>",
+                &format!("<w:tabs xmlns:r=\"{R}\" r:id=\"external\">"),
+            ),
+            good.replace(
+                "w:pos=",
+                &format!("xmlns:r=\"{R}\" r:id=\"external\" w:pos="),
+            ),
+            good.replace("w:pos=", "extra=\"secret\" w:pos="),
+            good.replace(" w:pos=\"1440\"", ""),
+            good.replace(" w:val=\"left\"", ""),
+            good.replace("w:pos", "pos"),
+            good.replace("<w:tab ", "<fake:tab xmlns:fake=\"urn:other\" "),
+            good.replace("/>", "><w:t>HIDDEN</w:t></w:tab>"),
+            good.replace("<w:tab w:val=\"left\" w:pos=\"1440\"/>", "<w:ins/>"),
+            good.replace("<w:tab w:val=\"left\" w:pos=\"1440\"/>", "<w:extLst/>"),
+            good.replace("w:pos=", "w:leader=\"unknown\" w:pos="),
+        ];
+        for pos in [
+            "-31681",
+            "31681",
+            "999999999999999999999",
+            "",
+            "-",
+            "+1",
+            " 1 ",
+            "1pt",
+            "1.5",
+            "１２",
+        ] {
+            bad.push(good.replace("1440", pos));
+        }
+        for val in ["list", "unknown", ""] {
+            bad.push(good.replace("left", val));
+        }
+        for text in [
+            "HIDDEN",
+            "\u{a0}",
+            "\u{2028}",
+            "&#160;",
+            "<![CDATA[HIDDEN]]>",
+        ] {
+            bad.push(good.replace("<w:tabs>", &format!("<w:tabs>{text}")));
+            bad.push(good.replace("/>", &format!(">{text}</w:tab>")));
+        }
+        for tabs in bad {
+            let source = format!("<w:p><w:r><w:t>FIRST_PRIVATE</w:t></w:r></w:p><w:p><w:pPr>{tabs}</w:pPr><w:r><w:t>LAST_PRIVATE</w:t></w:r></w:p>");
+            assert!(body(&source).is_err(), "{tabs}");
+        }
+        for pos in ["-31681", "31681", "+1", " 1 ", "1pt"] {
+            let source = format!("<w:p><w:pPr>{}</w:pPr></w:p>", good.replace("1440", pos));
+            assert_eq!(body(&source).unwrap_err().code, "unsupported_docx");
+        }
+        for source in [
+            format!("<w:p><w:r><w:rPr>{good}</w:rPr><w:t>text</w:t></w:r></w:p>"),
+            format!("<w:p>{good}</w:p>"),
+            format!("<w:sectPr>{good}</w:sectPr>"),
+        ] {
+            assert!(body(&source).is_err());
+        }
+    }
+    #[test]
+    fn direct_tab_stops_keep_text_and_paragraph_budgets() {
+        let prop = r#"<w:pPr><w:tabs><w:tab w:val="left" w:pos="1440"/></w:tabs></w:pPr>"#;
+        for bytes in [65536, 65537] {
+            let source = format!(
+                "<w:p>{prop}<w:r><w:t>{}</w:t></w:r></w:p>",
+                "x".repeat(bytes)
+            );
+            let result = body(&source);
+            if bytes == 65536 {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
+        for count in [MAX_BLOCKS, MAX_BLOCKS + 1] {
+            let source = format!("<w:p>{prop}<w:r><w:t>x</w:t></w:r></w:p>").repeat(count);
+            let result = body(&source);
+            if count == MAX_BLOCKS {
+                assert!(result.is_ok());
+            } else {
+                assert_eq!(result.unwrap_err().exit_code, 4);
+            }
+        }
+    }
+    #[test]
+    fn real_python_docx_tab_stops_fixture_and_optional_story_context() {
+        let d = parse(include_bytes!(
+            "../tests/fixtures/python-docx-tab-stops.docx"
+        ))
+        .unwrap();
+        assert_eq!(d.blocks.len(), 2);
+        assert!(d.text.contains("Invoice\t123.45\t雪"));
+        assert!(d.text.contains("cell\tvalue"));
+        let tabs =
+            r#"<w:pPr><w:tabs><w:tab w:val="right" w:pos="1440" w:leader="dot"/></w:tabs></w:pPr>"#;
+        let refs = r#"<w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr>"#;
+        let story =
+            format!("<w:p>{tabs}<w:r><w:t>header</w:t><w:tab/><w:t>value</w:t></w:r></w:p>");
+        let p = story_fixture(
+            refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[("word/header1.xml", "header", &story)],
+        );
+        assert!(parse(&archive(&p, true)).is_err());
+        let d = parse_with_options(&archive(&p, true), true).unwrap();
+        assert_eq!(d.header_footer_stories.unwrap()[0].text, "header\tvalue");
+        let bad = story.replace("<w:tabs>", "<w:tabs>&#160;");
+        let p = story_fixture(
+            refs,
+            &story_rel("h", "header", "header1.xml"),
+            &[("word/header1.xml", "header", &bad)],
+        );
+        assert!(parse_with_options(&archive(&p, true), true).is_err());
     }
     #[test]
     fn structural_text_requires_xml_whitespace_without_trimming_literals() {

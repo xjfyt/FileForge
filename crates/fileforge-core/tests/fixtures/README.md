@@ -115,3 +115,12 @@ ordinary font/alignment properties. Original synthetic content only, no network,
 Office rendering or external resources. This covers stored-text compatibility,
 not visual fidelity. Generator: `scripts/generate_pptx_spacing_fixture.py` (optional
 python-pptx dependency only for regeneration, not required by Rust tests/runtime).
+
+## python-docx-tab-stops.docx
+
+Generated locally with python-docx 1.2.0 using public APIs, 2026-11-04. Original
+synthetic body/table text with explicit tab stop positions and leaders. It tests
+stored TAB/text compatibility, not Word layout or generated leader characters.
+No network, Word rendering or external resources. Optional regeneration script:
+`scripts/generate_docx_tab_stops_fixture.py`. The Rust runtime/tests do not depend
+on python-docx. ZIP timestamps may change when regenerated.
