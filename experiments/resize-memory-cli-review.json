@@ -1,0 +1,10 @@
+{
+  "scope": "One ordinary RGB PNG CLI resize 1920x1080 to 640x360 under /tmp; not CLI timing or repeated-destination rejection testing",
+  "output_bytes": 1683,
+  "output_sha256": "d6ffffcc73a603cad7394b217f5ed52115cc1cfcafa6f16aaee7091dbf46ffc5",
+  "byte_equal": true,
+  "publication_backend": "linux_atomic_no_replace",
+  "baseline_publication": "retained baseline.json confirms published=true, overwrite=false, file_sync_completed=true, directory_sync_completed=true",
+  "candidate_publication": "independent reviewer observation; candidate JSON not retained",
+  "core_repeat": "Separate historical-binary review measurements; original table unchanged"
+}

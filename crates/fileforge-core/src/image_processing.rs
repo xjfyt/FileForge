@@ -254,7 +254,76 @@ fn srgb(v: f32) -> u8 {
     };
     (v * 255.0).round() as u8
 }
+// Values use the same f32 conversion as the materialized reference. The LUT
+// is exact over the entire u8 input domain; it is not a transfer approximation.
+struct LinearView<'a> {
+    src: &'a Pixels,
+    lut: [f32; 256],
+}
+
+impl image::GenericImageView for LinearView<'_> {
+    type Pixel = image::Rgba<f32>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        (self.src.width, self.src.height)
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        assert!(x < self.src.width && y < self.src.height);
+        let offset = (y as usize * self.src.width as usize + x as usize) * self.src.channels;
+        let px = &self.src.bytes[offset..offset + self.src.channels];
+        let a = if self.src.channels == 4 {
+            f32::from(px[3]) / 255.0
+        } else {
+            1.0
+        };
+        image::Rgba([
+            self.lut[px[0] as usize] * a,
+            self.lut[px[1] as usize] * a,
+            self.lut[px[2] as usize] * a,
+            a,
+        ])
+    }
+}
+
 fn lanczos(mut src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
+    if (width, height) == (src.width, src.height) {
+        return Ok(src);
+    }
+    // Keep 8-bit source samples and materialize linear premultiplied pixels
+    // only when the existing image filter requests them. This removes the
+    // full source-sized RGBA32F allocation without changing filter arithmetic.
+    let lut = std::array::from_fn(|i| linear(i as u8));
+    let view = LinearView { src: &src, lut };
+    let resized =
+        image::imageops::resize(&view, width, height, image::imageops::FilterType::Lanczos3);
+    src.bytes = Vec::new();
+    let mut bytes = allocate(width as usize * height as usize * src.channels)?;
+    for (dst, px) in bytes.chunks_exact_mut(src.channels).zip(resized.pixels()) {
+        let a = px[3].clamp(0.0, 1.0);
+        let alpha = (a * 255.0).round() as u8;
+        for c in 0..3 {
+            dst[c] = if alpha == 0 { 0 } else { srgb(px[c] / a) };
+        }
+        if src.channels == 4 {
+            dst[3] = alpha;
+        }
+    }
+    Ok(Pixels {
+        width,
+        height,
+        channels: src.channels,
+        color: src.color,
+        bytes,
+    })
+}
+
+#[cfg(test)]
+fn lanczos_materialized_reference(
+    mut src: Pixels,
+    width: u32,
+    height: u32,
+) -> Result<Pixels, Error> {
     if (width, height) == (src.width, src.height) {
         return Ok(src);
     }
@@ -1060,5 +1129,103 @@ mod tests {
         let p = Policy::new(root.path(), 1).unwrap();
         assert!(process_png(&p, Path::new("sample.png"), Operation::Reencode).is_err());
         assert!(process_png(&p, Path::new("../sample.png"), Operation::Reencode).is_err());
+    }
+}
+
+#[cfg(test)]
+mod lazy_lanczos_tests {
+    use super::*;
+
+    #[test]
+    fn lazy_matches_materialized_exactly() {
+        for channels in [3, 4] {
+            // Include identity, narrow images, severe reduction, upsampling,
+            // odd dimensions and sizes crossing common vector lane widths.
+            for (w, h, ow, oh) in [
+                (1, 1, 1, 1),
+                (1, 257, 1, 7),
+                (257, 1, 7, 1),
+                (31, 19, 13, 7),
+                (63, 65, 1, 1),
+                (5, 7, 41, 29),
+                (256, 256, 127, 127),
+                (1024, 768, 320, 240),
+            ] {
+                for pattern in 0..3 {
+                    let mut seed = 0x12345678u32;
+                    let bytes: Vec<u8> = (0..w * h * channels)
+                        .map(|i| {
+                            seed ^= seed << 13;
+                            seed ^= seed >> 17;
+                            seed ^= seed << 5;
+                            match pattern {
+                                0 => seed as u8,
+                                1 if channels == 4 && i % 4 == 3 => {
+                                    [0, 1, 127, 254, 255][(i / 4) % 5]
+                                }
+                                1 => (i % 256) as u8,
+                                _ => {
+                                    if (i / channels) % 2 == 0 {
+                                        0
+                                    } else {
+                                        255
+                                    }
+                                }
+                            }
+                        })
+                        .collect();
+                    let source = || Pixels {
+                        width: w as u32,
+                        height: h as u32,
+                        channels,
+                        color: if channels == 4 {
+                            ColorType::Rgba8
+                        } else {
+                            ColorType::Rgb8
+                        },
+                        bytes: bytes.clone(),
+                    };
+                    let actual = lanczos(source(), ow, oh).unwrap();
+                    let expected = lanczos_materialized_reference(source(), ow, oh).unwrap();
+                    assert_eq!(
+                        actual.bytes, expected.bytes,
+                        "channels={channels}, {w}x{h}->{ow}x{oh}, pattern={pattern}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lookup_matches_transfer_for_all_samples_and_alpha() {
+        use image::GenericImageView;
+        let src = Pixels {
+            width: 256,
+            height: 256,
+            channels: 4,
+            color: ColorType::Rgba8,
+            bytes: (0..256)
+                .flat_map(|a| (0..256).flat_map(move |v| [v as u8, v as u8, v as u8, a as u8]))
+                .collect(),
+        };
+        let view = LinearView {
+            src: &src,
+            lut: std::array::from_fn(|i| linear(i as u8)),
+        };
+        for a in 0..256 {
+            for v in 0..256 {
+                let px = view.get_pixel(v, a);
+                let alpha = a as f32 / 255.0;
+                assert_eq!(
+                    px.0,
+                    [
+                        linear(v as u8) * alpha,
+                        linear(v as u8) * alpha,
+                        linear(v as u8) * alpha,
+                        alpha
+                    ]
+                );
+            }
+        }
     }
 }
