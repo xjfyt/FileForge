@@ -63,3 +63,9 @@ fileforge --root ./inputs --json verify table.csv --format csv --to md --against
 成功 `engine=fileforge-delimited-markdown`，`fidelity=decoded_strings_with_lossy_rectangular_presentation`。JSON `conversion` 含 source_format、`format:md`、`encoding:utf-8`、`record_ending:lf`（仅生成的行结束，源内部换行编码为字符引用）、row_count、column_count、row_widths、padded_cell_count、value_policy 和 content；另有精确 output_sha256。raw stdout 只有产物，警告/摘要在 stderr；文件发布只回元数据/收据，不重复内容。不得把 `losses=[]` 解释成无损。
 
 `verify` 使用同源方言和值策略，从身份检查使用的同一个已打开源句柄重新生成并逐字节比对；匹配退出 0、不匹配 6，不写文件。相同文件身份、解析或预算错误无证据；对照文件仍限 `min(--max-bytes,16 MiB)`。只证明生成字节一致，不证明语义/视觉等价、来源可信、请求身份或文件锁定快照。现有不覆盖/平台/持久化及未知结果处理规则不变。
+
+## CLI 只读重编码规划
+
+`plan table.csv --format csv --to tsv` 支持 CSV/TSV → CSV/TSV 四个显式组合，包括同方言重编码。它调用同一有界转换器，完整解析和生成后丢弃内容，仅输出报告，不写文件、不返回正文、产物哈希或发布回执。输入、字段、行列及生成内容预算不变，默认拒绝公式式文本（包括负数文本），不接受 `--value-policy preserve` 或输出参数。空表、参差行及格式规范化与默认 `convert` 相同。没有指定 `--format` 时仍不猜测路线，保留探测加 unsupported 的旧行为。
+
+这是 CLI 扩展；MCP plan/convert/verify 的六条 HTML/Markdown 路线不变。规划仍读取完整来源，不是隐私过滤、稳定快照，也不保证未来转换成功。

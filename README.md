@@ -20,7 +20,7 @@
 - 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；也可显式 `--all-sheets` 生成包含 hidden/veryHidden 表的单个离线 HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
 - 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；macOS 要求启用所有权检查、当前有效用户拥有且不可组/全局写入、无扩展 ACL 的输出根，[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项、macOS workspace/corpus 作业已通过（该提交整次 Rust CI 已成功，不代表后续修改已验证）；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；Windows/macOS 确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
-- 显式 `plan --format text|csv|tsv --to html|md` 复用已有有界转换器完整验证后丢弃产物；只返回报告，不输出正文、产物或文件。CSV/TSV Markdown 固定使用默认公式式文本拒绝策略；未指定格式不猜测路线，其他路线仍返回 `unsupported`。
+- 显式 `plan --format text|csv|tsv --to html|md`，以及 CLI `plan --format csv|tsv --to csv|tsv` 复用已有有界转换器完整验证后丢弃产物；只返回报告，不输出正文、产物或文件。CSV/TSV Markdown 和重编码固定使用默认公式式文本拒绝策略，不开放 preserve；MCP plan 仍仅六条 HTML/Markdown 路线。未指定格式不猜测路线，其他路线仍返回 `unsupported`。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
@@ -131,7 +131,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ta
 | `convert <input> --format csv\|tsv --to md` | 全文件转义 GFM 表格，支持同策略 `verify` | 参差行补空格有损，原 row_widths 仅在元数据；默认拒绝负数等公式式文本；[契约](docs/delimited-conversion.md#csvtsv--保守-markdown) |
 | `extract <input> --format pptx [--slides 1,3-5] [--to text]` | 幻灯片本地已存储文本 | 空白/隐藏页保留；母版/版式文字不合并；不是完整或可见文本；[契约](docs/pptx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
-| `plan <input> --to html\|md --format text\|csv\|tsv` | 完整有界验证后丢弃产物；只返回报告、不写文件 | 不猜格式；CSV/TSV Markdown 不开放 preserve；[文本计划](docs/plan-plain-text.md)、[表格计划](docs/plan-delimited-markdown.md) |
+| `plan <input> --to html\|md --format text\|csv\|tsv`；另 `--format csv\|tsv --to csv\|tsv` | 完整有界验证后丢弃产物；只返回报告、不写文件 | 不猜格式；CSV/TSV Markdown 与重编码不开放 preserve；[文本计划](docs/plan-plain-text.md)、[表格 Markdown 计划](docs/plan-delimited-markdown.md)、[CSV/TSV 重编码计划](docs/delimited-conversion.md#cli-只读重编码规划) |
 | `convert <input> --format csv\|tsv --to csv\|tsv` | 显式分隔符转换或同方言规范化 | UTF-8 无 BOM、全字段引用、CRLF 记录；默认拒绝公式样文本（包括负数文本），不静默改值；[合同](docs/delimited-conversion.md) |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
 | `extract <docx> --format docx --include-pictures` | 显式正文 inline 图片引用、固定缺失占位；`extract-image --format docx` 可导出单图 | 仅严格内部 DrawingML 子集，默认与HTML路线不变；[契约](docs/docx-extraction.md#显式正文-inline-图片引用与原图导出) |

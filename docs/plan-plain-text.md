@@ -3,8 +3,11 @@
 `fileforge --root ./inputs --json plan notes.bin --format text --to html`
 
 Use `--to md` for Markdown. An explicit `--format text` is required; neither
-extensions nor prefix detection select this route. Existing explicit CSV/TSV
-HTML and Markdown planning is unchanged. Other routes remain unsupported.
+extensions nor prefix detection select this route. Other targets for explicit plain-text planning remain unsupported. CLI also
+supports explicit CSV/TSV → HTML/Markdown and CSV/TSV → CSV/TSV; see
+[delimited Markdown planning](plan-delimited-markdown.md) and
+[delimited re-encoding planning](delimited-conversion.md#cli-只读重编码规划).
+MCP planning remains limited to its six text/CSV/TSV → HTML/Markdown routes.
 
 Planning calls the same bounded plain-text converter as `convert`, validates
 its generated artifact, then discards it. JSON includes only the existing report

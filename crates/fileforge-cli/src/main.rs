@@ -307,8 +307,8 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
-    /// Validate explicit text/CSV/TSV to HTML or Markdown without emitting content or files.
-    /// CSV/TSV Markdown uses the default reject-formula-like policy; other routes remain unsupported.
+    /// Validate explicit text/CSV/TSV to HTML/Markdown or CSV/TSV to CSV/TSV without content or files.
+    /// CSV/TSV Markdown and re-encoding use default formula rejection; other routes remain unsupported.
     Plan {
         input: PathBuf,
         #[arg(long)]
@@ -2309,6 +2309,23 @@ fn run(cli: Cli) -> io::Result<u8> {
                     plain_text::convert(&policy, &input, target).report
                 }
                 _ => match (to.as_str(), format.and_then(PlanFormat::delimiter)) {
+                    ("csv" | "tsv", Some(source)) => {
+                        let target = if to == "csv" {
+                            delimited::Delimiter::Csv
+                        } else {
+                            delimited::Delimiter::Tsv
+                        };
+                        // Validate with the same converter and default policy as convert;
+                        // retain only its report, never its generated cell content.
+                        delimited_table::convert(
+                            &policy,
+                            &input,
+                            source,
+                            target,
+                            delimited_table::ValuePolicy::RejectFormulaLike,
+                        )
+                        .report
+                    }
                     ("html", Some(source)) => html::convert(&policy, &input, source).0,
                     ("md", Some(source)) => {
                         // Keep the default delimited policy identical to convert.
