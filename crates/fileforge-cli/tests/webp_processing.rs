@@ -166,3 +166,121 @@ fn webp_ordinary_input_low_budget_keeps_security_exit_code() {
         assert!(!dir.path().join("refused.png").exists());
     }
 }
+
+#[cfg(feature = "native-webp")]
+#[test]
+fn native_webp_modes_receipts_and_no_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("source.png"),
+        include_bytes!("fixtures/png/rgba-2x3.png"),
+    )
+    .unwrap();
+    for mode in ["lossless", "lossy"] {
+        let name = format!("{mode}.webp");
+        let args = [
+            "image",
+            "transcode",
+            "source.png",
+            "--format",
+            "png",
+            "--to",
+            "webp",
+            "--webp-mode",
+            mode,
+            "--webp-quality",
+            "80",
+            "--webp-effort",
+            "4",
+            "--output-root",
+            root,
+            "--output",
+            &name,
+        ];
+        let out = run(dir.path(), &args);
+        assert!(out.status.success(), "{out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["conversion"]["image"]["lossy"], mode == "lossy");
+        assert_eq!(v["conversion"]["image"]["options"]["webp"]["effort"], 4);
+        let bytes = std::fs::read(dir.path().join(&name)).unwrap();
+        assert!(!run(dir.path(), &args).status.success());
+        assert_eq!(std::fs::read(dir.path().join(&name)).unwrap(), bytes);
+    }
+}
+
+#[cfg(not(feature = "native-webp"))]
+#[test]
+fn native_mode_is_never_silently_downgraded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("source.png"),
+        include_bytes!("fixtures/png/rgba-2x3.png"),
+    )
+    .unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "image",
+            "transcode",
+            "source.png",
+            "--format",
+            "png",
+            "--to",
+            "webp",
+            "--webp-mode",
+            "lossy",
+            "--output-root",
+            root,
+            "--output",
+            "out.webp",
+        ],
+    );
+    assert!(!out.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["diagnostics"][0]["code"], "native_webp_unavailable");
+    assert!(!dir.path().join("out.webp").exists());
+}
+
+#[cfg(feature = "native-webp")]
+#[test]
+fn jpeg_options_are_rejected_for_both_native_webp_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    std::fs::write(
+        dir.path().join("source.png"),
+        include_bytes!("fixtures/png/rgba-2x3.png"),
+    )
+    .unwrap();
+    for mode in ["lossless", "lossy"] {
+        for extra in [
+            ["--quality", "80"],
+            ["--sampling", "s444"],
+            ["--background", "ffffff"],
+        ] {
+            let mut args = vec![
+                "image",
+                "transcode",
+                "source.png",
+                "--format",
+                "png",
+                "--to",
+                "webp",
+                "--webp-mode",
+                mode,
+                "--output-root",
+                root,
+                "--output",
+                "refused.webp",
+            ];
+            args.extend(extra);
+            let out = run(dir.path(), &args);
+            assert!(!out.status.success());
+            let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["diagnostics"][0]["code"], "invalid_image_options");
+            assert_eq!(v["diagnostics"][0]["message"], "JPEG quality, sampling and background options cannot be used for PNG or WebP output");
+            assert!(!dir.path().join("refused.webp").exists());
+        }
+    }
+}

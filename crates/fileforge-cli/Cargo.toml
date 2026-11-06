@@ -11,6 +11,7 @@ path = "src/main.rs"
 [features]
 default = []
 image-processing = ["fileforge-core/image-processing"]
+native-webp = ["image-processing", "fileforge-core/native-webp"]
 mcp = ["dep:fileforge-mcp"]
 
 [dependencies]

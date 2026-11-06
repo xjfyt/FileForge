@@ -54,7 +54,7 @@ pub(super) struct Output {
 }
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Explicit PNG/JPEG/WebP transcoding. WebP output is LOSSLESS only; JPEG always lossy.
+    /// Explicit PNG/JPEG/WebP transcoding. WebP defaults to pure-Rust lossless; native modes require native-webp.
     Transcode {
         #[command(flatten)]
         input: Input,
@@ -62,6 +62,15 @@ pub(super) enum Command {
         output: Output,
         #[arg(long, value_enum)]
         to: Format,
+        /// Explicit native WebP mode (requires native-webp build).
+        #[arg(long, value_parser=["lossless", "lossy"])]
+        webp_mode: Option<String>,
+        /// Native WebP quality 0..100: lossy visual target, lossless compression search.
+        #[arg(long, requires="webp_mode", value_parser=clap::value_parser!(u8).range(0..=100))]
+        webp_quality: Option<u8>,
+        /// Native WebP method 0..6: computation/size tradeoff, not quality.
+        #[arg(long, requires="webp_mode", value_parser=clap::value_parser!(u8).range(0..=6))]
+        webp_effort: Option<u8>,
         /// Required for JPEG output; never inferred from the source.
         #[arg(long, value_parser=clap::value_parser!(u8).range(1..=100))]
         quality: Option<u8>,
@@ -153,6 +162,9 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             input,
             output,
             to,
+            webp_mode,
+            webp_quality,
+            webp_effort,
             quality,
             sampling,
             background,
@@ -178,6 +190,11 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 );
             }
             let options = jpeg::Options {
+                webp: webp_mode.map(|m| webp::EncodeOptions {
+                    lossy: m == "lossy",
+                    quality: webp_quality.unwrap_or(75),
+                    effort: webp_effort.unwrap_or(4),
+                }),
                 source: input.format.core(),
                 target: to.core(),
                 quality,
@@ -325,7 +342,7 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
     if !matches!(input.format, Format::Png) {
         let (code, message) = match input.format {
             Format::Jpeg => ("unsupported_jpeg_operation", "JPEG supports info and transcode only; use transcode --to jpeg with explicit quality and sampling for lossy recompression"),
-            Format::Webp => ("unsupported_webp_operation", "WebP supports info and transcode only; --to webp is lossless encoding, not optimization. Resize/rotate/crop/reencode/optimize remain PNG-only"),
+            Format::Webp => ("unsupported_webp_operation", "WebP supports info and transcode only; --to webp defaults to lossless encoding, not optimization; native modes require explicit --webp-mode. Resize/rotate/crop/reencode/optimize remain PNG-only"),
             Format::Png => unreachable!(),
         };
         return error(

@@ -27,6 +27,7 @@ pub enum Sampling {
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Options {
+    pub webp: Option<crate::webp_processing::EncodeOptions>,
     pub source: Format,
     pub target: Format,
     /// JPEG-only, 1..=100. Quality 100 is still lossy.
@@ -68,6 +69,7 @@ pub struct Metadata {
     pub output_sha256: String,
     pub lossy: bool,
     pub source_lossy: bool,
+    pub encoding_backend: &'static str,
     pub output_encoding: &'static str,
     pub alpha_composited: bool,
     pub output_decoded: bool,
@@ -319,6 +321,12 @@ pub fn transcode(policy: &Policy, path: &Path, options: Options) -> Result<Proce
     process_bytes(&png::read_png(policy, path)?, options)
 }
 fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
+    if let Some(w) = options.webp {
+        crate::webp_processing::validate_options(w)?;
+        if options.target != Format::Webp {
+            return Err(invalid("WebP options require WebP output"));
+        }
+    }
     match options.target {
         Format::Jpeg
             if options.quality.is_none_or(|q| q == 0 || q > 100) || options.sampling.is_none() =>
@@ -333,7 +341,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
                 || options.background.is_some() =>
         {
             return Err(invalid(
-                "JPEG quality, sampling and background options cannot be used for PNG or lossless WebP output",
+                "JPEG quality, sampling and background options cannot be used for PNG or WebP output",
             ))
         }
         _ => {}
@@ -433,24 +441,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             decode(&out.bytes, w, h)?; // decodability, NOT pixel equality or perceptual quality
         }
         Format::Webp => {
-            let encoded = image_webp::WebPEncoder::new(&mut out).encode(
-                &pixels.bytes,
-                pixels.width,
-                pixels.height,
-                if pixels.channels == 4 {
-                    image_webp::ColorType::Rgba8
-                } else {
-                    image_webp::ColorType::Rgb8
-                },
-            );
-            if out.exceeded {
-                return Err(Error::security("Image output budget exceeded"));
-            }
-            encoded.map_err(|_| crate::webp_processing::codec())?;
-            let decoded = crate::webp_processing::decode(&out.bytes)?;
-            if decoded.bytes != pixels.bytes || decoded.channels != pixels.channels {
-                return Err(crate::webp_processing::codec());
-            }
+            out.bytes = crate::webp_processing::encode(&pixels, options.webp)?;
         }
         Format::Png => {
             let encoded = PngEncoder::new(&mut out).write_image(
@@ -479,8 +470,8 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             }
         }
     }
-    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg,source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp => "lossless_webp"},alpha_composited,output_decoded:true,sanitized:false,
-        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP output is lossless relative to decoded source samples, not recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
+    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,output_decoded:true,sanitized:false,
+        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
     let mut r = crate::Report::new(path);
@@ -539,6 +530,7 @@ mod tests {
     use super::*;
     fn options(source: Format, target: Format, q: u8) -> Options {
         Options {
+            webp: None,
             source,
             target,
             quality: (target == Format::Jpeg).then_some(q),
@@ -854,6 +846,26 @@ mod tests {
                 crate::webp_processing::decode(&webp.bytes).unwrap().bytes,
                 png::decode(&actual.bytes, (96, 64)).unwrap().bytes
             );
+            #[cfg(feature = "native-webp")]
+            for lossy in [false, true] {
+                let mut opts = options(Format::Jpeg, Format::Webp, 0);
+                opts.webp = Some(crate::webp_processing::EncodeOptions {
+                    lossy,
+                    quality: 80,
+                    effort: 4,
+                });
+                let native = process_bytes(progressive, opts).unwrap();
+                let decoded = crate::webp_processing::decode(&native.bytes).unwrap();
+                assert_eq!((decoded.width, decoded.height), (96, 64));
+                assert_eq!(native.metadata.lossy, lossy);
+                assert!(native.metadata.source_lossy);
+                if !lossy {
+                    assert_eq!(
+                        decoded.bytes,
+                        png::decode(&actual.bytes, (96, 64)).unwrap().bytes
+                    );
+                }
+            }
             let tagged = app_segment(progressive, 0xe1, &camera_exif(6, true));
             let rotated = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 85)).unwrap();
             assert_eq!((rotated.metadata.width, rotated.metadata.height), (64, 96));

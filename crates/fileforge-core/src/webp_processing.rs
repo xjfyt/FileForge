@@ -1,4 +1,4 @@
-//! Static metadata-free WebP decoding and lossless output via image-webp.
+//! Static metadata-free WebP decoding, pure Rust lossless and optional native output.
 //! Reject animation and metadata rather than silently discard their semantics.
 use crate::{image_processing as png, Error, Policy};
 use image::ColorType;
@@ -161,7 +161,7 @@ pub fn info_webp(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
     let (_, source_lossy) = admit(&input)?;
     let p = decode(&input)?;
-    Ok(Info {format:"webp",width:p.width,height:p.height,channels:p.channels,input_bytes:input.len(),source_lossy,image_decoded:true,sanitized:false,warning:"Static metadata-free WebP only. Animation/ICC/EXIF/XMP rejected. No color management, hard memory bound or timeout. WebP output encoding is lossless only and may increase size."})
+    Ok(Info {format:"webp",width:p.width,height:p.height,channels:p.channels,input_bytes:input.len(),source_lossy,image_decoded:true,sanitized:false,warning:"Static metadata-free WebP only. Animation/ICC/EXIF/XMP rejected. No color management, hard memory bound or timeout. WebP defaults to lossless; optional native modes require explicit selection. Output may increase size."})
 }
 #[cfg(test)]
 mod tests {
@@ -190,4 +190,99 @@ mod tests {
             "unsupported_webp_processing"
         );
     }
+}
+
+/// Explicit opt-in to native libwebp. Never inferred from JPEG quality.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct EncodeOptions {
+    pub lossy: bool,
+    /// 0..100. In lossless mode this controls compression search, not fidelity.
+    pub quality: u8,
+    /// libwebp method 0..6. Higher effort can cost substantially more time/memory.
+    pub effort: u8,
+}
+pub(crate) fn validate_options(o: EncodeOptions) -> Result<(), Error> {
+    if o.quality > 100 || o.effort > 6 {
+        return Err(Error {
+            code: "invalid_image_options",
+            message: "WebP quality must be 0..100 and effort 0..6".into(),
+            exit_code: 2,
+        });
+    }
+    if !cfg!(feature = "native-webp") {
+        return Err(Error {
+            code: "native_webp_unavailable",
+            message: "Explicit native WebP encoding requires the native-webp build feature".into(),
+            exit_code: 3,
+        });
+    }
+    Ok(())
+}
+pub(crate) fn encode(p: &png::Pixels, options: Option<EncodeOptions>) -> Result<Vec<u8>, Error> {
+    let bytes = if let Some(o) = options {
+        validate_options(o)?;
+        #[cfg(feature = "native-webp")]
+        {
+            let encoder = if p.channels == 4 {
+                webp::Encoder::from_rgba(&p.bytes, p.width, p.height)
+            } else {
+                webp::Encoder::from_rgb(&p.bytes, p.width, p.height)
+            };
+            let mut config = webp::WebPConfig::new().map_err(|_| codec())?;
+            config.lossless = i32::from(!o.lossy);
+            config.quality = f32::from(o.quality);
+            config.method = i32::from(o.effort);
+            config.exact = 1; // Preserve hidden RGB for lossless. Lossy cannot promise this.
+            config.alpha_quality = 100;
+            config.near_lossless = 100;
+            let encoded = encoder.encode_advanced(&config).map_err(|_| codec())?;
+            // Native encoder allocations are NOT bounded by BoundedWriter.
+            if encoded.len() > png::MAX_OUTPUT_BYTES {
+                return Err(Error::security("Image output budget exceeded"));
+            }
+            encoded.to_vec()
+        }
+        #[cfg(not(feature = "native-webp"))]
+        {
+            unreachable!("validate_options rejects unavailable native backend")
+        }
+    } else {
+        let mut out = png::BoundedWriter {
+            bytes: Vec::new(),
+            limit: png::MAX_OUTPUT_BYTES,
+            exceeded: false,
+        };
+        let result = image_webp::WebPEncoder::new(&mut out).encode(
+            &p.bytes,
+            p.width,
+            p.height,
+            if p.channels == 4 {
+                image_webp::ColorType::Rgba8
+            } else {
+                image_webp::ColorType::Rgb8
+            },
+        );
+        if out.exceeded {
+            return Err(Error::security("Image output budget exceeded"));
+        }
+        result.map_err(|_| codec())?;
+        out.bytes
+    };
+    let decoded = decode(&bytes)?;
+    if (decoded.width, decoded.height) != (p.width, p.height) {
+        return Err(codec());
+    }
+    // Compare semantic RGBA, allowing a native encoder to omit all-opaque alpha.
+    for (src, dst) in p
+        .bytes
+        .chunks_exact(p.channels)
+        .zip(decoded.bytes.chunks_exact(decoded.channels))
+    {
+        if src.get(3).copied().unwrap_or(255) != dst.get(3).copied().unwrap_or(255)
+            || (!options.is_some_and(|o| o.lossy) && src[..3] != dst[..3])
+        {
+            return Err(codec());
+        }
+    }
+    Ok(bytes)
 }
