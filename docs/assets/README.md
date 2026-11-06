@@ -39,3 +39,5 @@ Use case: infographic-diagram. 为 FileForge 私有 Rust 项目 GitHub README �
 
 - [images/01-fileforge-panorama.png](images/01-fileforge-panorama.png)，SHA-256 `c5f299d1a1f923eaaebf1586d994a4e9e4f564eaf94ce903a974c4e3b2a4a0a3`。
 - [images/02-fileforge-architecture.png](images/02-fileforge-architecture.png)，SHA-256 `24df158f0e9f08ea8b86699e510f6b2a2c5670c58653e1f02f5a01eb3e1ca290`。
+
+当前能力说明：上述图片及原始提示词保留生成时的三工具 MCP 示意。新增受限 fileforge_extract 后，当前为四个只读工具；图片不作为现行接口合同，详见[MCP 契约](../mcp-stdio.md)。convert、verify 与文件发布仍不通过 MCP 暴露。

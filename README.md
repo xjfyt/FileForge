@@ -38,7 +38,7 @@ CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Sk
 
 [![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
 
-> **读图重点**：MCP 仅提供能力查询、探测和不执行转换的规划，不开放提取、转换或文件发布。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
+> **读图重点**：图中 MCP 为早期三工具示意；当前另提供受限只读 extract，共四个工具，仍不开放转换、verify 或文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
 
 代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
 
@@ -204,7 +204,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，用 `fileforge --root /absolute/trusted/directory serve mcp` 启动；必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-仅提供 fileforge_capabilities、fileforge_inspect、fileforge_plan 三个只读工具，不暴露提取、转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。完整边界见[MCP 契约](docs/mcp-stdio.md)。`7fa6a23` 的默认/MCP 六目标 CI 已通过；该结果仅属于对应 SHA，不覆盖后续工作区修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。
+提供 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract 四个只读工具，不暴露转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。extract 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。输入至多 `min(启动 max-bytes, 4 MiB)`，核心解压/结构预算继续生效，序列化报告限 128 KiB，超限不返回部分正文；无硬超时、进程内存限制或 OS 隔离。完整边界见[MCP 契约](docs/mcp-stdio.md)。新增 extract 尚待独立编译、协议测试及最终原生 CI 验证。`7fa6a23` 的默认/MCP 六目标 CI 已通过；该结果仅属于对应 SHA，不覆盖后续工作区修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。
 
 ### CSV/TSV 生成文本 XLSX
 

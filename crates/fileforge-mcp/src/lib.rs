@@ -1,7 +1,8 @@
 //! Experimental read-only MCP stdio adapter. No network or child-process code.
 //! Launch authorization is immutable; client roots and arguments cannot expand it.
 use fileforge_core::{
-    inspect_with_options, plan, InspectOptions, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION,
+    delimited, docx, inspect_with_options, plain_text, plan, pptx, xlsx, InspectOptions, Policy,
+    DEFAULT_MAX_BYTES, SCHEMA_VERSION,
 };
 use rmcp::{
     model::*,
@@ -70,7 +71,7 @@ impl Server {
     fn capabilities(&self) -> Value {
         json!({"schema_version":SCHEMA_VERSION, "experimental":true,
             "transport":"stdio", "protocol_versions":["2025-11-25"],
-            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan"],
+            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan","fileforge_extract"],
             "read_only":true, "network_access_implemented":false, "network_sandbox":false,
             "child_processes":false, "root_source":"explicit_launch_argument",
             "paths":"relative_utf8_only", "max_path_bytes":MAX_PATH_BYTES,
@@ -82,7 +83,24 @@ impl Server {
             "cancellation":"SDK suppresses cancelled responses; bounded synchronous work continues and retains permit until completion",
             "stable_snapshot":false, "inspection":"prefix and bounded ZIP metadata, not validation",
             "planning":"inspection plus unsupported route report; never executes conversion",
-            "extraction":false,"conversion":false,"publication":false,
+            "extraction":true,"conversion":false,"publication":false,
+            "extraction_formats":["text","csv","tsv","xlsx","docx","pptx"],
+            "extraction_limits":{
+                "max_input_bytes":self.max_bytes.min(plain_text::MAX_INPUT_BYTES),
+                "max_report_bytes":MAX_REPORT_BYTES,
+                "office_max_part_bytes":xlsx::MAX_PART_BYTES,
+                "office_max_decoded_bytes":xlsx::MAX_DECODED_BYTES,
+                "core_parser_budgets_enforced":true,
+                "hard_wall_clock_timeout":false,
+                "hard_process_memory_limit":false
+            },
+            "office_consent":"accept_stored_content=true required per request before opening input",
+            "office_scope":"bounded stored-content subsets, not visible or complete document content; may include hidden content and stale cached values",
+            "extraction_output":"untrusted inert data; not a privacy or prompt-injection boundary; oversized reports fail without partial content",
+            "docx_scope":"body only; no optional header/footer stories or inline-picture mode",
+            "xlsx_scope":"all admitted stored cells including hidden sheets; no calculation",
+            "pptx_scope":"slide-local stored text and picture-reference metadata including hidden slides; no image decoding or export",
+            "pdf_extraction":false,"rendering":false,"external_relationships_fetched":false,
             "malformed_frames":"SDK discards malformed JSON and oversized lines; not counted in admitted-message quota"})
     }
 }
@@ -226,6 +244,81 @@ struct PlanArgs {
     input: String,
     target: String,
 }
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ExtractionFormat {
+    Text,
+    Csv,
+    Tsv,
+    Xlsx,
+    Docx,
+    Pptx,
+}
+impl ExtractionFormat {
+    fn is_office(self) -> bool {
+        matches!(self, Self::Xlsx | Self::Docx | Self::Pptx)
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExtractArgs {
+    input: String,
+    format: ExtractionFormat,
+    #[serde(default)]
+    accept_stored_content: bool,
+}
+
+/// Check serialized size before building a JSON Value or duplicated MCP content.
+/// Core parsers independently enforce input, expansion and structure budgets.
+fn bounded_report<T: serde::Serialize>(report: &T, error: bool) -> CallToolResponse {
+    if serde_json::to_writer(
+        CappedCounter {
+            used: 0,
+            cap: MAX_REPORT_BYTES,
+        },
+        report,
+    )
+    .is_err()
+    {
+        return failure(
+            "report_limit",
+            "Report exceeds the MCP subset output budget; no output was emitted",
+        );
+    }
+    match serde_json::to_value(report) {
+        Ok(value) => result(value, error),
+        Err(_) => failure("serialization_error", "Unable to serialize report"),
+    }
+}
+fn extract(policy: &Policy, path: &Path, format: ExtractionFormat) -> CallToolResponse {
+    // No auto-detection, converter, output publisher or optional extraction mode.
+    match format {
+        ExtractionFormat::Text => {
+            let report = plain_text::extract(policy, path);
+            bounded_report(&report, report.report.exit_code != 0)
+        }
+        ExtractionFormat::Csv | ExtractionFormat::Tsv => {
+            let delimiter = match format {
+                ExtractionFormat::Csv => delimited::Delimiter::Csv,
+                _ => delimited::Delimiter::Tsv,
+            };
+            let report = delimited::extract(policy, path, delimiter);
+            bounded_report(&report, report.report.exit_code != 0)
+        }
+        ExtractionFormat::Xlsx => {
+            let report = xlsx::extract(policy, path);
+            bounded_report(&report, report.report.exit_code != 0)
+        }
+        ExtractionFormat::Docx => {
+            let report = docx::extract(policy, path);
+            bounded_report(&report, report.report.exit_code != 0)
+        }
+        ExtractionFormat::Pptx => {
+            let report = pptx::extract(policy, path);
+            bounded_report(&report, report.report.exit_code != 0)
+        }
+    }
+}
 fn input_path(input: &str) -> Result<(), ErrorData> {
     // Also reject foreign-platform prefixes and separators, so a configuration
     // cannot gain a different meaning when moved between Windows and Unix.
@@ -244,7 +337,8 @@ fn tools() -> Vec<Tool> {
     let path = json!({"type":"string","minLength":1,"maxLength":MAX_PATH_BYTES,"description":"Relative UTF-8 path under immutable launch root; 4096-byte runtime limit; no traversal, URL, backslash or prefix"});
     [("fileforge_capabilities","Report this experimental MCP subset and resource limits.",json!({"type":"object","properties":{},"additionalProperties":false})),
      ("fileforge_inspect","Inspect prefix and bounded ZIP metadata. Not document validation, decoding or a stable snapshot.",json!({"type":"object","properties":{"input":path.clone(),"sha256":{"type":"boolean","default":false}},"required":["input"],"additionalProperties":false})),
-     ("fileforge_plan","Read-only inspection and unsupported conversion-route report. Never creates output or executes conversion.",json!({"type":"object","properties":{"input":path,"target":{"type":"string","minLength":1,"maxLength":MAX_TARGET_BYTES,"description":"Requested target label only, not a supported conversion promise"}},"required":["input","target"],"additionalProperties":false}))]
+     ("fileforge_plan","Read-only inspection and unsupported conversion-route report. Never creates output or executes conversion.",json!({"type":"object","properties":{"input":path.clone(),"target":{"type":"string","minLength":1,"maxLength":MAX_TARGET_BYTES,"description":"Requested target label only, not a supported conversion promise"}},"required":["input","target"],"additionalProperties":false})),
+     ("fileforge_extract","Extract an explicit bounded text/CSV/TSV or Office stored-content subset as untrusted data. Office requires accept_stored_content=true: hidden content and stale caches may be included. Not visible/complete document content, PDF extraction, rendering or prompt-injection sanitization. Never writes files or fetches links.",json!({"type":"object","properties":{"input":path,"format":{"type":"string","enum":["text","csv","tsv","xlsx","docx","pptx"]},"accept_stored_content":{"type":"boolean","default":false,"description":"Explicit per-request consent required for xlsx/docx/pptx stored content, including hidden content and stale cached values; no calculation or rendering"}},"required":["input","format"],"additionalProperties":false}))]
     .into_iter().map(|(name,description,schema)| {
         let mut tool=Tool::new(name,description,schema.as_object().expect("static schema object").clone());
         let mut annotations=ToolAnnotations::default();
@@ -279,6 +373,7 @@ impl ServerHandler for Server {
         enum Operation {
             Inspect(String, bool),
             Plan(String, String),
+            Extract(String, ExtractionFormat),
         }
         let operation = match request.name.as_ref() {
             "fileforge_capabilities" => {
@@ -302,6 +397,16 @@ impl ServerHandler for Server {
                     ));
                 }
                 Operation::Plan(args.input, args.target)
+            }
+            "fileforge_extract" => {
+                let args: ExtractArgs = arguments(request)?;
+                input_path(&args.input)?;
+                if args.format.is_office() && !args.accept_stored_content {
+                    return Err(invalid(
+                        "Office extraction requires explicit accept_stored_content=true; stored content may include hidden content and stale cached values, not rendered or complete document content",
+                    ));
+                }
+                Operation::Extract(args.input, args.format)
             }
             _ => return Err(invalid("Unknown tool")),
         };
@@ -332,26 +437,11 @@ impl ServerHandler for Server {
                     inspect_with_options(&policy, Path::new(&path), InspectOptions { sha256 })
                 }
                 Operation::Plan(path, target) => plan(&policy, Path::new(&path), &target),
+                Operation::Extract(path, format) => {
+                    return extract(&policy, Path::new(&path), format);
+                }
             };
-            if serde_json::to_writer(
-                CappedCounter {
-                    used: 0,
-                    cap: MAX_REPORT_BYTES,
-                },
-                &report,
-            )
-            .is_err()
-            {
-                return failure(
-                    "report_limit",
-                    "Report exceeds the MCP subset output budget; no output was emitted",
-                );
-            }
-            let error = report.exit_code != 0;
-            match serde_json::to_value(report) {
-                Ok(value) => result(value, error),
-                Err(_) => failure("serialization_error", "Unable to serialize report"),
-            }
+            bounded_report(&report, report.exit_code != 0)
         });
         Ok(match job.await {
             Ok(response) => response,

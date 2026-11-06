@@ -89,7 +89,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 3);
+        assert_eq!(tools.len(), 4);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
@@ -98,7 +98,9 @@ fn protocol_initialize_list_call_errors_and_eof() {
         let caps = &caps["result"]["structuredContent"];
         assert_eq!(caps["schema_version"], fileforge_core::SCHEMA_VERSION);
         assert_eq!(caps["max_session_messages"], 256);
-        assert_eq!(caps["extraction"], false);
+        assert_eq!(caps["extraction"], true);
+        assert_eq!(caps["pdf_extraction"], false);
+        assert_eq!(caps["rendering"], false);
         let inspect = client
             .call(
                 "fileforge_inspect",
@@ -191,6 +193,11 @@ fn security_relative_paths_and_links() {
                 .unwrap();
             let value = client
                 .call("fileforge_inspect", json!({"input":"link"}))
+                .await;
+            assert_eq!(value["result"]["isError"], true);
+            assert!(!value.to_string().contains("private"));
+            let value = client
+                .call("fileforge_extract", json!({"input":"link","format":"text"}))
                 .await;
             assert_eq!(value["result"]["isError"], true);
             assert!(!value.to_string().contains("private"));
@@ -326,7 +333,7 @@ fn cancelled_running_job_retains_permit_and_emits_no_response() {
         let worker = server.worker.clone();
         let mut client = Client::new(server);
         client.initialize().await;
-        client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"fileforge_inspect","arguments":{"input":"sample"}}})).await;
+        client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"fileforge_extract","arguments":{"input":"sample","format":"text"}}})).await;
         tokio::time::timeout(Duration::from_secs(3), gate.started.notified())
             .await
             .unwrap();
@@ -349,6 +356,175 @@ fn cancelled_running_job_retains_permit_and_emits_no_response() {
             .await;
         assert_eq!(client.response().await["id"], 51);
         // EOF and empty tail also prove no late response for cancelled id 50.
+        client.finish().await;
+    });
+}
+
+#[test]
+fn extract_plain_text_and_explicit_delimiters_are_read_only() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (name, format, bytes) in [
+            ("sample.txt", "text", "\u{feff}Hello 雪\r\n"),
+            ("sample.csv", "csv", "name,value\n雪,42\n"),
+            ("sample.tsv", "tsv", "name\tvalue\n雪\t42\n"),
+        ] {
+            std::fs::write(root.path().join(name), bytes).unwrap();
+            let value = client
+                .call("fileforge_extract", json!({"input":name,"format":format}))
+                .await;
+            assert_eq!(value["result"]["isError"], false, "{value}");
+            let report = &value["result"]["structuredContent"];
+            assert_eq!(report["status"], "success");
+            assert_eq!(report["outputs"], json!([]));
+            if format == "text" {
+                assert_eq!(report["document"]["text"], "Hello 雪\r\n");
+                assert_eq!(report["document"]["has_utf8_bom"], true);
+            } else {
+                assert_eq!(report["table"]["rows"][1][0], "雪");
+                assert_eq!(report["table"]["rows"][1][1], "42");
+            }
+            assert_eq!(
+                std::fs::read(root.path().join(name)).unwrap(),
+                bytes.as_bytes()
+            );
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 3);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn extract_office_requires_explicit_per_request_consent_and_preserves_warnings() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let fixtures: [(&str, &[u8], &str); 3] = [
+            (
+                "docx",
+                include_bytes!("../tests/fixtures/ordinary.docx"),
+                "Hello stored document",
+            ),
+            (
+                "xlsx",
+                include_bytes!("../tests/fixtures/ordinary.xlsx"),
+                "Hello stored cell",
+            ),
+            (
+                "pptx",
+                include_bytes!("../tests/fixtures/ordinary.pptx"),
+                "Hello stored slide",
+            ),
+        ];
+        for (format, bytes, expected) in fixtures {
+            let name = format!("ordinary.{format}");
+            // Even a nonexistent input must fail consent before file access.
+            for consent in [json!({}), json!({"accept_stored_content":false})] {
+                let mut args = json!({"input":name,"format":format});
+                args.as_object_mut()
+                    .unwrap()
+                    .extend(consent.as_object().unwrap().clone());
+                let value = client.call("fileforge_extract", args).await;
+                assert_eq!(value["error"]["code"], -32602);
+            }
+            std::fs::write(root.path().join(&name), bytes).unwrap();
+            let value = client
+                .call(
+                    "fileforge_extract",
+                    json!({
+                        "input":name,"format":format,"accept_stored_content":true
+                    }),
+                )
+                .await;
+            assert_eq!(value["result"]["isError"], false, "{value}");
+            let report = &value["result"]["structuredContent"];
+            assert!(report.to_string().contains(expected));
+            assert!(!report["warnings"].as_array().unwrap().is_empty());
+            assert_eq!(report["outputs"], json!([]));
+            if format == "xlsx" {
+                assert_eq!(report["workbook"]["calculation_performed"], false);
+                assert_eq!(report["workbook"]["sheets"][0]["visibility"], "hidden");
+            }
+            if format == "pptx" {
+                assert_eq!(report["presentation"]["slides"][0]["hidden"], true);
+            }
+            // Consent is not session state.
+            let denied = client
+                .call("fileforge_extract", json!({"input":name,"format":format}))
+                .await;
+            assert_eq!(denied["error"]["code"], -32602);
+            assert_eq!(std::fs::read(root.path().join(&name)).unwrap(), bytes);
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 3);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn extract_rejects_unsupported_arguments_and_oversized_reports_without_content() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample.txt"), "x".repeat(MAX_REPORT_BYTES)).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for args in [
+            json!({"input":"sample.txt"}),
+            json!({"input":"sample.txt","format":"pdf"}),
+            json!({"input":"sample.txt","format":"auto"}),
+            json!({"input":"sample.txt","format":"text","output":"out.txt"}),
+            json!({"input":"sample.txt","format":"docx","accept_stored_content":"true"}),
+            json!({"input":"../sample.txt","format":"text"}),
+        ] {
+            let value = client.call("fileforge_extract", args).await;
+            assert_eq!(value["error"]["code"], -32602);
+        }
+        let value = client
+            .call(
+                "fileforge_extract",
+                json!({"input":"sample.txt","format":"text"}),
+            )
+            .await;
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(value["result"]["structuredContent"]["code"], "report_limit");
+        assert!(value["result"]["structuredContent"]
+            .get("document")
+            .is_none());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn extract_obeys_launch_input_limit_and_single_worker_limit() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample.txt"), b"hello").unwrap();
+        let server = Server::new(root.path(), 4).unwrap();
+        let permit = server.worker.clone().try_acquire_owned().unwrap();
+        let mut client = Client::new(server);
+        client.initialize().await;
+        let busy = client
+            .call(
+                "fileforge_extract",
+                json!({"input":"sample.txt","format":"text"}),
+            )
+            .await;
+        assert_eq!(busy["result"]["structuredContent"]["code"], "busy");
+        drop(permit);
+        let value = client
+            .call(
+                "fileforge_extract",
+                json!({"input":"sample.txt","format":"text"}),
+            )
+            .await;
+        assert_eq!(value["result"]["isError"], true);
+        assert_eq!(
+            value["result"]["structuredContent"]["document"],
+            Value::Null
+        );
         client.finish().await;
     });
 }

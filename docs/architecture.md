@@ -231,6 +231,8 @@ CLI `verify` 必须提供 `--format`、`--to`、`--against`，使用与生成待
 
 ## 十六、可选只读 MCP 适配器
 
-`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。三个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan；后者只做检查和未支持路线报告，不调用转换/输出执行。
+`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。四个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract；plan 只做检查和未支持路线报告，不调用转换/输出执行。convert、verify 和文件发布不通过 MCP 暴露。
 
-协议通过 stdin/stdout 的 JSON-RPC 行传输，无监听端口、网络请求、写文件或子进程。一个阻塞文件 worker 且无队列，忙时拒绝新文件工作；取消不终止同步核心操作，worker 实际结束前保留许可。64 KiB 输入行、128 KiB 核心报告、1 MiB 输出消息、每会话 256 条已接纳消息，另有核心文件/ZIP 预算；不截断成功，不提供硬超时/强制关闭或恶意客户端服务保障。详见[MCP 契约](mcp-stdio.md)。默认/启用 feature 两套测试与最终原生 CI 必须分别验证。
+extract 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。输入至多 `min(启动 max-bytes, 4 MiB)`，核心解压/结构预算继续生效，序列化报告限 128 KiB，超限不返回部分正文；无硬超时、进程内存限制或 OS 隔离。
+
+协议通过 stdin/stdout 的 JSON-RPC 行传输，无监听端口、网络请求、写文件或子进程。一个阻塞文件 worker 且无队列，忙时拒绝新文件工作；取消不终止同步核心读取、解析或序列化，worker 实际结束前保留许可。64 KiB 输入行、128 KiB 核心报告、1 MiB 输出消息、每会话 256 条已接纳消息，另有核心文件/ZIP 预算；不截断成功，不提供硬超时/强制关闭或恶意客户端服务保障。详见[MCP 契约](mcp-stdio.md)。默认/启用 feature 两套测试与最终原生 CI 必须分别验证。

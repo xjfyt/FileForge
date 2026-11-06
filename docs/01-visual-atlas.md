@@ -17,7 +17,7 @@
 
 ![FileForge 能力全景：本地输入、格式探测、文档文本子集、表格转换与字节核对；实验性文件发布及规划能力分区](assets/images/01-fileforge-panorama-v2.png)
 
-当前主线涵盖只读探测、有界 CSV/TSV 与 Office 内容子集提取，以及显式表格转换和确定性字节核对。JSON、文本、HTML、CSV、TSV 是不同命令的报告或产物类型，不能任意互转；子集提取不等于完整文档还原。Agent Skill 已提供，可选 MCP 只提供能力查询/探测/规划；PDF 正文提取、Office 渲染和 OCR 尚未接入主产品，实验性文件发布另受平台约束。
+当前主线涵盖只读探测、有界 CSV/TSV 与 Office 内容子集提取，以及显式表格转换和确定性字节核对。JSON、文本、HTML、CSV、TSV 是不同命令的报告或产物类型，不能任意互转；子集提取不等于完整文档还原。Agent Skill 已提供，可选 MCP 提供能力查询/探测/规划和受限只读提取；PDF 正文提取、Office 渲染和 OCR 尚未接入主产品，实验性文件发布另受平台约束。
 
 详见[格式矩阵](format-matrix.md)、[路线图](roadmap.md)及[文件发布边界](atomic-output.md)。
 
@@ -25,7 +25,7 @@
 
 ![FileForge 概念架构：CLI 调用 Rust 核心，核心处理路径与预算、探测解析、转换核对和报告；提取监督器实验尚未接入主链路](assets/images/02-fileforge-architecture-v2.png)
 
-CLI 负责参数、命令分发与输出呈现，可选只读 MCP 复用核心且不开放提取/转换/文件发布，Skill 仅提供用法指导；核心承载文件处理和报告合同；图中四个核心区域表示职责而非独立 crate 或固定执行顺序。输出通常是 stdout，文件发布需要显式启用且仍是实验性能力。提取进程监督器只是独立实验，不代表主 CLI 的解析器已经获得进程隔离。
+CLI 负责参数、命令分发与输出呈现，可选只读 MCP 复用核心，当前四工具包含受限 extract，但不开放转换/verify/文件发布；图中三工具标注是历史示意，当前范围以[MCP 契约](mcp-stdio.md)为准，Skill 仅提供用法指导；核心承载文件处理和报告合同；图中四个核心区域表示职责而非独立 crate 或固定执行顺序。输出通常是 stdout，文件发布需要显式启用且仍是实验性能力。提取进程监督器只是独立实验，不代表主 CLI 的解析器已经获得进程隔离。
 
 详见[架构与报告契约](architecture.md)和[提取隔离提案](decisions/ADR-0002-extraction-containment.md)。
 

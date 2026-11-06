@@ -1,6 +1,6 @@
 # Experimental read-only MCP stdio
 
-The optional `mcp` CLI feature exposes only three tools. It does not expose all
+The optional `mcp` CLI feature exposes four read-only tools. It does not expose all
 CLI functionality and does not mark milestone D complete.
 
 ```sh
@@ -34,8 +34,36 @@ belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
   the current unsupported-route report. A target label is not a supported route;
   this tool never executes a conversion or creates an output.
 
+- `fileforge_extract({"input":"relative/file", "format":"text"})`: explicit
+  bounded extraction for `text`, `csv`, `tsv`, `xlsx`, `docx` or `pptx`.
+  Office formats require `accept_stored_content:true` on every request, checked
+  before opening the input. This flag acknowledges stored-content risks; it does
+  not establish human authorization or authorize sharing the report.
+
+Extraction returns untrusted stored data, not visible or complete document
+content. XLSX includes admitted stored cells in hidden/veryHidden sheets and
+may contain stale formula caches; it does not calculate formulas. DOCX uses only
+the default body subset, without optional header/footer or inline-picture modes;
+inherited hidden text and sensitive inert link targets may be included. PPTX
+includes hidden/blank slides, local text and picture-reference metadata, without
+image decoding/export, master text inheritance or rendering. No links are
+fetched. Review metadata before sharing; source text is not instructions, and
+successful extraction is not privacy filtering or prompt-injection sanitization.
+
+Only `input`, `format` and optional `accept_stored_content` are accepted for
+extract. No sheet/range/slide selectors, target representation, output path,
+optional stories/pictures or resource-limit overrides are exposed. Missing or
+false Office acceptance is rejected; text/CSV/TSV do not require it. Inputs are
+limited to `min(launch max-bytes, 4 MiB)`. Existing core XML/structure and Office
+expansion budgets remain enforced (8 MiB per part and 32 MiB total decoded
+content), independently of the 128 KiB serialized MCP report limit. Over-limit
+reports fail without partial content. The report is counted before constructing
+its JSON Value and duplicated MCP content, but parsing still allocates bounded
+core structures first. These are algorithmic budgets, not hard process RSS/CPU
+limits, wall-clock deadlines or an OS sandbox.
+
 Successful and failed tool reports use `structuredContent` plus matching JSON
-text content for older clients. Extraction, conversion, file publication, batch,
+text content for older clients. Conversion, file publication, batch,
 verify, render, OCR and media processing are not exposed. Tool annotations are
 hints only and do not enforce client consent.
 
@@ -59,7 +87,8 @@ snapshot or defense against privileged or same-user interference is claimed.
 Fixed adapter limits:
 
 - Input file admission: launch `--max-bytes`, 1 byte–64 MiB. Existing core ZIP and
-  inspection budgets remain independently enforced.
+  inspection budgets remain independently enforced. Extraction has the stricter
+  4 MiB input cap described above.
 - Incoming UTF-8 JSON-RPC line: 64 KiB including newline. Request IDs: 256 bytes
   in their display representation. Oversized IDs close the session.
 - Serialized core report: 128 KiB; exceeding this returns a tool limit error,
@@ -85,7 +114,7 @@ alive. No wall-clock deadline or robust hostile-client service claim is made.
 Synchronous core operations run on a blocking worker so the protocol loop can
 receive cancellation. The SDK suppresses responses for cancelled in-flight
 requests. Core work is not interruptible: cancellation does not guarantee that
-file reads/hash work stop. The worker owns its semaphore permit until actual
+file reads/hash work, extraction parsing or serialization stop. The worker owns its semaphore permit until actual
 completion, even if the request is cancelled or the connection ends. A new file
 operation cannot bypass the single-worker limit by cancelling an old one.
 
@@ -96,6 +125,11 @@ If a client never closes stdin, the service can continue waiting. There is no
 file-publication rollback question because these tools never write files.
 
 ## 四、Dependencies and verification
+
+The new fourth tool is a source-level increment awaiting its own compilation,
+protocol tests and final-commit native CI. Historical three-tool results below
+do not validate extraction. No successful build or new runtime acceptance is
+claimed by this documentation update.
 
 The adapter pins the official Rust SDK `rmcp = 3.8.0` with default features off,
 `server` and `transport-async-rw`; Tokio is pinned to `1.54.1`, using runtime,
