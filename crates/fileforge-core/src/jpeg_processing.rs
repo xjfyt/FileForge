@@ -565,7 +565,15 @@ fn process_bytes_geometry(
                         width,
                         height,
                     },
-                )?;
+                )
+                .map_err(|mut error| {
+                    if error.code == "invalid_image_crop" {
+                        error.message = format!(
+                            "Crop must be a nonempty rectangle inside the {w}x{h} visual pixels after applying any EXIF orientation, before explicit rotation, flip or resize; use these visual dimensions instead of assuming the original stored dimensions"
+                        );
+                    }
+                    error
+                })?;
             }
         }
         png::dimensions(pixels.width, pixels.height)?;
@@ -1366,6 +1374,113 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn exif6_crop_error_names_visual_bounds_without_changing_error_contract() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        let tagged = app_segment(&source, 0xe1, &camera_exif(6, true));
+        let root = tempfile::tempdir().unwrap();
+        let path = Path::new("ordinary-exif6.jpg");
+        std::fs::write(root.path().join(path), &tagged).unwrap();
+        let policy = Policy::new(root.path(), 8 * 1024 * 1024).unwrap();
+        let run = |crop| {
+            transcode_geometry(
+                &policy,
+                path,
+                options(Format::Jpeg, Format::Png, 0),
+                None,
+                false,
+                GeometryOptions {
+                    crop: Some(crop),
+                    ..Default::default()
+                },
+            )
+        };
+        // Stored 96x64 becomes visual 64x96. This bottom visual strip lies
+        // outside the original stored height, but is a valid visual crop.
+        let cropped = run([0, 64, 64, 32]).unwrap();
+        assert_eq!((cropped.metadata.width, cropped.metadata.height), (64, 32));
+        for crop in [
+            [0, 0, 96, 64], // Full stored frame does not fit visual width.
+            [64, 0, 1, 1],  // Visual right edge.
+            [0, 96, 1, 1],  // Visual bottom edge.
+            [0, 0, 0, 1],
+            [u32::MAX, 0, 2, 1],
+        ] {
+            let error = run(crop).err().expect("invalid visual crop must fail");
+            assert_eq!(error.code, "invalid_image_crop");
+            assert_eq!(error.exit_code, 2);
+            assert!(error
+                .message
+                .contains("64x96 visual pixels after applying any EXIF orientation"));
+            assert!(error
+                .message
+                .contains("before explicit rotation, flip or resize"));
+            assert!(error.message.contains(
+                "use these visual dimensions instead of assuming the original stored dimensions"
+            ));
+            assert!(!error.message.contains("inside stored pixels"));
+        }
+        // Without EXIF, visual and stored dimensions coincide; the message
+        // names the actual bounds without claiming that axes always swap.
+        let untagged_error = process_bytes_geometry(
+            &source,
+            options(Format::Jpeg, Format::Png, 0),
+            None,
+            false,
+            Some(GeometryOptions {
+                crop: Some([0, 0, 97, 64]),
+                ..Default::default()
+            }),
+        )
+        .err()
+        .expect("untagged out-of-bounds crop must fail");
+        assert_eq!(untagged_error.code, "invalid_image_crop");
+        assert_eq!(untagged_error.exit_code, 2);
+        assert!(untagged_error
+            .message
+            .contains("96x64 visual pixels after applying any EXIF orientation"));
+        let limited = Policy::new(root.path(), 1).unwrap();
+        let budget_error = transcode_geometry(
+            &limited,
+            path,
+            options(Format::Jpeg, Format::Png, 0),
+            None,
+            false,
+            GeometryOptions {
+                crop: Some([0, 0, 1, 1]),
+                ..Default::default()
+            },
+        )
+        .err()
+        .expect("input budget must still reject");
+        assert_eq!(budget_error.exit_code, 4);
+        assert_ne!(budget_error.code, "invalid_image_crop");
+        assert!(!budget_error.message.contains("visual pixels"));
+        // The legacy PNG API still operates on stored pixels, with its original
+        // diagnostic and error code. No shared transform policy changed.
+        let legacy = png::transform(
+            png::decode(&sample_png(), (96, 64)).unwrap(),
+            png::Operation::Crop {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 1,
+            },
+        )
+        .err()
+        .expect("empty legacy crop must fail");
+        assert_eq!(legacy.code, "invalid_image_crop");
+        assert_eq!(legacy.exit_code, 2);
+        assert_eq!(
+            legacy.message,
+            "Crop must be a nonempty rectangle inside stored pixels"
+        );
+        assert_eq!(std::fs::read(root.path().join(path)).unwrap(), tagged);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn orientation_swaps_density_and_uncalibrated_color_is_refused() {
         let mut source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
