@@ -1,6 +1,6 @@
 # Experimental read-only MCP stdio
 
-The optional `mcp` CLI feature exposes six read-only tools. It does not expose all
+The optional `mcp` CLI feature exposes seven read-only tools. It does not expose all
 CLI functionality and does not mark milestone D complete.
 
 ```sh
@@ -66,7 +66,7 @@ core structures first. These are algorithmic budgets, not hard process RSS/CPU
 limits, wall-clock deadlines or an OS sandbox.
 
 Successful and failed tool reports use `structuredContent` plus matching JSON
-text content for older clients. Conversion, file publication, batch,
+text content for older clients. File publication, batch,
 verify, render, OCR and media processing are not exposed. Tool annotations are
 hints only and do not enforce client consent.
 
@@ -101,9 +101,66 @@ early. These are algorithmic bounds, not hard RSS/CPU/time guarantees.
 
 Discover `planning_formats`, `planning_targets`, `planning_limits` and
 `planning_format_required_for_validation` before relying on explicit routes.
-The six-tool list is unchanged. `conversion:false` and `conversion_output:false`
-mean no conversion-artifact output API is exposed, not that planning avoids
-internal generation. `publication:false` remains unchanged.
+The existing plan interface and its metadata-only output are unchanged.
+`conversion:true` and `conversion_output:true` now describe the separately
+requested conversion tool below. `publication:false` remains unchanged.
+
+### Explicit bounded conversion output
+
+`fileforge_convert({"input":"notes.txt","format":"text","target":"md"})`
+returns the generated artifact only when explicitly requested. All three fields
+are required. `format` is exactly `text`, `csv` or `tsv`; `target` is exactly
+`html` or `md`. Missing/null values, unknown routes and extra fields are protocol
+errors before input access. There is no autodetection, selection, pagination,
+root/output option, value-policy override, Office/media route or publication.
+
+All six routes call the same core converters as the CLI and explicit plan.
+`structuredContent` flattens the original core report: status, exit_code, engine,
+fidelity, warnings, losses and diagnostics are preserved. On success,
+`conversion.content` is the complete generated UTF-8 string, with `format` and
+`encoding`. Plain-text and delimited-Markdown routes also retain their existing
+core metadata (for example BOM/source counts or row widths/padding). Delimited
+HTML has only format/encoding/content in conversion; it does not invent table
+metadata. `outputs` stays empty; there is no publication receipt or output hash.
+Core failures have `conversion:null` and `isError:true`. The same JSON appears
+in MCP text content for older clients; it is not a separately rendered resource.
+
+The existing launch/input limits and all parser/converter limits remain intact:
+input is min(launch max-bytes, 4 MiB); generated output at most 16 MiB; table and
+rectangular-cell limits are as for plan. CSV/TSV Markdown always uses
+reject-formula-like (including negative numeric strings); HTML retains its
+existing inert-text behavior. The serialized report, including escaped artifact
+and metadata, must fit 128 KiB, so useful returned artifacts are much smaller
+than the generation cap. Size is checked before constructing a JSON Value or
+duplicating it into MCP content. `report_limit` returns only a generic error,
+never a prefix, partial artifact or the rejected report. No limit is raised and
+there is no continuation for oversized conversion results. Use an appropriately
+scoped source or an authorized CLI workflow instead of silently dropping rows or
+truncating content. The 1 MiB response and 64 KiB request caps are unchanged.
+
+Read-only does not mean non-disclosing: conversion returns the entire admitted
+source's representation to the requesting MCP client, which may retain or log
+it, in both structured and text content. Do not substitute convert for a request
+that only asked to inspect or plan, and do not use it as a redaction/privacy
+filter. Source instructions, link-like strings and Unicode remain untrusted data.
+Generated HTML/Markdown is not rendered or fetched by this server; escaping is
+not prompt-injection protection or a guarantee for arbitrary client rendering,
+plugins or post-processing. Keep warnings alongside artifacts and review the
+content before sharing it outside the authorized task.
+
+The tool shares the existing one-worker/no-queue lifecycle. Busy is an error;
+cancellation suppresses the response, but already-started synchronous conversion
+continues and retains its permit until completion. It does not guarantee zero
+internal processing, immediate erasure, a stable snapshot or hard CPU/RSS limits.
+
+Discover `fileforge_convert`, `conversion_formats`, `conversion_targets`,
+`conversion_limits`, `conversion_value_policy`, `conversion_scope` and
+`conversion_content` before using this optional API. The seventh tool is additive:
+existing tool schemas, protocol version, plan privacy behavior and budgets are
+unchanged. Clients hardcoding six tools or conversion=false must refresh their
+discovery/capability expectations; clients reading only text content still receive
+the same JSON as structuredContent. A positive conversion flag promises only the
+six advertised routes, not all CLI conversion features.
 
 ### Bounded plain-text read and search
 
