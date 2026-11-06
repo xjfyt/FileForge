@@ -79,6 +79,18 @@ cargo build -p fileforge-cli --features native-webp,mcp --locked
 
 `image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。现有六目标流程只定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。当前流程不归档或上传二进制，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
 
+也可选择仅用于本地的小体积 `release-small` 构建。它继承默认 release，仅设置 `strip = "symbols"`，不额外启用 LTO，不改变优化级别、目标 CPU、panic 策略或输入/输出预算。它不会自动启用图片或 MCP；需要时在构建命令中添加上文相应的 `--features`。
+
+```sh
+cargo build -p fileforge-cli --profile release-small --locked --offline
+./target/release-small/fileforge --version
+./target/release-small/fileforge --json capabilities
+```
+
+以上运行路径用于 Linux/macOS；Windows 使用 `target\release-small\fileforge.exe`。`--offline` 要求依赖已缓存，不表示运行时网络隔离；显式 `--target` 或 `CARGO_TARGET_DIR` 会改变产物位置。同一 target 目录内后续不同 feature 构建会替换同一路径的可执行文件，需重新核对能力，或为各变体使用独立目录。
+
+**strip 的代价是诊断能力下降：** 符号表及调试信息会按平台支持移除，回溯、调试和性能分析可能只剩地址或 `<unknown>`。需要排错时用默认 release 重现；另一次构建不能保证地址相同，精确符号化需同一构建的匹配符号及二进制身份。体积节省与运行耗时依平台、工具链及 feature 而异，不保证更快或固定缩小比例，也不是安全加固。本地 Linux 构建/普通样本结果不代表其他平台、六目标、最低系统或完整功能验收；应验证实际采用的产物。详见[小体积构建与诊断限制](docs/six-target-build.md#七可选的本地小体积构建)。此选项不改变现有 release 工作流、分发暂停或许可门禁，不产生可下载发行包。
+
 以下示例适用于 Linux/macOS shell：
 
 ```sh
