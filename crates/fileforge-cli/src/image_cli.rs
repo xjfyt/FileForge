@@ -26,6 +26,18 @@ pub(super) enum Sampling {
     S444,
     S420,
 }
+fn crop_rectangle(s: &str) -> Result<[u32; 4], String> {
+    let values = s
+        .split(',')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Expected x,y,width,height as unsigned integers")?;
+    let values: [u32; 4] = values.try_into().map_err(|_| "Expected x,y,width,height")?;
+    if values[2] == 0 || values[3] == 0 {
+        return Err("Crop width and height must be positive".into());
+    }
+    Ok(values)
+}
 fn background(s: &str) -> Result<[u8; 3], String> {
     if s.len() != 6 || !s.is_ascii() {
         return Err("Expected six hexadecimal RGB digits, e.g. ffffff".into());
@@ -67,6 +79,15 @@ pub(super) enum Command {
         /// Requires sRGB-tagged or untagged color; rejects ICC/gamma-only. WebP output assumes sRGB.
         #[arg(long)]
         png_common: bool,
+        /// Crop x,y,width,height in EXIF-oriented visual coordinates, BEFORE rotate/flip/resize.
+        #[arg(long, value_parser=crop_rectangle)]
+        crop: Option<[u32; 4]>,
+        /// Clockwise quarter turns AFTER crop, BEFORE flip and resize.
+        #[arg(long, value_parser=["90", "180", "270"])]
+        rotate: Option<String>,
+        /// Flip AFTER crop and rotation, BEFORE resize; preserves alpha and hidden RGB.
+        #[arg(long, value_parser=["horizontal", "vertical"])]
+        flip: Option<String>,
         /// Optional aspect-preserving fit after ICC conversion/EXIF orientation. Never upscales.
         #[arg(long, requires="max_height", value_parser=clap::value_parser!(u32).range(1..))]
         max_width: Option<u32>,
@@ -87,7 +108,7 @@ pub(super) enum Command {
         webp_effort: Option<u8>,
         /// Optional complete-file byte target for JPEG/native lossy WebP. No implicit resize.
         /// Existing metadata removal/ICC/orientation and explicit background policies still apply.
-        #[arg(long, requires="min_quality", conflicts_with_all=["max_width", "max_height", "resize_algorithm", "png_common"], value_parser=clap::value_parser!(u64).range(1..))]
+        #[arg(long, requires="min_quality", conflicts_with_all=["max_width", "max_height", "resize_algorithm", "png_common", "crop", "rotate", "flip"], value_parser=clap::value_parser!(u64).range(1..))]
         target_bytes: Option<u64>,
         /// Lowest encoder quality to sample; not a perceptual guarantee. Ceiling is --quality/--webp-quality.
         #[arg(long, requires="target_bytes", value_parser=clap::value_parser!(u8).range(0..=100))]
@@ -191,6 +212,9 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             output,
             to,
             png_common,
+            crop,
+            rotate,
+            flip,
             max_width,
             max_height,
             resize_algorithm,
@@ -277,7 +301,28 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 }
             } else {
                 (
-                    if png_common {
+                    if crop.is_some() || rotate.is_some() || flip.is_some() {
+                        jpeg::transcode_geometry(
+                            policy,
+                            &input.input,
+                            options,
+                            resize,
+                            png_common,
+                            jpeg::GeometryOptions {
+                                crop,
+                                rotate: rotate
+                                    .as_deref()
+                                    .map(|v| v.parse().expect("clap rotation")),
+                                flip: flip.as_deref().map(|v| {
+                                    if v == "horizontal" {
+                                        jpeg::Flip::Horizontal
+                                    } else {
+                                        jpeg::Flip::Vertical
+                                    }
+                                }),
+                            },
+                        )
+                    } else if png_common {
                         jpeg::transcode_png_common(policy, &input.input, options, resize)
                     } else if let Some(resize) = resize {
                         jpeg::transcode_resized(policy, &input.input, options, resize)

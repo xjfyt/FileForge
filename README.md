@@ -249,3 +249,40 @@ No enlargement; first-batch resize output is limited to 4MP even for admitted
 See [cross-format resize contract](docs/transcode-resize.md).
 
 Optional lossy image byte targets: see [target-size search and its limits](docs/image-target-size.md). Existing transcode behavior is unchanged unless `--target-bytes` is supplied.
+
+### Transcode geometry (candidate)
+
+`image transcode` accepts `--crop x,y,width,height`, `--rotate 90|180|270`,
+and `--flip horizontal|vertical` for PNG/JPEG/WebP sources and targets.
+Coordinates are zero-based **visual pixels after EXIF orientation**, not stored JPEG
+coordinates. Regardless of flag order, processing is ICC to sRGB → EXIF orientation
+→ crop → clockwise rotation → flip → optional fit resize → explicit JPEG alpha
+compositing → encoding. Horizontal means left/right mirror; vertical means top/bottom.
+
+Example (output directory must already exist; output is never overwritten):
+
+```sh
+fileforge --root ./photos --json image transcode camera.jpg --format jpeg --to webp \
+  --crop 100,80,1200,900 --rotate 90 --flip horizontal \
+  --max-width 900 --max-height 1200 --output-root ./out --output edited.webp
+```
+
+Geometry preserves every retained decoded sample, alpha and hidden RGB. Cropping
+reports `crop_discarded_pixels`; rotation/flip do not claim that a subsequent JPEG
+or lossy WebP encoder is lossless. JPEG remains lossy even at quality 100, and RGBA
+to JPEG still requires an explicit `--background`. Full-image crop is a geometric
+no-op, not a promise of byte-identical encoding. Output may grow.
+
+Each geometric intermediate is limited to 4096 per side and 4,194,304 pixels.
+A larger admitted JPEG/WebP may first be cropped into that budget; a later resize
+does not waive the geometry budget. Source admission, 8 MiB input/output limits,
+ICC/EXIF policies and explicit `--png-common` metadata-loss reporting are unchanged.
+JPEG density axes swap on quarter turns. This is not metadata sanitization or a
+hard process-memory/time bound. Geometry flags conflict with `--target-bytes`:
+size search keeps its existing contract. Existing PNG `rotate`/`crop` commands
+still operate in stored PNG coordinates and retain their existing metadata policy.
+
+Run `python scripts/check-transcode-geometry.py /path/to/fileforge` for independent
+Pillow pixel checks, ordinary EXIF/alpha/no-op fixtures, no-overwrite checks and a
+small timing/size comparison. Timings depend on hardware/build and are not quality
+benchmarks or perceptual guarantees.

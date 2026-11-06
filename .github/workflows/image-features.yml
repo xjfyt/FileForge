@@ -155,6 +155,7 @@ jobs:
             # native-only test, plus bounded target-size search contracts.
             test_core_filter "$common_png_min" jpeg_processing::tests::common_png_
             test_core_filter 4 image_target_size::tests::
+            test_core_filter 1 jpeg_processing::tests::geometry_density_and_checked_visual_crop --exact
           fi
       - uses: actions/setup-python@v5
         if: matrix.flavor == 'native-webp-mcp'

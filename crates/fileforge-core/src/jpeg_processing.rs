@@ -47,6 +47,30 @@ pub struct ResizeOptions {
     pub max_height: u32,
     pub algorithm: png::ResizeAlgorithm,
 }
+/// Geometry uses EXIF-oriented visual coordinates. Crop, then clockwise rotation,
+/// then flip, then optional resize. Each geometric output obeys PNG's 4MP budget.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct GeometryOptions {
+    pub crop: Option<[u32; 4]>,
+    pub rotate: Option<u16>,
+    pub flip: Option<Flip>,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flip {
+    Horizontal,
+    Vertical,
+}
+#[derive(Debug, Serialize)]
+pub struct GeometryMetadata {
+    pub options: GeometryOptions,
+    pub oriented_input_width: u32,
+    pub oriented_input_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub discarded_pixels: u64,
+    pub policy: &'static str,
+}
 #[derive(Debug, Serialize)]
 pub struct ResizeMetadata {
     pub options: ResizeOptions,
@@ -83,6 +107,8 @@ pub struct Metadata {
     pub options: Options,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resize: Option<ResizeMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<GeometryMetadata>,
     pub width: u32,
     pub height: u32,
     pub input_bytes: usize,
@@ -410,6 +436,40 @@ fn process_bytes_with_png_policy(
     resize: Option<ResizeOptions>,
     common_png: bool,
 ) -> Result<Processed, Error> {
+    process_bytes_geometry(input, options, resize, common_png, None)
+}
+/// Explicit geometry entry point; existing transcode and target-size paths remain unchanged.
+pub fn transcode_geometry(
+    policy: &Policy,
+    path: &Path,
+    options: Options,
+    resize: Option<ResizeOptions>,
+    common_png: bool,
+    geometry: GeometryOptions,
+) -> Result<Processed, Error> {
+    process_bytes_geometry(
+        &png::read_png(policy, path)?,
+        options,
+        resize,
+        common_png,
+        Some(geometry),
+    )
+}
+fn process_bytes_geometry(
+    input: &[u8],
+    options: Options,
+    resize: Option<ResizeOptions>,
+    common_png: bool,
+    geometry: Option<GeometryOptions>,
+) -> Result<Processed, Error> {
+    if common_png && (options.source != Format::Png || options.target == Format::Png) {
+        return Err(invalid(
+            "Common PNG policy requires PNG input and JPEG or WebP output",
+        ));
+    }
+    if geometry.is_some_and(|g| g.rotate.is_some_and(|r| !matches!(r, 90 | 180 | 270))) {
+        return Err(invalid("Rotation must be 90, 180 or 270 degrees clockwise"));
+    }
     if resize.is_some_and(|r| r.max_width == 0 || r.max_height == 0) {
         return Err(invalid("Resize bounds must both be positive"));
     }
@@ -440,7 +500,7 @@ fn process_bytes_with_png_policy(
     }
     let mut icc_converted_to_srgb = false;
     let mut png_common = None;
-    let (mut pixels, jfif) = match options.source {
+    let (mut pixels, mut jfif) = match options.source {
         Format::Png => {
             let d = if common_png {
                 let (d, metadata) = png::admit_transcode_common(input)?;
@@ -453,17 +513,17 @@ fn process_bytes_with_png_policy(
         }
         Format::Webp => {
             let (w, h) = crate::webp_processing::source_dimensions(input)?;
-            if resize.is_none() && options.target == Format::Webp {
+            if resize.is_none() && geometry.is_none() && options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
-            if resize.is_none() && options.target == Format::Png {
+            if resize.is_none() && geometry.is_none() && options.target == Format::Png {
                 png::dimensions(w, h)?;
             }
             (crate::webp_processing::decode(input)?, None)
         }
         Format::Jpeg => {
             let (w, h, mut j, orientation, profile) = admit_color(input)?;
-            if resize.is_none() && options.target == Format::Webp {
+            if resize.is_none() && geometry.is_none() && options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
             // Reject unrepresentable density before allocating decoded pixels.
@@ -492,6 +552,69 @@ fn process_bytes_with_png_policy(
             "JPEG physical density or non-square pixel aspect cannot be retained by the PNG/WebP subset",
         ));
     }
+    let geometry_metadata = if let Some(g) = geometry {
+        let (w, h) = (pixels.width, pixels.height);
+        if let Some([x, y, width, height]) = g.crop {
+            // Reuse checked bounds and output allocation. Full-frame no-op avoids allocation.
+            if [x, y, width, height] != [0, 0, w, h] {
+                pixels = png::transform(
+                    pixels,
+                    png::Operation::Crop {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                )?;
+            }
+        }
+        png::dimensions(pixels.width, pixels.height)?;
+        let discarded_pixels =
+            u64::from(w) * u64::from(h) - u64::from(pixels.width) * u64::from(pixels.height);
+        if let Some(degrees) = g.rotate {
+            pixels = png::transform(
+                pixels,
+                match degrees {
+                    90 => png::Operation::Rotate90,
+                    180 => png::Operation::Rotate180,
+                    _ => png::Operation::Rotate270,
+                },
+            )?;
+            if degrees != 180 {
+                if let Some(j) = &mut jfif {
+                    let x = [j[8], j[9]];
+                    j[8] = j[10];
+                    j[9] = j[11];
+                    j[10..12].copy_from_slice(&x);
+                }
+            }
+        }
+        if let Some(flip) = g.flip {
+            let width = pixels.width as usize;
+            let height = pixels.height as usize;
+            let c = pixels.channels;
+            // In-place permutation retains alpha and hidden RGB without another image buffer.
+            for y in 0..height {
+                for x in 0..width {
+                    let a = y * width + x;
+                    let b = match flip {
+                        Flip::Horizontal => y * width + width - 1 - x,
+                        Flip::Vertical => (height - 1 - y) * width + x,
+                    };
+                    if a < b {
+                        for channel in 0..c {
+                            pixels.bytes.swap(a * c + channel, b * c + channel);
+                        }
+                    }
+                }
+            }
+        }
+        Some(GeometryMetadata { options:g, oriented_input_width:w, oriented_input_height:h,
+            output_width:pixels.width, output_height:pixels.height, discarded_pixels,
+            policy:"ICC conversion and EXIF orientation, then visual-coordinate crop, clockwise rotation, flip, resize, alpha compositing and encoding. Geometry preserves retained samples including hidden RGB. Each geometry output <=4,194,304 pixels and 4096 per side; source budgets unchanged. JPEG density axes swap on quarter turns. No hard memory/time bound." })
+    } else {
+        None
+    };
     let resize_metadata = if let Some(r) = resize {
         let (w, h) = (pixels.width, pixels.height);
         pixels = png::transform(
@@ -612,7 +735,7 @@ fn process_bytes_with_png_policy(
         }
     }
     let explicit_png_srgb = png_common.as_ref().is_some_and(|m| m.explicit_srgb);
-    Ok(Processed {metadata:Metadata {png_common,options,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if (icc_converted_to_srgb || explicit_png_srgb) && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb || explicit_png_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
+    Ok(Processed {metadata:Metadata {png_common,options,geometry:geometry_metadata,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if (icc_converted_to_srgb || explicit_png_srgb) && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb || explicit_png_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
         warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. RGB matrix/TRC ICC converted to sRGB (relative colorimetric, gamut clipping, no black-point compensation); original profile replaced with canonical sRGB ICC for JPEG; PNG/WebP untagged, consumers must assume sRGB. Complex ICC/Adobe/unknown APP metadata rejected. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
@@ -650,6 +773,18 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                     code: code.into(),
                     message: message.into(),
                 });
+            }
+            if let Some(g) = &p.metadata.geometry {
+                r.warnings.push(crate::Diagnostic {
+                    code: "image_geometry_order".into(),
+                    message: g.policy.into(),
+                });
+                if g.discarded_pixels > 0 {
+                    r.losses.push(crate::Diagnostic {
+                        code: "crop_discarded_pixels".into(),
+                        message: format!("Crop discarded {} oriented pixels", g.discarded_pixels),
+                    });
+                }
             }
             if p.metadata.resize.as_ref().is_some_and(|r| r.applied) {
                 r.losses.push(crate::Diagnostic {
@@ -1174,6 +1309,62 @@ mod tests {
                 tagged
             );
         }
+    }
+    #[test]
+    fn geometry_density_and_checked_visual_crop() {
+        let mut source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        source[13] = 1;
+        source[14..16].copy_from_slice(&300u16.to_be_bytes());
+        source[16..18].copy_from_slice(&150u16.to_be_bytes());
+        let tagged = app_segment(&source, 0xe1, &camera_exif(6, true));
+        let g = GeometryOptions {
+            crop: Some([0, 0, 32, 48]),
+            rotate: Some(90),
+            flip: Some(Flip::Vertical),
+        };
+        let result = process_bytes_geometry(
+            &tagged,
+            options(Format::Jpeg, Format::Jpeg, 90),
+            None,
+            false,
+            Some(g),
+        )
+        .unwrap();
+        assert_eq!((result.metadata.width, result.metadata.height), (48, 32));
+        assert_eq!(&result.bytes[14..16], &300u16.to_be_bytes());
+        assert_eq!(&result.bytes[16..18], &150u16.to_be_bytes());
+        let meta = result.metadata.geometry.unwrap();
+        assert_eq!(
+            (meta.oriented_input_width, meta.oriented_input_height),
+            (64, 96)
+        );
+        assert_eq!(meta.discarded_pixels, 64 * 96 - 32 * 48);
+        for crop in [[u32::MAX, 0, 2, 2], [0, 0, 0, 2], [0, 0, 65, 96]] {
+            assert!(process_bytes_geometry(
+                &tagged,
+                options(Format::Jpeg, Format::Jpeg, 90),
+                None,
+                false,
+                Some(GeometryOptions {
+                    crop: Some(crop),
+                    ..Default::default()
+                })
+            )
+            .is_err());
+        }
+        assert!(process_bytes_geometry(
+            &sample_png(),
+            options(Format::Png, Format::Png, 0),
+            None,
+            false,
+            Some(GeometryOptions {
+                rotate: Some(0),
+                ..Default::default()
+            })
+        )
+        .is_err());
     }
     #[test]
     fn orientation_swaps_density_and_uncalibrated_color_is_refused() {
