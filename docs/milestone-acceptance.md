@@ -1,5 +1,20 @@
 # 原始 Milestone A–D 验收清单
 
+## 发布就绪近况：092cfdf（2026-11-06）
+
+源码基线为 [`092cfdfb656a9b6da7f59d6d8197a343fb745b73`](https://github.com/xjfyt/FileForge/commit/092cfdfb656a9b6da7f59d6d8197a343fb745b73)。这是实现与证据范围更新，**不是全量验收或发布声明**。以下旧摘要、日期、SHA、CI 链接及锚点保持原样，均属于各自历史基线；旧标题中的“当前”不指本节基线。
+
+- **已提交功能：** 在既有受限文档/表格能力之外，已有可选 `image-processing` 图片处理、PNG 模型与受限 metadata 支持、PNG 缩放、显式 `--png-common` 跨格式输入，以及 JPEG / 显式 native lossy WebP 的目标字节数搜索。`native-webp` 是额外可选后端；默认构建不包含这些图片处理能力。具体范围、拒绝条件与有损行为以 [JPEG](jpeg-processing.md)、[PNG 缩放](png-resize.md)、[PNG metadata](png-metadata-compatibility.md)、[common PNG](png-common-transcode.md)及[目标字节数](image-target-size.md)契约为准。目标字节数搜索不是视觉质量保证；软时间预算、输入尺寸预算不是硬超时或进程内存隔离。
+- **Linux 定向测试：** 已有 rustc 1.98.1、Linux x86_64 的六种 feature 组合记录：default、mcp、image-processing、image-processing+mcp、native-webp、native-webp+mcp；定向测试累计分别通过 6、20、33、47、35、49 项。记录来自 `f7fd4e2` 源码独立副本及随后合入的图片 CI 覆盖补丁，不是当前完整 SHA 的全量重测。记录特别注明后续图片源码有变化，不能把这些计数继承为 `092cfdf` 完整验收。默认/MCP 组合没有图片处理实现，未执行图片用例是 feature 边界，不算图片测试通过；故意失败的计数守卫探针也不计入成功用例。
+- **六目标默认/MCP 交叉检查：** 既有 `cec6b2e` 历史快照的交叉 check 记录仅属于该旧版、默认/MCP 两种变体。交叉检查不执行六平台原生测试，不覆盖可选图片后端，也不能替代本基线的编译、测试或最低系统认证。旧节列出的其他 SHA 原生 CI 成功同样不能继承。
+- **图片原生 CI 尚未运行：** [图片测试工作流](../.github/workflows/image-features.yml)已配置六种原生目标及 Linux feature 边界，共 11 个矩阵项，并有防止过滤器静默命中零测试的计数守卫。触发方式是 tag push 或手动 dispatch，不是 main push。2026-11-06 按本节完整 SHA 查询 GitHub Actions，返回 `total_count=0`；配置存在与 Linux 定向测试不等于 Windows/macOS/ARM 原生通过，本次没有触发运行。
+- **现有 release 构建配置不含图片处理：** [六目标构建工作流](../.github/workflows/six-target-build.yml)仍只有 default 与 MCP 两种变体，没有启用 `image-processing` / `native-webp`。这描述的是构建配置，不代表已有新发行产物；不能把未来由该配置生成的二进制当作图片功能版本。
+- **尚未发布，分发门禁仍关闭：** 本次状态核对未发现 tag/Release；未创建任何 tag/Release。`DISTRIBUTION_ENABLED="false"`，现有二进制归档/上传仍关闭，[分发政策](../licenses/distribution-review.json)中的 `distribution_approval.approved=false` 未改变。[许可门禁](license-packaging.md)及[发布前置条件](github-release-design.md)继续适用。实现、局部测试、工作流或版本号均不构成分发授权。
+
+**仍未验证或未完成：** 本基线完整测试与六目标原生执行、最低 Windows/macOS/glibc 系统认证、广泛真实语料及视觉质量、完整资源隔离与取消等仍需分别补证；原始 A–D 不作整体完成声明。本次仅更新状态文档，不修改包、归档、上传、许可审查或任何分发门禁，也不执行发布包审查或异常 ZIP/PDF 测试。
+
+**证据说明：** 源码与工作流以本节完整 SHA 为准；远端状态核对使用 [main ref](https://api.github.com/repos/xjfyt/FileForge/branches/main)、[该 SHA 的 Actions 查询](https://api.github.com/repos/xjfyt/FileForge/actions/runs?head_sha=092cfdfb656a9b6da7f59d6d8197a343fb745b73)、[Release 列表](https://api.github.com/repos/xjfyt/FileForge/releases)及当次 tag 核对记录。Linux 计数来源为本地 `image-ci-coverage-evidence` 的 `README.txt`、`summary.txt` 和六组合日志，不是仓库内可复现的远端 run 链接；历史交叉 check 也不是本节 SHA 的 CI 证明。
+
 <a id="当前摘要-38b4e40"></a>
 
 ## 当前摘要：38b4e40（2026-11-04 08:35 UTC 核验）
