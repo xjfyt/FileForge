@@ -164,7 +164,7 @@ fn compare(reader: &mut impl Read, expected: &[u8], limit: u64) -> Result<Verifi
         expected_bytes: expected.len() as u64,
         actual_bytes: count,
         expected_sha256: crate::sha256_bytes(expected),
-        actual_sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+        actual_sha256: crate::hash::sha256_hex(&hash.finalize()),
     })
 }
 /// Regenerate with the explicit route, then compare every actual byte and EOF.

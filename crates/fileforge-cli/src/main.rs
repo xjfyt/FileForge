@@ -335,11 +335,20 @@ fn ascii_json(bytes: &[u8], limit: usize) -> Option<Vec<u8>> {
         } else {
             let mut units = [0u16; 2];
             for unit in ch.encode_utf16(&mut units) {
-                let escaped = format!("\\u{unit:04x}");
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                let unit = *unit;
+                let escaped = [
+                    b'\\',
+                    b'u',
+                    HEX[usize::from(unit >> 12)],
+                    HEX[usize::from((unit >> 8) & 0xf)],
+                    HEX[usize::from((unit >> 4) & 0xf)],
+                    HEX[usize::from(unit & 0xf)],
+                ];
                 if escaped.len() > limit.saturating_sub(out.len()) {
                     return None;
                 }
-                out.extend_from_slice(escaped.as_bytes());
+                out.extend_from_slice(&escaped);
             }
         }
     }
@@ -2372,6 +2381,48 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ascii_json_preserves_ascii_and_encodes_unicode_exactly() {
+        let ascii: Vec<u8> = (0..=126).collect();
+        assert_eq!(ascii_json(&ascii, ascii.len()), Some(ascii.clone()));
+        assert!(ascii_json(&ascii, ascii.len() - 1).is_none());
+        for (text, expected) in [
+            ("", ""),
+            ("Hello, 123!", "Hello, 123!"),
+            ("\u{7f}", r"\u007f"),
+            ("é雪", r"\u00e9\u96ea"),
+            ("\u{ffff}", r"\uffff"),
+            ("\u{10000}", r"\ud800\udc00"),
+            ("\u{10ffff}", r"\udbff\udfff"),
+            ("a😀z", r"a\ud83d\ude00z"),
+        ] {
+            assert_eq!(
+                ascii_json(text.as_bytes(), expected.len()),
+                Some(expected.as_bytes().to_vec())
+            );
+            for limit in 0..expected.len() {
+                assert!(ascii_json(text.as_bytes(), limit).is_none());
+            }
+        }
+        assert!(ascii_json(&[0xff], usize::MAX).is_none());
+    }
+
+    #[test]
+    fn ascii_json_budget_includes_serialized_newline() {
+        for (text, expected) in [
+            ("雪", "\"\\u96ea\"\n"),
+            ("😀", "\"\\ud83d\\ude00\"\n"),
+            ("\u{7f}", "\"\\u007f\"\n"),
+        ] {
+            let serialized = bounded_json(&text, expected.len()).unwrap();
+            assert_eq!(
+                ascii_json(&serialized, expected.len()),
+                Some(expected.as_bytes().to_vec())
+            );
+            assert!(ascii_json(&serialized, expected.len() - 1).is_none());
+        }
+    }
+
     #[test]
     fn bounded_json_checks_escaping_and_newline() {
         assert_eq!(bounded_json(&"a", 4), Some(b"\"a\"\n".to_vec()));

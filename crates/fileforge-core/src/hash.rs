@@ -6,10 +6,18 @@ use std::io::Read;
 /// Hash exactly the borrowed bytes, without copying the content.
 /// This identifies bytes, not their authenticity, validity or source snapshot.
 pub fn sha256_bytes(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    sha256_hex(&Sha256::digest(bytes))
+}
+
+/// Encode a SHA-256 digest with one allocation for the returned string.
+pub(crate) fn sha256_hex(digest: &sha2::digest::Output<Sha256>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut encoded = [0u8; 64];
+    for (&byte, pair) in digest.iter().zip(encoded.as_chunks_mut::<2>().0) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 0xf)];
+    }
+    String::from_utf8(encoded.to_vec()).expect("ASCII SHA-256 hex")
 }
 
 /// Read at most `max_bytes` plus one overflow sentinel, including on readers
@@ -38,11 +46,7 @@ pub(crate) fn sha256_bounded(
             }
         };
         if read == 0 {
-            let hex = digest
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let hex = sha256_hex(&digest.finalize());
             return Ok((hex, count));
         }
         if read as u64 > remaining {
@@ -59,6 +63,35 @@ mod tests {
     use crate::{inspect, inspect_with_options, InspectOptions, Policy};
     use std::io::Cursor;
     use std::path::Path;
+
+    #[test]
+    fn fixed_hex_matches_reference_for_every_byte() {
+        for start in (0..=255u16).step_by(32) {
+            let mut digest = sha2::digest::Output::<Sha256>::default();
+            for (offset, byte) in digest.iter_mut().enumerate() {
+                *byte = (start + offset as u16) as u8;
+            }
+            let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(sha256_hex(&digest), expected);
+            assert_eq!(sha256_hex(&digest).len(), 64);
+        }
+    }
+
+    #[test]
+    fn bounded_hash_matches_bytes_at_read_boundaries() {
+        for length in [0, 1, 65_535, 65_536, 65_537] {
+            let bytes = vec![b'x'; length];
+            assert_eq!(
+                sha256_bounded(&mut Cursor::new(&bytes), length as u64).unwrap(),
+                (sha256_bytes(&bytes), length as u64)
+            );
+            if length > 0 {
+                let mut reader = Cursor::new(&bytes);
+                assert!(sha256_bounded(&mut reader, (length - 1) as u64).is_err());
+                assert_eq!(reader.position(), length as u64);
+            }
+        }
+    }
 
     #[test]
     fn known_vectors_and_chunk_boundary() {
