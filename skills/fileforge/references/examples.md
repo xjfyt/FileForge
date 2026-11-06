@@ -102,4 +102,9 @@ For supported grayscale/indexed/alpha or tagged PNG→JPEG/WebP, see [the explic
 
 ## Lossy image byte targets
 
-For JPEG or explicit native lossy WebP use the [target-size examples](images.md#target-a-jpeg-or-native-lossy-webp-byte-size). Both `--target-bytes` and `--min-quality` are required; ceiling quality and JPEG sampling remain explicit as documented. No resize or --png-common combination, no best-effort oversized output, and no automatic quality-floor reduction.
+For JPEG or explicit native lossy WebP use the [target-size examples](images.md#target-a-jpeg-or-native-lossy-webp-byte-size). Both `--target-bytes` and `--min-quality` are required; ceiling quality and JPEG sampling remain explicit as documented. No resize, crop/rotate/flip or --png-common combination, no best-effort oversized output, and no automatic quality-floor reduction.
+
+
+## Cross-format crop, rotation and mirror
+
+Use the [transcode geometry examples](images.md#crop-rotate-and-flip-while-transcoding) after checking `image_transcode_geometry.available` and actual help. Crop coordinates are EXIF-oriented visual pixels; fixed order is crop → clockwise rotate → flip → optional resize. Geometry intermediates remain ≤4MP, even before a smaller resize. Keep explicit JPEG quality/background and metadata policies; do not combine with target-size search or substitute PNG-only commands silently.
