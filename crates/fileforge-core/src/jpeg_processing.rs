@@ -1,5 +1,7 @@
 //! Bounded baseline/progressive JPEG with EXIF orientation and explicit privacy stripping.
-//! ICC and unsupported color declarations are rejected, never silently discarded.
+//! RGB matrix/TRC ICC is converted to sRGB; unsupported color paths are rejected.
+#[path = "jpeg_color.rs"]
+mod color;
 use crate::{image_processing as png, Error, Policy};
 #[path = "jpeg_progressive.rs"]
 mod structure;
@@ -72,6 +74,8 @@ pub struct Metadata {
     pub encoding_backend: &'static str,
     pub output_encoding: &'static str,
     pub alpha_composited: bool,
+    pub icc_converted_to_srgb: bool,
+    pub output_color_space: &'static str,
     pub output_decoded: bool,
     pub sanitized: bool,
     pub warning: &'static str,
@@ -103,7 +107,7 @@ fn codec() -> Error {
 }
 // Inspect only IFD0 and its EXIF sub-IFD. GPS, thumbnail and private fields are
 // never interpreted or copied. Bounds and duplicate semantic tags are checked.
-fn exif_semantics(data: &[u8]) -> Result<(u8, bool), Error> {
+fn exif_semantics(data: &[u8]) -> Result<(u8, Option<bool>), Error> {
     let fail = || unsupported("Unsupported EXIF layout, orientation or color space");
     let t = data.strip_prefix(b"Exif\0\0").ok_or_else(fail)?;
     let le = match t.get(..2) {
@@ -176,11 +180,11 @@ fn exif_semantics(data: &[u8]) -> Result<(u8, bool), Error> {
                     if srgb.is_some()
                         || u16at(p + 2)? != 3
                         || u32at(p + 4)? != 1
-                        || u16at(p + 8)? != 1
+                        || !matches!(u16at(p + 8)?, 1 | 65535)
                     {
                         return Err(fail());
                     }
-                    srgb = Some(true);
+                    srgb = Some(u16at(p + 8)? == 1);
                 }
                 _ => {}
             }
@@ -191,7 +195,7 @@ fn exif_semantics(data: &[u8]) -> Result<(u8, bool), Error> {
             None => break,
         }
     }
-    Ok((orientation.unwrap_or(1), srgb.unwrap_or(false)))
+    Ok((orientation.unwrap_or(1), srgb))
 }
 fn orient(p: png::Pixels, orientation: u8) -> Result<png::Pixels, Error> {
     let rgb = image::RgbImage::from_raw(p.width, p.height, p.bytes).ok_or_else(codec)?;
@@ -208,10 +212,17 @@ fn orient(p: png::Pixels, orientation: u8) -> Result<png::Pixels, Error> {
 }
 // Processing-specific all-scan envelope; baseline also retains the original validator.
 fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
+    let (w, h, j, o, _) = admit_color(input)?;
+    Ok((w, h, j, o))
+}
+type ColorAdmission = (u32, u32, [u8; 14], u8, Option<moxcms::ColorProfile>);
+fn admit_color(input: &[u8]) -> Result<ColorAdmission, Error> {
     let evidence = structure::check(input)?;
     let (w, h) = (evidence.width, evidence.height);
     let mut jfif = None;
     let mut exif = None;
+    let mut icc = color::Chunks::new();
+    let mut source_components = None;
     for (marker, range) in evidence.segments {
         let data = &input[range];
         match marker {
@@ -222,9 +233,11 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
                     jfif = Some(data.try_into().map_err(|_| codec())?);
                 }
             0xe1 if exif.is_none() && data.starts_with(b"Exif\0\0") => exif = Some(exif_semantics(data)?),
+            0xe2 if data.starts_with(b"ICC_PROFILE\0") => icc.push(data)?,
             0xfe => {}, // Privacy default: comments are not copied.
-            0xe0..=0xef => return Err(unsupported("ICC, Adobe, duplicate EXIF, thumbnails and unknown APP metadata are unsupported; color profiles are never silently discarded")),
+            0xe0..=0xef => return Err(unsupported("Unsupported ICC envelope, Adobe, duplicate EXIF, thumbnails or unknown APP metadata; color profiles are never silently discarded")),
             0xc0 | 0xc2 => {
+                source_components = Some(data[5]);
                 let ids: Vec<_> = data[6..].as_chunks::<3>().0.iter().map(|c|c[0]).collect();
                 if ids != [0] && ids != [1] && ids != [0,1,2] && ids != [1,2,3] {
                     return Err(unsupported("Only JFIF grayscale or YCbCr component identifiers are supported"));
@@ -234,14 +247,25 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
             _ => {}
         }
     }
-    if jfif.is_none() && !exif.is_some_and(|e| e.1) {
+    let profile = icc.finish()?;
+    // RGB ICC describes three-channel source color, not replicated grayscale.
+    // Check encoded components before decoder RGB expansion hides the distinction.
+    if profile.is_some() && source_components != Some(3) {
+        return Err(unsupported("RGB ICC requires a three-component YCbCr JPEG source; grayscale ICC conversion is unsupported"));
+    }
+    if profile.is_none() && exif.is_some_and(|e| e.1 == Some(false)) {
+        return Err(unsupported(
+            "Uncalibrated EXIF requires a supported ICC profile",
+        ));
+    }
+    if jfif.is_none() && !exif.is_some_and(|e| e.1 == Some(true)) && profile.is_none() {
         return Err(unsupported(
             "Non-JFIF JPEG requires explicit EXIF sRGB color space",
         ));
     }
     let j = jfif.unwrap_or(*b"JFIF\0\x01\x02\x00\x00\x01\x00\x01\x00\x00");
     let orientation = exif.map_or(1, |e| e.0);
-    Ok((w, h, j, orientation))
+    Ok((w, h, j, orientation, profile))
 }
 fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
     let options = DecoderOptions::default()
@@ -281,7 +305,7 @@ fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
 }
 pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
-    let (w, h, jfif, orientation) = admit(&input)?;
+    let (w, h, jfif, orientation, profile) = admit_color(&input)?;
     decode(&input, w, h)?;
     let evidence = structure::check(&input)?;
     Ok(Info {
@@ -313,7 +337,11 @@ pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
         scan_coefficient_work: evidence.scan_work,
         estimated_working_bytes: evidence.estimated_working_bytes,
         metadata_policy: "apply orientation; remove EXIF and comments on transcode",
-        icc_profile: "absent; tagged inputs rejected",
+        icc_profile: if profile.is_some() {
+            "RGB matrix/TRC; converted to sRGB on transcode"
+        } else {
+            "absent; assumed sRGB"
+        },
         sanitized: false,
     })
 }
@@ -346,6 +374,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
         }
         _ => {}
     }
+    let mut icc_converted_to_srgb = false;
     let (mut pixels, jfif) = match options.source {
         Format::Png => {
             let d = png::admit(input)?;
@@ -362,7 +391,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             (crate::webp_processing::decode(input)?, None)
         }
         Format::Jpeg => {
-            let (w, h, mut j, orientation) = admit(input)?;
+            let (w, h, mut j, orientation, profile) = admit_color(input)?;
             if options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
@@ -378,7 +407,12 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
                 j[9] = j[11];
                 j[10..12].copy_from_slice(&x);
             }
-            (orient(decode(input, w, h)?, orientation)?, Some(j))
+            let mut decoded = decode(input, w, h)?;
+            if let Some(profile) = profile {
+                color::convert(&mut decoded, &profile)?;
+                icc_converted_to_srgb = true;
+            }
+            (orient(decoded, orientation)?, Some(j))
         }
     };
     // PNG subset cannot represent physical density/aspect metadata. Do not silently discard it.
@@ -421,6 +455,12 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             let mut encoder = jpeg_encoder::Encoder::new(&mut out, options.quality.unwrap());
             // Optimized tables in this backend imply multi-scan output, outside this subset.
             encoder.set_optimized_huffman_tables(false);
+            if icc_converted_to_srgb {
+                // Canonical lcms/Pillow-generated sRGB, no source metadata.
+                encoder
+                    .add_icc_profile(include_bytes!("srgb.icc"))
+                    .map_err(|_| codec())?;
+            }
             encoder.set_sampling_factor(match options.sampling.unwrap() {
                 Sampling::S444 => jpeg_encoder::SamplingFactor::R_4_4_4,
                 Sampling::S420 => jpeg_encoder::SamplingFactor::R_4_2_0,
@@ -481,13 +521,13 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             }
         }
     }
-    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,output_decoded:true,sanitized:false,
-        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
+    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if icc_converted_to_srgb && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
+        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. RGB matrix/TRC ICC converted to sRGB (relative colorimetric, gamut clipping, no black-point compensation); original profile replaced with canonical sRGB ICC for JPEG; PNG/WebP untagged, consumers must assume sRGB. Complex ICC/Adobe/unknown APP metadata rejected. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
     let mut r = crate::Report::new(path);
     r.engine = "fileforge-image-transcode";
-    r.fidelity = "decoded_samples_not_color_managed";
+    r.fidelity = "srgb_samples_with_bounded_icc_conversion";
     match result {
         Ok(p) => {
             r.input.detected_format = Some(match p.metadata.options.source {
@@ -519,6 +559,9 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                     code: code.into(),
                     message: message.into(),
                 });
+            }
+            if p.metadata.icc_converted_to_srgb {
+                r.losses.push(crate::Diagnostic { code: "icc_converted_to_srgb".into(), message: "ICC RGB matrix/TRC transformed to 8-bit sRGB using relative colorimetric intent; out-of-gamut colors clipped, rounding may change samples, no black-point compensation. Original profile removed; JPEG embeds canonical sRGB ICC, PNG/WebP remain untagged and must be interpreted as sRGB.".into() });
             }
             if p.metadata.alpha_composited {
                 r.losses.push(crate::Diagnostic {
@@ -815,7 +858,7 @@ mod tests {
         // Standard EXIF uncalibrated ColorSpace, a valid unsupported declaration.
         exif[54..56].copy_from_slice(&65535u16.to_le_bytes());
         assert_eq!(
-            exif_semantics(&exif).unwrap_err().code,
+            admit(&app_segment(&source, 0xe1, &exif)).unwrap_err().code,
             "unsupported_jpeg_processing"
         );
     }
@@ -903,13 +946,37 @@ mod tests {
         let mut tagged = input[..input.len() - 2].to_vec();
         tagged.extend_from_slice(&temporary[2..temporary.len() - 2]);
         tagged.extend_from_slice(&[255, 217]);
-        assert_eq!(
-            process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 85))
-                .err()
-                .unwrap()
-                .code,
-            "unsupported_jpeg_processing"
+        let result = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 85)).unwrap();
+        assert!(result.metadata.icc_converted_to_srgb);
+    }
+    #[test]
+    fn icc_split_chunks_orientation_and_privacy() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        let profile = include_bytes!("../tests/fixtures/pillow-srgb.icc");
+        let mid = profile.len() / 2;
+        let mut one = b"ICC_PROFILE\0\x01\x02".to_vec();
+        one.extend_from_slice(&profile[..mid]);
+        let mut two = b"ICC_PROFILE\0\x02\x02".to_vec();
+        two.extend_from_slice(&profile[mid..]);
+        let mut exif = camera_exif(6, true);
+        exif[54..56].copy_from_slice(&65535u16.to_le_bytes());
+        let source = app_segment(
+            &app_segment(&app_segment(&source, 0xe2, &one), 0xe2, &two),
+            0xe1,
+            &exif,
         );
+        let result = process_bytes(&source, options(Format::Jpeg, Format::Png, 90));
+        let report = processing_report(Path::new("photo.jpg"), &result);
+        assert!(report
+            .losses
+            .iter()
+            .any(|l| l.code == "icc_converted_to_srgb"));
+        let result = result.unwrap();
+        assert!(result.metadata.icc_converted_to_srgb);
+        assert_eq!((result.metadata.width, result.metadata.height), (64, 96));
+        assert!(!result.bytes.windows(12).any(|w| w == b"ICC_PROFILE\0"));
     }
     #[test]
     fn jpeg_processing_budget_is_independent_of_png_commands() {
@@ -917,6 +984,29 @@ mod tests {
         assert!(png::dimensions(4032, 3024).is_err());
         assert!(structure::dimensions(4096, 4096).is_err());
         assert!(structure::dimensions(8192, 1024).is_err());
+    }
+    #[test]
+    fn grayscale_source_cannot_use_rgb_icc_after_expansion() {
+        let mut source = Vec::new();
+        jpeg_encoder::Encoder::new(&mut source, 90)
+            .encode(&[128; 16 * 16], 16, 16, jpeg_encoder::ColorType::Luma)
+            .unwrap();
+        assert!(admit(&source).is_ok());
+        let mut segment = b"ICC_PROFILE\0\x01\x01".to_vec();
+        segment.extend_from_slice(include_bytes!("srgb.icc"));
+        let tagged = app_segment(&source, 0xe2, &segment);
+        let error = admit(&tagged).unwrap_err();
+        assert_eq!(error.code, "unsupported_jpeg_processing");
+        assert!(error.message.contains("three-component"));
+        for target in [Format::Jpeg, Format::Png, Format::Webp] {
+            assert_eq!(
+                process_bytes(&tagged, options(Format::Jpeg, target, 90))
+                    .err()
+                    .unwrap()
+                    .code,
+                "unsupported_jpeg_processing"
+            );
+        }
     }
     #[test]
     fn grayscale_jfif_is_decoded_to_rgb() {

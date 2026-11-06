@@ -298,6 +298,7 @@ dependencies = [
  "image-webp",
  "jpeg-encoder",
  "libc",
+ "moxcms",
  "oxipng",
  "quick-xml",
  "serde",

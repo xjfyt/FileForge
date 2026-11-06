@@ -1,0 +1,169 @@
+{
+  "binary_bytes": 6242480,
+  "pillow_lcms": "2.19",
+  "results": [
+    {
+      "input": "srgb-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 39.9,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 65.0,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2859,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.0030864197530864196,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 46.5,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4231
+    },
+    {
+      "input": "srgb.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 44.1,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2859
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 66.6,
+      "peak_rss_kib": 8576,
+      "output_bytes": 578
+    },
+    {
+      "input": "display-p3-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 32.4,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 36.2,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2982,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.02932098765432099,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 36.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4188
+    },
+    {
+      "input": "display-p3.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 33.7,
+      "peak_rss_kib": 8576,
+      "output_bytes": 3043
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 37.9,
+      "peak_rss_kib": 8576,
+      "output_bytes": 826
+    },
+    {
+      "input": "adobe-rgb-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 34.1,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 28.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2975,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.010802469135802469,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 53.7,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4206
+    },
+    {
+      "input": "adobe-rgb.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 46.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 3034
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 61.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 772
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 557.2,
+      "peak_rss_kib": 75116,
+      "output_bytes": 1048277
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 525.8,
+      "peak_rss_kib": 75972,
+      "output_bytes": 357661
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 425.6,
+      "peak_rss_kib": 122376,
+      "output_bytes": 155038
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "png",
+      "exit": 1,
+      "elapsed_ms": 300.4,
+      "peak_rss_kib": 75912
+    }
+  ],
+  "binary_sha256": "49964118cb89034eabc64d87837021ea6dab990321e405e53a3438696abb28d5",
+  "baseline_binary_bytes": 5470328,
+  "scope": "Linux release, image-processing only, ordinary 216 color patches and synthetic 12MP P3 source; single measurements including launcher overhead, not real-camera or hard resource bounds"
+}

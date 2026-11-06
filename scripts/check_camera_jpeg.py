@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory() as tmp:
     data = (root/'orientation-6.jpg').read_bytes(); assert data[2:6] == b'\xff\xe0\x00\x10'
     (root/'non-jfif-srgb.jpg').write_bytes(data[:2]+data[20:]); run('non-jfif-srgb.jpg','png')
     im.save(root/'progressive.jpg',progressive=True); run('progressive.jpg')
-    im.save(root/'profile.jpg',icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()); run('profile.jpg',expect=3)
+    im.save(root/'profile.jpg',icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()); run('profile.jpg',expect=0)
     for size, name, expect in [((2048,2048),'4mp.jpg',0),((4000,3000),'12mp.jpg',0)]:
         large = im.resize(size); exif = Image.Exif(); exif[274]=6
         large.save(root/name,quality=90,exif=exif)

@@ -1,0 +1,182 @@
+{
+  "build": "release",
+  "scope": "Linux binary; ordinary synthetic Pillow 13.0 JPEGs, not actual phone photos; peak process RSS measured with lightweight launcher (~10 MiB measurement floor), not bounded; elapsed includes launcher startup",
+  "results": [
+    {
+      "input": "baseline.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 31.4,
+      "input_bytes": 1781
+    },
+    {
+      "input": "orientation-1.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 27.3,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-1.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 27.3,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-2.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 31.0,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-2.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 29.6,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-3.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 35.9,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-3.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 29.3,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-4.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 29.6,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-4.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 28.1,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-5.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 29.1,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-5.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 31.8,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-6.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 27.8,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-6.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 25.1,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-7.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 24.6,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-7.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 32.1,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-8.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 24.7,
+      "input_bytes": 1883
+    },
+    {
+      "input": "orientation-8.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 28.7,
+      "input_bytes": 1883
+    },
+    {
+      "input": "non-jfif-srgb.jpg",
+      "target": "png",
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 27.2,
+      "input_bytes": 1865
+    },
+    {
+      "input": "progressive.jpg",
+      "target": null,
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 27.9,
+      "input_bytes": 868
+    },
+    {
+      "input": "profile.jpg",
+      "target": null,
+      "exit": 0,
+      "peak_rss_kib": 8576,
+      "elapsed_ms": 32.0,
+      "input_bytes": 1681
+    },
+    {
+      "input": "4mp.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 28692,
+      "elapsed_ms": 135.9,
+      "input_bytes": 135301
+    },
+    {
+      "input": "12mp.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "peak_rss_kib": 74452,
+      "elapsed_ms": 337.8,
+      "input_bytes": 329811
+    }
+  ]
+}

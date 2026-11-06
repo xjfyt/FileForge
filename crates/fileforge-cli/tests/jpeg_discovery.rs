@@ -11,7 +11,7 @@ fn jpeg_capability_matches_compiled_feature() {
         v["jpeg_processing"]["available"],
         cfg!(feature = "image-processing")
     );
-    assert_eq!(v["jpeg_processing"]["color_management"], false);
+    assert_eq!(v["jpeg_processing"]["color_management"], true);
     assert_eq!(v["jpeg_processing"]["max_pixels"], 12 * 1024 * 1024);
     assert_eq!(v["jpeg_processing"]["max_scans"], 16);
     assert_eq!(

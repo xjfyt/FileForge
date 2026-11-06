@@ -1,0 +1,225 @@
+{
+  "binary_bytes": 6242872,
+  "pillow_lcms": "2.19",
+  "results": [
+    {
+      "input": "srgb-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 23.2,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 25.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2859,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.0030864197530864196,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 24.1,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4231
+    },
+    {
+      "input": "srgb.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 28.8,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2859
+    },
+    {
+      "input": "srgb.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 29.4,
+      "peak_rss_kib": 8576,
+      "output_bytes": 578
+    },
+    {
+      "input": "display-p3-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 26.5,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 25.3,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2982,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.02932098765432099,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 26.5,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4188
+    },
+    {
+      "input": "display-p3.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 197.5,
+      "peak_rss_kib": 8576,
+      "output_bytes": 3043
+    },
+    {
+      "input": "display-p3.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 75.0,
+      "peak_rss_kib": 8576,
+      "output_bytes": 826
+    },
+    {
+      "input": "adobe-rgb-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 38.4,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2862
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 35.3,
+      "peak_rss_kib": 8576,
+      "output_bytes": 2975,
+      "cms_max_channel_error": 1,
+      "cms_mean_channel_error": 0.010802469135802469,
+      "pillow_end_to_end_max_error": 1
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 34.7,
+      "peak_rss_kib": 8576,
+      "output_bytes": 4206
+    },
+    {
+      "input": "adobe-rgb.jpg.jpeg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 25.7,
+      "peak_rss_kib": 8576,
+      "output_bytes": 3034
+    },
+    {
+      "input": "adobe-rgb.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 25.4,
+      "peak_rss_kib": 8576,
+      "output_bytes": 772
+    },
+    {
+      "input": "gray-untagged.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 33.2,
+      "peak_rss_kib": 8576,
+      "output_bytes": 3331
+    },
+    {
+      "input": "gray-profile.jpg",
+      "target": "png",
+      "exit": 3,
+      "elapsed_ms": 23.3,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-False.jpg",
+      "target": "jpeg",
+      "exit": 3,
+      "elapsed_ms": 27.3,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-False.jpg",
+      "target": "png",
+      "exit": 3,
+      "elapsed_ms": 23.6,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-False.jpg",
+      "target": "webp",
+      "exit": 3,
+      "elapsed_ms": 34.4,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-True.jpg",
+      "target": "jpeg",
+      "exit": 3,
+      "elapsed_ms": 24.7,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-True.jpg",
+      "target": "png",
+      "exit": 3,
+      "elapsed_ms": 27.8,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "gray-rgb-profile-True.jpg",
+      "target": "webp",
+      "exit": 3,
+      "elapsed_ms": 22.7,
+      "peak_rss_kib": 8576
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "jpeg",
+      "exit": 0,
+      "elapsed_ms": 419.4,
+      "peak_rss_kib": 75108,
+      "output_bytes": 1048277
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "png",
+      "exit": 0,
+      "elapsed_ms": 196.5,
+      "peak_rss_kib": 75784,
+      "output_bytes": 357661
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "webp",
+      "exit": 0,
+      "elapsed_ms": 293.4,
+      "peak_rss_kib": 122508,
+      "output_bytes": 155038
+    },
+    {
+      "input": "12mp-p3.jpg",
+      "target": "png",
+      "exit": 1,
+      "elapsed_ms": 202.7,
+      "peak_rss_kib": 75848
+    }
+  ],
+  "binary_sha256": "9710668e7fabcf8d7f92fe7f0e97db2b7a900d43dd9c19a4d3016ada79a81fe0",
+  "scope": "Post-review rerun: RGB ICC source-component match, both max-error assertions <=2, ordinary grayscale and profile-mismatch regressions; single-run release measurements"
+}

@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
   im.save(root/name,quality=85,subsampling=sampling,progressive=progressive,exif=exif)
   run(name);run(name,'jpeg');run(name,'png',expected=(0,4) if 'gradient' not in label else 0);run(name,'webp',expected=(0,4))
  # Common valid files outside supported scope, not malformed streams.
- small.save(root/'icc-progressive.jpg',progressive=True,icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes());run('icc-progressive.jpg',expected=3)
+ small.save(root/'icc-progressive.jpg',progressive=True,icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes());run('icc-progressive.jpg',expected=0)
  small.resize((4096,4096)).save(root/'16mp.jpg',progressive=True);run('16mp.jpg',expected=4)
  # A JPEG-produced 12MP PNG does not silently expand the existing PNG command limits.
  cmd=[binary,'--root',tmp,'--max-bytes','8388608','--json','image','info','gradient-12mp-progressive.jpg.png','--format','png']

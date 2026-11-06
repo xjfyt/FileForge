@@ -241,7 +241,7 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
         Command::Info { input } if matches!(input.format, Format::Jpeg) => {
             return match jpeg::info_jpeg(policy, &input.input) {
                 Ok(info) => {
-                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Bounded baseline/progressive JPEG subset; EXIF orientation reported and applied on transcode; EXIF/comments removed on transcode; ICC/Adobe/unknown APP metadata rejected; no color management, sanitization or hard process-memory/time bound."});
+                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Bounded baseline/progressive JPEG subset; EXIF orientation reported and applied on transcode; EXIF/comments removed on transcode; Bounded RGB matrix/TRC ICC converted to sRGB on transcode (JPEG embeds destination ICC; PNG/WebP remain untagged); complex ICC/Adobe/unknown APP metadata rejected; no sanitization or hard process-memory/time bound."});
                     super::emit(
                         &value,
                         as_json,
