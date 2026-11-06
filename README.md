@@ -232,7 +232,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ### 可选 JPEG 转码候选
 
-同一 `image-processing` feature 新增 `image info --format jpeg` 与 `image transcode`：显式质量、4:4:4/4:2:0 的 PNG→JPEG、JPEG→JPEG，以及 JPEG→PNG。仅限 baseline 单扫描 JFIF 或明确 EXIF sRGB；EXIF 方向 1–8 自动应用，默认移除 EXIF/注释，ICC、Adobe、未知 APP metadata 仍明确拒绝。仍限 4MP，不支持 progressive，不是完整相机 JPEG 支持。RGBA 转 JPEG 必须明确背景，任何 JPEG 输出均有损且可能变大；现有 PNG optimize 保持不变。详见 [JPEG 子集、损失与验证](docs/jpeg-processing.md)。
+同一 `image-processing` feature 新增 `image info --format jpeg` 与 `image transcode`：显式质量、4:4:4/4:2:0 的 PNG→JPEG、JPEG→JPEG，以及 JPEG→PNG。支持有界 baseline 单扫描或常见 progressive，要求 JFIF 或明确 EXIF sRGB；EXIF 方向 1–8 自动应用，默认移除 EXIF/注释，ICC、Adobe、未知 APP metadata 仍明确拒绝。JPEG 独立支持至 12,582,912 像素与16扫描，PNG原输入/resize仍限4MP；不是完整相机 JPEG 支持。RGBA 转 JPEG 必须明确背景，任何 JPEG 输出均有损且可能变大；现有 PNG optimize 保持不变。详见 [JPEG 子集、损失与验证](docs/jpeg-processing.md)。
 
 可选 PNG 等比缩放：见 [PNG resize 合同](docs/png-resize.md)，默认 Lanczos3，默认不放大，有损重采样。
 

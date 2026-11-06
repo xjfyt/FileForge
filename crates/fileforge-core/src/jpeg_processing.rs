@@ -1,9 +1,15 @@
-//! Bounded baseline JPEG candidate with EXIF orientation and explicit privacy stripping.
+//! Bounded baseline/progressive JPEG with EXIF orientation and explicit privacy stripping.
 //! ICC and unsupported color declarations are rejected, never silently discarded.
 use crate::{image_processing as png, Error, Policy};
+#[path = "jpeg_progressive.rs"]
+mod structure;
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use serde::Serialize;
 use std::path::Path;
+pub use structure::{
+    MAX_COEFFICIENT_BYTES, MAX_ESTIMATED_WORKING_BYTES, MAX_PIXELS, MAX_SCANS, MAX_SCAN_WORK,
+    MAX_SIDE,
+};
 use zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -42,6 +48,11 @@ pub struct Info {
     pub jfif_density: [u16; 3],
     pub exif_orientation: &'static str,
     pub exif_orientation_value: u8,
+    pub coding: &'static str,
+    pub scans: usize,
+    pub coefficient_storage_bytes: u64,
+    pub scan_coefficient_work: u64,
+    pub estimated_working_bytes: u64,
     pub metadata_policy: &'static str,
     pub icc_profile: &'static str,
     pub sanitized: bool,
@@ -193,23 +204,14 @@ fn orient(p: png::Pixels, orientation: u8) -> Result<png::Pixels, Error> {
         bytes: rgb.into_raw(),
     })
 }
-// Keep the existing complete baseline marker/table walk and all budgets.
+// Processing-specific all-scan envelope; baseline also retains the original validator.
 fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
-    let evidence = crate::jpeg_structure::check(input)?;
-    let (w, h) = (u32::from(evidence.width), u32::from(evidence.height));
-    png::dimensions(w, h)?;
+    let evidence = structure::check(input)?;
+    let (w, h) = (evidence.width, evidence.height);
     let mut jfif = None;
     let mut exif = None;
-    let mut pos = 2;
-    loop {
-        while input[pos] == 0xff {
-            pos += 1;
-        }
-        let marker = input[pos];
-        pos += 1;
-        let len = u16::from_be_bytes([input[pos], input[pos + 1]]) as usize;
-        let data = &input[pos + 2..pos + len];
-        pos += len;
+    for (marker, range) in evidence.segments {
+        let data = &input[range];
         match marker {
             0xe0 if jfif.is_none() && data.len() == 14 && &data[..5] == b"JFIF\0"
                 && data[5] == 1 && data[6] <= 2 && data[7] <= 2
@@ -220,13 +222,13 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
             0xe1 if exif.is_none() && data.starts_with(b"Exif\0\0") => exif = Some(exif_semantics(data)?),
             0xfe => {}, // Privacy default: comments are not copied.
             0xe0..=0xef => return Err(unsupported("ICC, Adobe, duplicate EXIF, thumbnails and unknown APP metadata are unsupported; color profiles are never silently discarded")),
-            0xc0 => {
+            0xc0 | 0xc2 => {
                 let ids: Vec<_> = data[6..].as_chunks::<3>().0.iter().map(|c|c[0]).collect();
                 if ids != [0] && ids != [1] && ids != [0,1,2] && ids != [1,2,3] {
                     return Err(unsupported("Only JFIF grayscale or YCbCr component identifiers are supported"));
                 }
             }
-            0xda => break,
+
             _ => {}
         }
     }
@@ -242,9 +244,9 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
 fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
     let options = DecoderOptions::default()
         .set_strict_mode(true)
-        .set_max_width(png::MAX_SIDE as usize)
-        .set_max_height(png::MAX_SIDE as usize)
-        .jpeg_set_max_scans(1)
+        .set_max_width(MAX_SIDE as usize)
+        .set_max_height(MAX_SIDE as usize)
+        .jpeg_set_max_scans(MAX_SCANS)
         .jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder =
         zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(input), options);
@@ -279,6 +281,7 @@ pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
     let (w, h, jfif, orientation) = admit(&input)?;
     decode(&input, w, h)?;
+    let evidence = structure::check(&input)?;
     Ok(Info {
         format: "jpeg",
         width: w,
@@ -298,6 +301,15 @@ pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
             "tagged; applied on transcode"
         },
         exif_orientation_value: orientation,
+        coding: if evidence.progressive {
+            "progressive_huffman"
+        } else {
+            "baseline_huffman_single_scan"
+        },
+        scans: evidence.scans,
+        coefficient_storage_bytes: evidence.coefficient_bytes,
+        scan_coefficient_work: evidence.scan_work,
+        estimated_working_bytes: evidence.estimated_working_bytes,
         metadata_policy: "apply orientation; remove EXIF and comments on transcode",
         icc_profile: "absent; tagged inputs rejected",
         sanitized: false,
@@ -334,6 +346,11 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
         Format::Webp => (crate::webp_processing::decode(input)?, None),
         Format::Jpeg => {
             let (w, h, mut j, orientation) = admit(input)?;
+            // WebP keeps its independently verified 4MP envelope. Refuse before
+            // allocating JPEG pixels or attempting an oversized WebP encoding.
+            if options.target == Format::Webp && u64::from(w) * u64::from(h) > png::MAX_PIXELS {
+                return Err(Error::security("WebP output supports at most 4,194,304 pixels; large JPEG conversion was not decoded or published"));
+            }
             // Admission and info stay in encoded-source coordinates. Only the
             // oriented output changes its X/Y physical-density axes.
             if orientation >= 5 {
@@ -410,6 +427,9 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             if (w, h) != (pixels.width, pixels.height) {
                 return Err(codec());
             }
+            // Encoding is finished. Release the source RGB before decoding the output;
+            // retaining it here needlessly doubles 12MP verification storage.
+            pixels.bytes = Vec::new();
             decode(&out.bytes, w, h)?; // decodability, NOT pixel equality or perceptual quality
         }
         Format::Webp => {
@@ -443,14 +463,24 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
                 return Err(Error::security("Image output budget exceeded"));
             }
             encoded.map_err(|_| codec())?;
-            let d = png::admit(&out.bytes)?;
-            if png::decode(&out.bytes, d)?.bytes != pixels.bytes {
+            // This is our freshly encoded RGB output, not broadened PNG input admission.
+            // Keep PNG commands at 4MP while independently validating this JPEG route.
+            let e = crate::embedded_image::check_png(&out.bytes)?;
+            structure::dimensions(e.width, e.height)?;
+            if e.width != pixels.width
+                || e.height != pixels.height
+                || e.bit_depth != 8
+                || e.color_type != if pixels.channels == 3 { 2 } else { 6 }
+            {
+                return Err(codec());
+            }
+            if png::decode(&out.bytes, (e.width, e.height))?.bytes != pixels.bytes {
                 return Err(codec());
             }
         }
     }
     Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg,source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp => "lossless_webp"},alpha_composited,output_decoded:true,sanitized:false,
-        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or baseline JPEG subset. JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP output is lossless relative to decoded source samples, not recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
+        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP output is lossless relative to decoded source samples, not recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
     let mut r = crate::Report::new(path);
@@ -795,6 +825,72 @@ mod tests {
         let out = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 90)).unwrap();
         assert_eq!((out.metadata.width, out.metadata.height), (64, 96));
         assert!(!out.bytes.windows(7).any(|s| s == b"Private"));
+    }
+    #[test]
+    fn ordinary_progressive_matches_baseline_samples() {
+        for (progressive, baseline) in [
+            (
+                include_bytes!("../tests/fixtures/pillow-progressive-s0.jpg").as_slice(),
+                include_bytes!("../tests/fixtures/pillow-baseline-s0.jpg").as_slice(),
+            ),
+            (
+                include_bytes!("../tests/fixtures/pillow-progressive-s1.jpg").as_slice(),
+                include_bytes!("../tests/fixtures/pillow-baseline-s1.jpg").as_slice(),
+            ),
+            (
+                include_bytes!("../tests/fixtures/pillow-progressive-s2.jpg").as_slice(),
+                include_bytes!("../tests/fixtures/pillow-baseline-s2.jpg").as_slice(),
+            ),
+        ] {
+            let e = structure::check(progressive).unwrap();
+            assert!(e.progressive);
+            assert_eq!(e.scans, 10);
+            assert!(crate::jpeg_structure::check(progressive).is_err()); // Office export unchanged.
+            let actual = process_bytes(progressive, options(Format::Jpeg, Format::Png, 0)).unwrap();
+            let expected = process_bytes(baseline, options(Format::Jpeg, Format::Png, 0)).unwrap();
+            assert_eq!(actual.bytes, expected.bytes);
+            let webp = process_bytes(progressive, options(Format::Jpeg, Format::Webp, 0)).unwrap();
+            assert_eq!(
+                crate::webp_processing::decode(&webp.bytes).unwrap().bytes,
+                png::decode(&actual.bytes, (96, 64)).unwrap().bytes
+            );
+            let tagged = app_segment(progressive, 0xe1, &camera_exif(6, true));
+            let rotated = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 85)).unwrap();
+            assert_eq!((rotated.metadata.width, rotated.metadata.height), (64, 96));
+            let out = structure::check(&rotated.bytes).unwrap();
+            assert!(!out.progressive);
+            assert_eq!(out.scans, 1);
+        }
+        let gray = include_bytes!("../tests/fixtures/pillow-progressive-gray.jpg");
+        let out = process_bytes(gray, options(Format::Jpeg, Format::Png, 0)).unwrap();
+        assert_eq!((out.metadata.width, out.metadata.height), (96, 64));
+    }
+    #[test]
+    fn progressive_metadata_after_scans_is_still_checked() {
+        let input = include_bytes!("../tests/fixtures/pillow-progressive-s2.jpg");
+        // A legitimate ICC APP2 placed after the scan payload must not escape
+        // the metadata policy just because it occurs after the first SOS.
+        let profile = include_bytes!("../tests/fixtures/pillow-srgb.icc");
+        let mut segment = b"ICC_PROFILE\0\x01\x01".to_vec();
+        segment.extend_from_slice(profile);
+        let temporary = app_segment(&[255, 216, 255, 217], 0xe2, &segment);
+        let mut tagged = input[..input.len() - 2].to_vec();
+        tagged.extend_from_slice(&temporary[2..temporary.len() - 2]);
+        tagged.extend_from_slice(&[255, 217]);
+        assert_eq!(
+            process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 85))
+                .err()
+                .unwrap()
+                .code,
+            "unsupported_jpeg_processing"
+        );
+    }
+    #[test]
+    fn jpeg_processing_budget_is_independent_of_png_commands() {
+        assert!(structure::dimensions(4032, 3024).is_ok());
+        assert!(png::dimensions(4032, 3024).is_err());
+        assert!(structure::dimensions(4096, 4096).is_err());
+        assert!(structure::dimensions(8192, 1024).is_err());
     }
     #[test]
     fn grayscale_jfif_is_decoded_to_rgb() {

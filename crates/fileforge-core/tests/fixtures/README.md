@@ -130,3 +130,15 @@ on python-docx. ZIP timestamps may change when regenerated.
 `python-pptx-text-links.pptx` is original public-API output from python-pptx 1.0.2. It contains Unicode/empty/mixed linked text, a table-cell link and a second-slide local-file target string that is never accessed. All addresses are synthetic; `.invalid` domains are reserved. Regenerate optionally with `python scripts/generate_pptx_text_links_fixture.py`; ZIP timestamps are not stable, and Python is not a Rust runtime/test dependency.
 
 `python-docx-no-proof.docx` is an original python-docx 1.2.0 public-API fixture with direct true/false spelling hints, Unicode, TAB, line breaks, empty runs and a simple table. It tests stored-text compatibility only, not proofing or rendering. Regenerate optionally with `python scripts/generate_docx_no_proof_fixture.py`; ZIP timestamps may differ. Python is not a Rust runtime/test dependency.
+
+### Progressive processing fixtures
+
+`pillow-progressive-s0/s1/s2.jpg` and matching `pillow-baseline-s0/s1/s2.jpg`
+are ordinary 96×64 RGB synthetic gradients generated with Pillow 13.0.0:
+`Image.new('RGB',(96,64))`, pixels `(x*2,y*3,x^y)`, quality=90,
+subsampling=0/1/2, progressive=True/False. `pillow-progressive-gray.jpg` is
+that gradient converted to L and saved quality=90, progressive=True.
+`pillow-srgb.icc` is Pillow ImageCms's standard `createProfile('sRGB')`,
+used only to confirm unsupported profiles are rejected, including valid APP2
+placement after scan data. Profile generation includes a creation timestamp.
+These contain no personal/camera data and are not a malformed-input corpus.

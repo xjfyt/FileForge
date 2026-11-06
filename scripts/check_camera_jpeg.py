@@ -2,7 +2,7 @@
 """Ordinary Pillow fixtures only; per-child Linux ru_maxrss (KiB), no adversarial inputs."""
 import argparse, json, os, pathlib, subprocess, tempfile, time, sys
 from PIL import Image, ImageCms, ImageOps
-p = argparse.ArgumentParser(); p.add_argument('binary'); args = p.parse_args()
+p = argparse.ArgumentParser(); p.add_argument('binary'); p.add_argument('--build', default='unspecified'); args = p.parse_args()
 binary = str(pathlib.Path(args.binary).resolve())
 results = []
 with tempfile.TemporaryDirectory() as tmp:
@@ -37,10 +37,10 @@ with tempfile.TemporaryDirectory() as tmp:
         encoded = run(name,'jpeg'); assert b'Ordinary private author' not in encoded.read_bytes() and b'Exif\0\0' not in encoded.read_bytes()
     data = (root/'orientation-6.jpg').read_bytes(); assert data[2:6] == b'\xff\xe0\x00\x10'
     (root/'non-jfif-srgb.jpg').write_bytes(data[:2]+data[20:]); run('non-jfif-srgb.jpg','png')
-    im.save(root/'progressive.jpg',progressive=True); run('progressive.jpg',expect=3)
+    im.save(root/'progressive.jpg',progressive=True); run('progressive.jpg')
     im.save(root/'profile.jpg',icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()); run('profile.jpg',expect=3)
-    for size, name, expect in [((2048,2048),'4mp.jpg',0),((4000,3000),'12mp.jpg',4)]:
+    for size, name, expect in [((2048,2048),'4mp.jpg',0),((4000,3000),'12mp.jpg',0)]:
         large = im.resize(size); exif = Image.Exif(); exif[274]=6
         large.save(root/name,quality=90,exif=exif)
         run(name,'jpeg',expect)
-print(json.dumps(dict(scope='Linux debug binary; ordinary synthetic Pillow 13.0 JPEGs, not actual phone photos; peak process RSS measured with lightweight launcher (~10 MiB measurement floor), not bounded; elapsed includes launcher startup',results=results),indent=2))
+print(json.dumps(dict(build=args.build,scope='Linux binary; ordinary synthetic Pillow 13.0 JPEGs, not actual phone photos; peak process RSS measured with lightweight launcher (~10 MiB measurement floor), not bounded; elapsed includes launcher startup',results=results),indent=2))
