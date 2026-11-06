@@ -58,7 +58,7 @@ ICC conversion, alpha-compositing and encoder loss information.
   the selected target subset cannot preserve are not silently discarded.
   Supported JPEG EXIF/comments are stripped with the existing explicit warning;
   converted PNG/WebP output is untagged sRGB, JPEG embeds destination sRGB ICC.
-- Full source decoding and floating-point filter allocations are required.
+- Full source decoding is required. Changed-size Lanczos3 additionally allocates floating-point filter buffers; nearest and no-op fits do not need those buffers.
   Admission is not a hard process-memory or execution-time limit. Native WebP
   output bytes are checked after native allocation. Sizes can increase.
 - No MCP tool is added; the existing read-only MCP protocol remains unchanged.
@@ -72,7 +72,9 @@ Linux child-RSS helper. It records three repetitions per algorithm/target,
 wall-clock duration, exact input/output bytes and measured child peak RSS.
 These synthetic cases are not a quality score or a bound on camera workloads.
 
-## Observed release measurements
+## Historical pre-optimization release measurements
+
+The table below predates the lazy linear-light source view. It does not describe current memory requirements. A later, separately scoped core-harness comparison measured about 119 MiB for its 12MP JPEG case, excluding successful CLI publication; see [measurement method and limitations](../experiments/resize-memory.md). The current path avoids the full-source RGBA32F allocation while retaining intermediate/output float buffers. Neither result is a hard memory limit or a fresh benchmark of the current commit.
 
 Linux x86_64, release build with native-webp+mcp; binary 10441016 bytes.
 Three runs per case; median wall milliseconds, maximum measured child RSS MiB.
@@ -104,7 +106,7 @@ The initial implementation retained source bytes throughout floating-point
 filtering. Releasing those bytes after linear premultiplied conversion and
 releasing the full float source immediately after filtering reduced observed
 12MP Lanczos3 peak RSS from about 312 to 276 MiB, without changing filtering,
-alpha or color math. The 12MP float RGBA source alone still needs 192 MiB;
-`image` allocates its intermediate filter buffers too. A future separable/tiled
-implementation needs dedicated pixel-equivalence and edge/alpha/color tests.
+alpha or color math. At that historical stage, the 12MP float RGBA source alone needed 192 MiB;
+`image` allocates its intermediate filter buffers too. The subsequent lazy source view removes that full-source float allocation. Further separable/tiled
+changes would need dedicated pixel-equivalence and edge/alpha/color tests.
 This batch does not substitute a lower-quality filter to hide the resource cost.
