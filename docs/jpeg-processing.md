@@ -76,8 +76,4 @@ Final rebased checks passed: 32 core image tests (17 JPEG including five numeric
 
 ### Static WebP integration
 
-Rebased onto the supplied d44f78f snapshot, preserving all static WebP input/output code, metadata/loss reporting and tests. WebP input and output retain their independently tested 4,194,304-pixel budget. Consequently **JPEG→WebP remains limited to 4MP**, even though JPEG info/JPEG→JPEG/JPEG→PNG now admit up to 12,582,912 pixels. Oversized JPEG→WebP requests are explicitly rejected after bounded JPEG admission but **before pixel decode or WebP encoding**, avoiding expensive encoding that could never pass the unchanged WebP validator. Small progressive→WebP output is checked byte-for-byte against decoded JPEG samples.
-
-### Numeric budget boundary regression
-
-Five tests exercise only the production accounting helpers, without constructing or decoding images: scan-count exact maximum/next/usize overflow; MCU geometry checked products; coefficient-byte exact maximum, one byte/block over and multiplication/addition overflow; scan-work exact maximum, one visit over and multiplication/addition overflow; and working-set exact maximum, one byte over and each checked multiplication/addition stage. All failures return the existing security budget error (exit 4). The working-set helper is tested independently of the separate dimension/coefficient gates. These cases are not a hostile-image corpus or a replacement for decoder testing.
+The previous 4MP pre-refusal is superseded by independent WebP admission up to 12,582,912 pixels. JPEG admission and scan/coefficient budgets remain unchanged. See [large WebP limits](large-webp.md) for effort, byte and resource-estimate limits. Historical measurements above describe the previous build.

@@ -29,6 +29,8 @@ pub mod output;
 pub mod pdf;
 pub mod verify;
 #[cfg(feature = "image-processing")]
+pub mod webp_budget;
+#[cfg(feature = "image-processing")]
 pub mod webp_processing;
 #[cfg(windows)]
 mod windows;

@@ -31,7 +31,7 @@ fn jpeg_capability_matches_compiled_feature() {
     assert_eq!(v["png_processing"]["resize"], true);
     assert_eq!(
         v["jpeg_processing"]["jpeg_to_webp_max_pixels"],
-        4 * 1024 * 1024
+        12 * 1024 * 1024
     );
-    assert_eq!(v["webp_processing"]["max_pixels"], 4 * 1024 * 1024);
+    assert_eq!(v["webp_processing"]["max_pixels"], 12 * 1024 * 1024);
 }

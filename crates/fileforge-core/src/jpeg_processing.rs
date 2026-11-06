@@ -351,13 +351,24 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             let d = png::admit(input)?;
             (png::decode(input, d)?, None)
         }
-        Format::Webp => (crate::webp_processing::decode(input)?, None),
+        Format::Webp => {
+            let (w, h) = crate::webp_processing::source_dimensions(input)?;
+            if options.target == Format::Webp {
+                crate::webp_budget::encoding(w, h, options.webp)?;
+            }
+            if options.target == Format::Png {
+                png::dimensions(w, h)?;
+            }
+            (crate::webp_processing::decode(input)?, None)
+        }
         Format::Jpeg => {
             let (w, h, mut j, orientation) = admit(input)?;
-            // WebP keeps its independently verified 4MP envelope. Refuse before
-            // allocating JPEG pixels or attempting an oversized WebP encoding.
-            if options.target == Format::Webp && u64::from(w) * u64::from(h) > png::MAX_PIXELS {
-                return Err(Error::security("WebP output supports at most 4,194,304 pixels; large JPEG conversion was not decoded or published"));
+            if options.target == Format::Webp {
+                crate::webp_budget::encoding(w, h, options.webp)?;
+            }
+            // Reject unrepresentable density before allocating decoded pixels.
+            if options.target != Format::Jpeg && (j[7] != 0 || j[8..10] != j[10..12]) {
+                return Err(unsupported("JPEG physical density or non-square pixel aspect cannot be retained by the PNG/WebP subset"));
             }
             // Admission and info stay in encoded-source coordinates. Only the
             // oriented output changes its X/Y physical-density axes.

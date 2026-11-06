@@ -16,9 +16,9 @@ with tempfile.TemporaryDirectory() as tmp:
   code,rss,ms,user,system=json.loads(measure.stdout);report=json.loads((root/'out.json').read_text());assert code in (expected if isinstance(expected,tuple) else (expected,)),(name,target,code,report)
   row=dict(input=name,target=target,exit=code,input_bytes=(root/name).stat().st_size,peak_rss_kib=rss,cli_wall_ms=round(ms,2),user_seconds=user,system_seconds=system)
   if target and code==4:
-   assert report['diagnostics'][0]['message'].startswith('WebP output supports at most' if target=='webp' else 'Image output budget exceeded'),report
+   assert report['diagnostics'][0]['message'].startswith('Image output budget exceeded'),report
    assert not (root/output).exists()
-   row['refusal_reason']='4MP WebP output limit; no pixel decode/publication' if target=='webp' else '8 MiB encoded output budget; no publication'
+   row['refusal_reason']='8 MiB encoded output budget; no publication'
   if not target and code==0:
    for k in ['coding','scans','coefficient_storage_bytes','scan_coefficient_work','estimated_working_bytes']:row[k]=report['image'][k]
   if target and code==0:
@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as tmp:
  for label,im,progressive,sampling in cases:
   name=label+'.jpg';exif=Image.Exif();exif[274]=6;exif[315]='Private ordinary author'
   im.save(root/name,quality=85,subsampling=sampling,progressive=progressive,exif=exif)
-  run(name);run(name,'jpeg');run(name,'png',expected=(0,4) if 'gradient' not in label else 0);run(name,'webp',expected=4)
+  run(name);run(name,'jpeg');run(name,'png',expected=(0,4) if 'gradient' not in label else 0);run(name,'webp',expected=(0,4))
  # Common valid files outside supported scope, not malformed streams.
  small.save(root/'icc-progressive.jpg',progressive=True,icc_profile=ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes());run('icc-progressive.jpg',expected=3)
  small.resize((4096,4096)).save(root/'16mp.jpg',progressive=True);run('16mp.jpg',expected=4)

@@ -1,0 +1,567 @@
+{
+  "scope": "Ordinary synthetic 12Mi-pixel images; fresh-process wait4 RSS, not hard limits.",
+  "binary_sha256": "1592aa23f0307595f3920eaabd686b89a810cbfbec6c99d09c3d97c417778024",
+  "results": [
+    {
+      "input": "gradient.jpg",
+      "mode": "rust",
+      "exit": 0,
+      "peak_rss_kib": 127292,
+      "seconds": 0.278,
+      "input_bytes": 210885,
+      "output_bytes": 65416,
+      "pillow_mean_error": 0.0,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 145469,
+        "encoding_backend": "image-webp-0.2.4",
+        "height": 4096,
+        "input_bytes": 210885,
+        "lossy": false,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": null
+        },
+        "output_bytes": 65416,
+        "output_decoded": true,
+        "output_encoding": "lossless_webp",
+        "output_sha256": "71ee317d2ce60c721063bd13bc213284b4f2f7fc159033adc979467765cfb751",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": []
+    },
+    {
+      "input": "gradient.jpg-rust.webp",
+      "mode": "png-boundary",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.002,
+      "input_bytes": 65416,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image processing dimension, input, allocation or output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "gradient.jpg",
+      "mode": "lossless",
+      "exit": 0,
+      "peak_rss_kib": 264396,
+      "seconds": 1.935,
+      "input_bytes": 210885,
+      "output_bytes": 21628,
+      "pillow_mean_error": 0.0,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 189257,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 210885,
+        "lossy": false,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": false,
+            "quality": 75
+          }
+        },
+        "output_bytes": 21628,
+        "output_decoded": true,
+        "output_encoding": "lossless_webp",
+        "output_sha256": "7bc8db336ccfb52ccc2433b35fb65091dd4dddadb4b2683452c761026d0178b7",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": []
+    },
+    {
+      "input": "gradient.jpg-lossless.webp",
+      "mode": "png-boundary",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.003,
+      "input_bytes": 21628,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image processing dimension, input, allocation or output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "gradient.jpg",
+      "mode": "lossy",
+      "exit": 0,
+      "peak_rss_kib": 112992,
+      "seconds": 0.743,
+      "input_bytes": 210885,
+      "output_bytes": 60966,
+      "pillow_mean_error": 0.77165,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 149919,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 210885,
+        "lossy": true,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": true,
+            "quality": 75
+          }
+        },
+        "output_bytes": 60966,
+        "output_decoded": true,
+        "output_encoding": "lossy_webp",
+        "output_sha256": "fae24593685ff89a39c1871721737466c8ab381cfab1949ccc22f5eef368a5b7",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": [
+        {
+          "code": "lossy_webp_encoding",
+          "message": "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved"
+        }
+      ]
+    },
+    {
+      "input": "gradient.jpg-lossy.webp",
+      "mode": "png-boundary",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.002,
+      "input_bytes": 60966,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image processing dimension, input, allocation or output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "gradient.jpg",
+      "mode": "effort-rejected",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.002,
+      "input_bytes": 210885,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "WebP above 4,194,304 pixels requires native effort at most 4; no result produced"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "rust",
+      "exit": 4,
+      "peak_rss_kib": 130528,
+      "seconds": 0.529,
+      "input_bytes": 1962661,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "lossless",
+      "exit": 4,
+      "peak_rss_kib": 401312,
+      "seconds": 9.872,
+      "input_bytes": 1962661,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "lossy",
+      "exit": 0,
+      "peak_rss_kib": 132352,
+      "seconds": 1.997,
+      "input_bytes": 1962661,
+      "output_bytes": 1119278,
+      "pillow_mean_error": 2.74726,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 843383,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 1962661,
+        "lossy": true,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": true,
+            "quality": 75
+          }
+        },
+        "output_bytes": 1119278,
+        "output_decoded": true,
+        "output_encoding": "lossy_webp",
+        "output_sha256": "ab030ca430e6b3976dc742c77bcc2114f3d7274a9d3ae10a4c7853f241f56778",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": [
+        {
+          "code": "lossy_webp_encoding",
+          "message": "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "effort-rejected",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.008,
+      "input_bytes": 1962661,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "WebP above 4,194,304 pixels requires native effort at most 4; no result produced"
+        }
+      ]
+    },
+    {
+      "input": "gray.jpg",
+      "mode": "rust",
+      "exit": 0,
+      "peak_rss_kib": 138184,
+      "seconds": 0.691,
+      "input_bytes": 1277012,
+      "output_bytes": 5107018,
+      "pillow_mean_error": 0.00579,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": -3830006,
+        "encoding_backend": "image-webp-0.2.4",
+        "height": 4096,
+        "input_bytes": 1277012,
+        "lossy": false,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": null
+        },
+        "output_bytes": 5107018,
+        "output_decoded": true,
+        "output_encoding": "lossless_webp",
+        "output_sha256": "c6ba5c1d2099ed19fa02be952bb6065c8ab17768bf748be914bf24a05655f5ed",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": []
+    },
+    {
+      "input": "gray.jpg",
+      "mode": "lossless",
+      "exit": 0,
+      "peak_rss_kib": 301056,
+      "seconds": 5.089,
+      "input_bytes": 1277012,
+      "output_bytes": 3169228,
+      "pillow_mean_error": 0.00579,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": -1892216,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 1277012,
+        "lossy": false,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": false,
+            "quality": 75
+          }
+        },
+        "output_bytes": 3169228,
+        "output_decoded": true,
+        "output_encoding": "lossless_webp",
+        "output_sha256": "236e050754f29c9613007e020e97127d3cb9dfe8500f8b52f3c9c9070c8b69c4",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": []
+    },
+    {
+      "input": "gray.jpg",
+      "mode": "lossy",
+      "exit": 0,
+      "peak_rss_kib": 118944,
+      "seconds": 1.543,
+      "input_bytes": 1277012,
+      "output_bytes": 536504,
+      "pillow_mean_error": 1.43602,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 740508,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 1277012,
+        "lossy": true,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": true,
+            "quality": 75
+          }
+        },
+        "output_bytes": 536504,
+        "output_decoded": true,
+        "output_encoding": "lossy_webp",
+        "output_sha256": "85382aef731ec43b1da05c02104a877a9d1cf26de494cdcf3b69d43e48f049cd",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": [
+        {
+          "code": "lossy_webp_encoding",
+          "message": "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved"
+        }
+      ]
+    },
+    {
+      "input": "gray.jpg",
+      "mode": "effort-rejected",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.004,
+      "input_bytes": 1277012,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "WebP above 4,194,304 pixels requires native effort at most 4; no result produced"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "lossless-q100",
+      "exit": 4,
+      "peak_rss_kib": 399732,
+      "seconds": 14.892,
+      "input_bytes": 1962661,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "texture.jpg",
+      "mode": "lossy-q100",
+      "exit": 0,
+      "peak_rss_kib": 171908,
+      "seconds": 2.197,
+      "input_bytes": 1962661,
+      "output_bytes": 2896374,
+      "pillow_mean_error": 1.37215,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": -933713,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 4096,
+        "input_bytes": 1962661,
+        "lossy": true,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "jpeg",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": true,
+            "quality": 100
+          }
+        },
+        "output_bytes": 2896374,
+        "output_decoded": true,
+        "output_encoding": "lossy_webp",
+        "output_sha256": "7e2a0650f22dbe7f429b8bdb7178a217d28eeda52c1ab2af6bd562e41644669c",
+        "sanitized": false,
+        "source_lossy": true,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 3072
+      },
+      "losses": [
+        {
+          "code": "lossy_webp_encoding",
+          "message": "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved"
+        }
+      ]
+    },
+    {
+      "input": "alpha.webp",
+      "mode": "alpha-lossless",
+      "exit": 0,
+      "peak_rss_kib": 157724,
+      "seconds": 0.173,
+      "input_bytes": 1058,
+      "output_bytes": 1058,
+      "pillow_mean_error": 0.0,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": 0,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 3072,
+        "input_bytes": 1058,
+        "lossy": false,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "webp",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": false,
+            "quality": 75
+          }
+        },
+        "output_bytes": 1058,
+        "output_decoded": true,
+        "output_encoding": "lossless_webp",
+        "output_sha256": "5949d1f8dc82b06c3adda8a2c430a5758d2c4f1e4f39d9a2dde18aac0bded5b1",
+        "sanitized": false,
+        "source_lossy": false,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 4096
+      },
+      "losses": []
+    },
+    {
+      "input": "alpha.webp",
+      "mode": "alpha-lossy",
+      "exit": 0,
+      "peak_rss_kib": 251052,
+      "seconds": 0.889,
+      "input_bytes": 1058,
+      "output_bytes": 24814,
+      "pillow_mean_error": 0.1924,
+      "metadata": {
+        "alpha_composited": false,
+        "bytes_saved": -23756,
+        "encoding_backend": "webp-0.3.1/libwebp-sys-0.9.6",
+        "height": 3072,
+        "input_bytes": 1058,
+        "lossy": true,
+        "options": {
+          "background": null,
+          "quality": null,
+          "sampling": null,
+          "source": "webp",
+          "target": "webp",
+          "webp": {
+            "effort": 4,
+            "lossy": true,
+            "quality": 75
+          }
+        },
+        "output_bytes": 24814,
+        "output_decoded": true,
+        "output_encoding": "lossy_webp",
+        "output_sha256": "f2b2cd74f79f011b9e11d0b11694a2c2570ab6cbf4f2ca961e1cb417c78c5c89",
+        "sanitized": false,
+        "source_lossy": false,
+        "warning": "Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout.",
+        "width": 4096
+      },
+      "losses": [
+        {
+          "code": "lossy_webp_encoding",
+          "message": "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved"
+        }
+      ]
+    },
+    {
+      "input": "large.png",
+      "mode": "png-source-boundary",
+      "exit": 4,
+      "peak_rss_kib": 8576,
+      "seconds": 0.002,
+      "input_bytes": 52345,
+      "diagnostics": [
+        {
+          "code": "security_rejected",
+          "message": "Image processing dimension, input, allocation or output budget exceeded"
+        }
+      ]
+    },
+    {
+      "input": "density.jpg",
+      "mode": "density",
+      "exit": 3,
+      "peak_rss_kib": 8576,
+      "seconds": 0.003,
+      "input_bytes": 206179,
+      "diagnostics": [
+        {
+          "code": "unsupported_jpeg_processing",
+          "message": "JPEG physical density or non-square pixel aspect cannot be retained by the PNG/WebP subset"
+        }
+      ]
+    }
+  ]
+}

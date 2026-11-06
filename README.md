@@ -239,3 +239,5 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ## 静态 WebP 候选（无损输出）
 
 `image-processing` 增加静态 WebP 读取及 PNG/JPEG/WebP 无损 WebP 转码，可读有损源但不恢复已有损失。动画/ICC/EXIF/XMP 的 WebP 输入明确拒绝，透明与隐藏 RGB 回读核对，输出不覆盖且不保证变小。JPEG EXIF 方向/隐私行为、PNG resize/optimize 保持原有契约；默认构建保持无损；可选 `native-webp` feature 新增显式 `--webp-mode lossy|lossless`、`--webp-quality 0..100` 与 `--webp-effort 0..6`，依赖 libwebp C 工具链；native 无损保留隐藏 RGB，有损仅验证 alpha 不变，不保证更小。见 [原生 WebP 候选](docs/native-webp.md)。见 [WebP 契约与实测](docs/webp-processing.md)。
+
+12MP JPEG→WebP 使用独立 WebP 准入预算；大于4MP的 native effort 最多4，字节上限仍8MiB，不是硬内存/时间限制。见[大图 WebP 边界](docs/large-webp.md)。

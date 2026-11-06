@@ -27,7 +27,7 @@ Reference: https://raw.githubusercontent.com/vlad-salone/rimage/main/Cargo.toml 
 
 ## Prior candidate measurements (Linux x86_64 only)
 
-The measurements below were captured before rebasing onto e9b3d9b (progressive/12MP JPEG). They are historical evidence, not the rebased executable sizes or new performance measurements. The rebase preserves JPEG admission/resource rules, 12MP JPEG-to-PNG support, and the independent 4MP WebP output limit.
+The measurements below were captured before rebasing onto e9b3d9b (progressive/12MP JPEG). They are historical evidence, not the rebased executable sizes or new performance measurements. The rebase preserves JPEG admission/resource rules, 12MP JPEG-to-PNG support, and, at that revision, the independent 4MP WebP output limit. The subsequent [large WebP increment](large-webp.md) expands this with separate admission and explicit effort restrictions.
 
 Same stripped `release-small` binary, same PNG inputs, native quality 75/lossless or 80/lossy and method 4. Three CLI processes per row, wall-time median includes decode/encode/redecode/atomic file publication. Generated deterministic ordinary images, not a representative photo corpus:
 

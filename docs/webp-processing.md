@@ -1,4 +1,6 @@
-# Static WebP candidate: explicit lossless output
+# Static WebP: original lossless candidate
+
+Historical implementation notes follow. Current native modes are documented in [native WebP](native-webp.md); the 12MP envelope and effort/resource limits are in [large WebP](large-webp.md).
 
 This candidate is based on main abfda34 (JPEG EXIF orientation/privacy behavior retained). It adds `image info --format webp` and the existing `image transcode` routes PNG/JPEG/WebP → WebP, WebP → PNG/JPEG. Build with `--features image-processing`. WebP output currently means **lossless encoding only**. There is no WebP lossy quality control, optimization guarantee, animation support, or complete WebP editing pipeline.
 
@@ -17,7 +19,7 @@ The background is required for RGBA → JPEG, and rejected for RGB inputs; omit 
 - Static VP8 lossy, VP8L lossless, and narrow VP8X extended images, including ALPH transparency. Full RIFF/chunk walk before decoding; declared lengths, padding, order, duplicate/unknown chunks and canvas/frame agreement are checked. WebP animation/ICC/EXIF/XMP is rejected, never flattened or stripped silently.
 - The JPEG source path retains its existing explicit policy: EXIF orientation applied once before encoding; EXIF/private metadata/comments removed; ICC/unsupported color declarations rejected. JPEG density/aspect information that cannot be retained in WebP is rejected, like PNG output.
 - Exact RGB/RGBA samples, including alpha and hidden RGB, are verified by decoding the generated lossless WebP. This is sample equality, not color management. No promise that a lossless file is smaller than its input; `bytes_saved` can be negative.
-- WebP limits remain: 8 MiB input/output, policy input budget, 4096 per side, 4,194,304 pixels. The later JPEG increment separately admits bounded progressive/12MP JPEGs, but **JPEG→WebP is still limited to 4MP** and larger requests are rejected before pixel decode/encoding. Input uses the existing safe reader; output uses the existing atomic no-replace publisher, extension validation, and platform/filesystem restrictions.
+- Current WebP limits: 8 MiB input/output, policy input budget, 4096 per side, 12,582,912 pixels. PNG source/transforms and WebP→PNG remain 4MP. Native encoding above 4MP requires effort ≤4. See the separate large-image admission contract. Input uses the existing safe reader; output uses the existing atomic no-replace publisher, extension validation, and platform/filesystem restrictions.
 - The decoder's 64 MiB allocation setting is best effort: upstream explicitly says some allocations ignore it. The encoder accumulates an intermediate encoded frame before the bounded output writer. Neither constitutes a hard process-memory/time limit or a sandbox. No timeouts added.
 - `reencode/optimize/resize/rotate/crop` remain PNG-only. Use transcode for WebP; repeated lossy JPEG output adds loss. This is not a privacy scrubber or sanitizer.
 

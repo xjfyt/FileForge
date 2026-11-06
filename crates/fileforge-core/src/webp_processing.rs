@@ -30,7 +30,7 @@ fn u24(b: &[u8]) -> u32 {
 }
 // Walk the complete container before handing data to a decoder. No metadata allocation.
 fn admit(input: &[u8]) -> Result<((u32, u32), bool), Error> {
-    if input.len() > png::MAX_OUTPUT_BYTES {
+    if input.len() > crate::webp_budget::MAX_BYTES {
         return Err(Error::security("WebP input budget exceeded"));
     }
     if input.len() < 20 || &input[..4] != b"RIFF" || &input[8..12] != b"WEBP" {
@@ -66,7 +66,7 @@ fn admit(input: &[u8]) -> Result<((u32, u32), bool), Error> {
                 }
                 alpha = data[0] & 0x10 != 0;
                 let d = (u24(&data[4..7]) + 1, u24(&data[7..10]) + 1);
-                png::dimensions(d.0, d.1)?;
+                crate::webp_budget::dimensions(d.0, d.1)?;
                 canvas = Some(d);
             }
             b"ALPH" if canvas.is_some() && alpha && kinds.len() == 1 && n > 1 => {}
@@ -109,11 +109,14 @@ fn admit(input: &[u8]) -> Result<((u32, u32), bool), Error> {
         return Err(unsupported());
     }
     let d = dimensions.ok_or_else(unsupported)?;
-    png::dimensions(d.0, d.1)?;
+    crate::webp_budget::dimensions(d.0, d.1)?;
     if canvas.is_some_and(|c| c != d) {
         return Err(unsupported());
     }
     Ok((d, lossy))
+}
+pub(crate) fn source_dimensions(input: &[u8]) -> Result<(u32, u32), Error> {
+    Ok(admit(input)?.0)
 }
 pub(crate) fn source_is_lossy(input: &[u8]) -> Result<bool, Error> {
     Ok(admit(input)?.1)
@@ -122,7 +125,7 @@ pub(crate) fn decode(input: &[u8]) -> Result<png::Pixels, Error> {
     let (d, _) = admit(input)?;
     let mut decoder = image_webp::WebPDecoder::new(Cursor::new(input)).map_err(decode_error)?;
     // Upstream notes some allocations ignore this limit; not a process-memory ceiling.
-    decoder.set_memory_limit(64 * 1024 * 1024);
+    decoder.set_memory_limit(crate::webp_budget::DECODER_MEMORY_HINT);
     if decoder.is_animated() || decoder.dimensions() != d {
         return Err(unsupported());
     }
@@ -219,6 +222,7 @@ pub(crate) fn validate_options(o: EncodeOptions) -> Result<(), Error> {
     Ok(())
 }
 pub(crate) fn encode(p: &png::Pixels, options: Option<EncodeOptions>) -> Result<Vec<u8>, Error> {
+    crate::webp_budget::encoding(p.width, p.height, options)?;
     let bytes = if let Some(o) = options {
         validate_options(o)?;
         #[cfg(feature = "native-webp")]
@@ -237,7 +241,7 @@ pub(crate) fn encode(p: &png::Pixels, options: Option<EncodeOptions>) -> Result<
             config.near_lossless = 100;
             let encoded = encoder.encode_advanced(&config).map_err(|_| codec())?;
             // Native encoder allocations are NOT bounded by BoundedWriter.
-            if encoded.len() > png::MAX_OUTPUT_BYTES {
+            if encoded.len() > crate::webp_budget::MAX_BYTES {
                 return Err(Error::security("Image output budget exceeded"));
             }
             encoded.to_vec()
@@ -249,7 +253,7 @@ pub(crate) fn encode(p: &png::Pixels, options: Option<EncodeOptions>) -> Result<
     } else {
         let mut out = png::BoundedWriter {
             bytes: Vec::new(),
-            limit: png::MAX_OUTPUT_BYTES,
+            limit: crate::webp_budget::MAX_BYTES,
             exceeded: false,
         };
         let result = image_webp::WebPEncoder::new(&mut out).encode(
