@@ -11,6 +11,7 @@ use zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 pub enum Format {
     Png,
     Jpeg,
+    Webp,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,8 @@ pub struct Metadata {
     pub bytes_saved: i64,
     pub output_sha256: String,
     pub lossy: bool,
+    pub source_lossy: bool,
+    pub output_encoding: &'static str,
     pub alpha_composited: bool,
     pub output_decoded: bool,
     pub sanitized: bool,
@@ -312,13 +315,13 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
                 "JPEG requires quality 1..100 and explicit chroma sampling",
             ))
         }
-        Format::Png
+        Format::Png | Format::Webp
             if options.quality.is_some()
                 || options.sampling.is_some()
                 || options.background.is_some() =>
         {
             return Err(invalid(
-                "JPEG quality, sampling and background options cannot be used for PNG output",
+                "JPEG quality, sampling and background options cannot be used for PNG or lossless WebP output",
             ))
         }
         _ => {}
@@ -328,6 +331,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             let d = png::admit(input)?;
             (png::decode(input, d)?, None)
         }
+        Format::Webp => (crate::webp_processing::decode(input)?, None),
         Format::Jpeg => {
             let (w, h, mut j, orientation) = admit(input)?;
             // Admission and info stay in encoded-source coordinates. Only the
@@ -342,9 +346,9 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
         }
     };
     // PNG subset cannot represent physical density/aspect metadata. Do not silently discard it.
-    if options.target == Format::Png && jfif.is_some_and(|j| j[7] != 0 || j[8..10] != j[10..12]) {
+    if options.target != Format::Jpeg && jfif.is_some_and(|j| j[7] != 0 || j[8..10] != j[10..12]) {
         return Err(unsupported(
-            "JPEG physical density or non-square pixel aspect cannot be retained by the PNG subset",
+            "JPEG physical density or non-square pixel aspect cannot be retained by the PNG/WebP subset",
         ));
     }
     let alpha_composited = pixels.channels == 4 && options.target == Format::Jpeg;
@@ -408,6 +412,26 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             }
             decode(&out.bytes, w, h)?; // decodability, NOT pixel equality or perceptual quality
         }
+        Format::Webp => {
+            let encoded = image_webp::WebPEncoder::new(&mut out).encode(
+                &pixels.bytes,
+                pixels.width,
+                pixels.height,
+                if pixels.channels == 4 {
+                    image_webp::ColorType::Rgba8
+                } else {
+                    image_webp::ColorType::Rgb8
+                },
+            );
+            if out.exceeded {
+                return Err(Error::security("Image output budget exceeded"));
+            }
+            encoded.map_err(|_| crate::webp_processing::codec())?;
+            let decoded = crate::webp_processing::decode(&out.bytes)?;
+            if decoded.bytes != pixels.bytes || decoded.channels != pixels.channels {
+                return Err(crate::webp_processing::codec());
+            }
+        }
         Format::Png => {
             let encoded = PngEncoder::new(&mut out).write_image(
                 &pixels.bytes,
@@ -425,8 +449,8 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             }
         }
     }
-    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg,alpha_composited,output_decoded:true,sanitized:false,
-        warning:"Baseline single-scan JPEG subset. EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
+    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg,source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp => "lossless_webp"},alpha_composited,output_decoded:true,sanitized:false,
+        warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or baseline JPEG subset. JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. WebP output is lossless relative to decoded source samples, not recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
     let mut r = crate::Report::new(path);
@@ -437,6 +461,7 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
             r.input.detected_format = Some(match p.metadata.options.source {
                 Format::Png => crate::Format::Png,
                 Format::Jpeg => crate::Format::Jpeg,
+                Format::Webp => crate::Format::Webp,
             });
             r.input.size_bytes = Some(p.metadata.input_bytes as u64);
             r.input.bytes_probed = p.metadata.input_bytes;
@@ -444,6 +469,7 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                 match p.metadata.options.target {
                     Format::Png => "png",
                     Format::Jpeg => "jpeg",
+                    Format::Webp => "webp",
                 }
                 .into(),
             );
@@ -671,6 +697,10 @@ mod tests {
                 let result = process_bytes(&tagged, options(Format::Jpeg, Format::Png, 0)).unwrap();
                 let (w, h) = if o >= 5 { (64, 96) } else { (96, 64) };
                 let out = png::decode(&result.bytes, (w, h)).unwrap();
+                let webp = process_bytes(&tagged, options(Format::Jpeg, Format::Webp, 0)).unwrap();
+                let webp_pixels = crate::webp_processing::decode(&webp.bytes).unwrap();
+                assert_eq!((webp_pixels.width, webp_pixels.height), (w, h));
+                assert_eq!(webp_pixels.bytes, out.bytes);
                 for y in 0..64 {
                     for x in 0..96 {
                         let (dx, dy) = match o {

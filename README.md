@@ -235,3 +235,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 同一 `image-processing` feature 新增 `image info --format jpeg` 与 `image transcode`：显式质量、4:4:4/4:2:0 的 PNG→JPEG、JPEG→JPEG，以及 JPEG→PNG。仅限 baseline 单扫描 JFIF 或明确 EXIF sRGB；EXIF 方向 1–8 自动应用，默认移除 EXIF/注释，ICC、Adobe、未知 APP metadata 仍明确拒绝。仍限 4MP，不支持 progressive，不是完整相机 JPEG 支持。RGBA 转 JPEG 必须明确背景，任何 JPEG 输出均有损且可能变大；现有 PNG optimize 保持不变。详见 [JPEG 子集、损失与验证](docs/jpeg-processing.md)。
 
 可选 PNG 等比缩放：见 [PNG resize 合同](docs/png-resize.md)，默认 Lanczos3，默认不放大，有损重采样。
+
+## 静态 WebP 候选（无损输出）
+
+`image-processing` 增加静态 WebP 读取及 PNG/JPEG/WebP 无损 WebP 转码，可读有损源但不恢复已有损失。动画/ICC/EXIF/XMP 的 WebP 输入明确拒绝，透明与隐藏 RGB 回读核对，输出不覆盖且不保证变小。JPEG EXIF 方向/隐私行为、PNG resize/optimize 保持原有契约；有损 WebP 编码尚未实现。见 [WebP 契约与实测](docs/webp-processing.md)。

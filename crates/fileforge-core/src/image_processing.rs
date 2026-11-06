@@ -114,7 +114,7 @@ fn unsupported() -> Error {
     )
 }
 fn budget() -> Error {
-    Error::security("PNG processing dimension, input, allocation or output budget exceeded")
+    Error::security("Image processing dimension, input, allocation or output budget exceeded")
 }
 fn codec(error: image::ImageError) -> Error {
     // Preserve resource-limit classification without exposing opaque messages.

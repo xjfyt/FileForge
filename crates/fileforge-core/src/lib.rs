@@ -28,6 +28,8 @@ pub mod jpeg_processing;
 pub mod output;
 pub mod pdf;
 pub mod verify;
+#[cfg(feature = "image-processing")]
+pub mod webp_processing;
 #[cfg(windows)]
 mod windows;
 pub mod xlsx;

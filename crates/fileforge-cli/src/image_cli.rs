@@ -1,5 +1,7 @@
 use clap::{Args, Subcommand, ValueEnum};
-use fileforge_core::{image_processing as png, jpeg_processing as jpeg, Policy};
+use fileforge_core::{
+    image_processing as png, jpeg_processing as jpeg, webp_processing as webp, Policy,
+};
 use serde_json::json;
 use std::{io, path::PathBuf, time::Instant};
 
@@ -7,12 +9,14 @@ use std::{io, path::PathBuf, time::Instant};
 pub(super) enum Format {
     Png,
     Jpeg,
+    Webp,
 }
 impl Format {
     fn core(self) -> jpeg::Format {
         match self {
             Self::Png => jpeg::Format::Png,
             Self::Jpeg => jpeg::Format::Jpeg,
+            Self::Webp => jpeg::Format::Webp,
         }
     }
 }
@@ -50,7 +54,7 @@ pub(super) struct Output {
 }
 #[derive(Subcommand)]
 pub(super) enum Command {
-    /// Explicit PNG/JPEG transcoding. JPEG always lossy, even quality 100; metadata rejected.
+    /// Explicit PNG/JPEG/WebP transcoding. WebP output is LOSSLESS only; JPEG always lossy.
     Transcode {
         #[command(flatten)]
         input: Input,
@@ -160,6 +164,7 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 .unwrap_or("");
             let valid = match to {
                 Format::Png => ext.eq_ignore_ascii_case("png"),
+                Format::Webp => ext.eq_ignore_ascii_case("webp"),
                 Format::Jpeg => ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"),
             };
             if !valid {
@@ -198,6 +203,23 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 64 * 1024,
             )?
             .emit(as_json);
+        }
+        Command::Info { input } if matches!(input.format, Format::Webp) => {
+            return match webp::info_webp(policy, &input.input) {
+                Ok(info) => {
+                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[]});
+                    super::emit(
+                        &value,
+                        as_json,
+                        &format!(
+                            "WebP {}x{}, {} channels; source lossy: {}; decoded, not sanitized",
+                            info.width, info.height, info.channels, info.source_lossy
+                        ),
+                    )?;
+                    Ok(0)
+                }
+                Err(e) => error(e, as_json),
+            }
         }
         Command::Info { input } if matches!(input.format, Format::Jpeg) => {
             return match jpeg::info_jpeg(policy, &input.input) {
@@ -300,8 +322,20 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             "crop",
         ),
     };
-    if matches!(input.format, Format::Jpeg) {
-        return error(fileforge_core::Error {code:"unsupported_jpeg_operation",message:"JPEG supports info and transcode only; use transcode --to jpeg with explicit quality and sampling for lossy recompression".into(),exit_code:3},as_json);
+    if !matches!(input.format, Format::Png) {
+        let (code, message) = match input.format {
+            Format::Jpeg => ("unsupported_jpeg_operation", "JPEG supports info and transcode only; use transcode --to jpeg with explicit quality and sampling for lossy recompression"),
+            Format::Webp => ("unsupported_webp_operation", "WebP supports info and transcode only; --to webp is lossless encoding, not optimization. Resize/rotate/crop/reencode/optimize remain PNG-only"),
+            Format::Png => unreachable!(),
+        };
+        return error(
+            fileforge_core::Error {
+                code,
+                message: message.into(),
+                exit_code: 3,
+            },
+            as_json,
+        );
     }
     if !output
         .output

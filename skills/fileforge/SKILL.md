@@ -89,3 +89,11 @@ For a supported DOCX with body-inline pictures, explicitly use `convert --format
 Default DOCX conversion still rejects pictures. This option does not allow floating anchors, VML, external images, unknown content or headers/footers. All existing full-source picture/XML/metadata/output budgets apply before publication. Read losses/warnings and the [contract](../../docs/docx-extraction.md#html-显式缺图兼容模式); exact HTML verify can match despite changes solely to omitted image pixels/metadata. Original-image export remains a separate command.
 
 PNG 可选等比缩放：`image resize INPUT --format png --max-width W --max-height H --output-root DIR --output LEAF.png`；默认 Lanczos3、默认不放大，`--algorithm nearest` 显式快速采样。尺寸变化有损，alpha 先预乘，未标记输入假定 sRGB，透明像素隐藏 RGB 可清零。先查询 capabilities；MCP 不暴露写入。参见 docs/png-resize.md。
+
+## 静态 WebP 候选
+
+先查 `capabilities.webp_processing.available`。`image-processing` 提供 `image info INPUT --format webp`，以及 `image transcode INPUT --format png|jpeg|webp --to webp --output-root DIR --output LEAF.webp`。可以解码静态有损或无损 WebP，但 **WebP 输出仅无损**；不是完整有损压缩能力，不保证更小。WebP 输出拒绝 quality/sampling/background 参数；无损相对于已解码样本，不恢复源图已有有损信息。报告区分 source_lossy、lossy（本次编码）和 output_encoding。
+
+WebP 的动画、ICC、EXIF、XMP、未知块明确拒绝，不截首帧，不静默丢 metadata。WebP 不是隐私净化器或颜色管理器。JPEG 源仍按已有策略应用 EXIF 方向、移除 EXIF/私有 metadata/comments，不回退旧功能。RGBA/隐藏 RGB 在无损 WebP 输出中回读验证；WebP→JPEG 必须显式指定 quality 和 sampling；RGBA 输入另需显式 background，RGB 输入禁止 background。PNG resize/optimize/rotate/crop 保持 PNG-only。
+
+输入/输出 8 MiB、边长 4096、4194304 像素和 Policy 输入预算、现有路径安全与不覆盖发布保持；没有硬进程内存或时间限制。MCP 不新增写入。普通照片实测 PNG 462356B→纯 Rust WebP 368628B，而 libwebp 无损为 293496B、有损 Q75 为 36164B；不泛化为质量保证。详细用法、限制、验证及可选 libwebp 后续方向见 [WebP 契约](../../docs/webp-processing.md)。
