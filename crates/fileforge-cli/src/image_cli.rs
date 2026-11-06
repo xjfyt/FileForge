@@ -98,6 +98,23 @@ pub(super) enum Command {
         #[arg(long, value_parser = ["90", "180", "270"])]
         degrees: String,
     },
+    /// PNG-only aspect-preserving fit inside a box; no crop/pad, no upscale by default.
+    Resize {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        output: Output,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        max_width: u32,
+        #[arg(long, value_parser=clap::value_parser!(u32).range(1..))]
+        max_height: u32,
+        /// Explicit opt-in; output still obeys PNG dimension and pixel budgets.
+        #[arg(long)]
+        allow_upscale: bool,
+        /// Lanczos3: assume sRGB, linear-light premultiplied alpha. Nearest: fast, can alias.
+        #[arg(long, default_value="lanczos3", value_parser=["lanczos3", "nearest"])]
+        algorithm: String,
+    },
     /// Zero-based rectangle in stored pixels; removes pixels outside the rectangle.
     Crop {
         #[command(flatten)]
@@ -242,6 +259,28 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             };
             (input, output, operation, "rotate")
         }
+        Command::Resize {
+            input,
+            output,
+            max_width,
+            max_height,
+            allow_upscale,
+            algorithm,
+        } => (
+            input,
+            output,
+            png::Operation::Resize {
+                algorithm: if algorithm == "nearest" {
+                    png::ResizeAlgorithm::Nearest
+                } else {
+                    png::ResizeAlgorithm::Lanczos3
+                },
+                max_width,
+                max_height,
+                allow_upscale,
+            },
+            "resize",
+        ),
         Command::Crop {
             input,
             output,

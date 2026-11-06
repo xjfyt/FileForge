@@ -19,11 +19,24 @@ pub const MAX_PIXELS: u64 = 4 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: usize = embedded_image::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResizeAlgorithm {
+    Nearest,
+    Lanczos3,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     Reencode,
     Optimize {
         effort: u8,
+    },
+    Resize {
+        algorithm: ResizeAlgorithm,
+        max_width: u32,
+        max_height: u32,
+        allow_upscale: bool,
     },
     Rotate90,
     Rotate180,
@@ -58,7 +71,20 @@ pub struct Metadata {
     pub metadata_policy: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub optimization: Option<OptimizationMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resize: Option<ResizeMetadata>,
     pub warning: &'static str,
+}
+#[derive(Debug, Serialize)]
+pub struct ResizeMetadata {
+    pub algorithm: &'static str,
+    pub coordinate_mapping: &'static str,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub allow_upscale: bool,
+    pub applied: bool,
+    pub aspect_ratio_policy: &'static str,
+    pub alpha_policy: &'static str,
 }
 #[derive(Debug, Serialize)]
 pub struct OptimizationMetadata {
@@ -181,11 +207,104 @@ pub(crate) fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error
         bytes: pixels,
     })
 }
+/// Fit inside the requested box. Integer floor, minimum one pixel, no crop or padding.
+/// Cross-products use u64 even for public API arguments at u32::MAX.
+fn resize_dimensions(w: u32, h: u32, mw: u32, mh: u32, upscale: bool) -> Result<(u32, u32), Error> {
+    if mw == 0 || mh == 0 {
+        return Err(failure(
+            "invalid_image_resize",
+            "Resize bounds must both be positive",
+            2,
+        ));
+    }
+    if !upscale && w <= mw && h <= mh {
+        return Ok((w, h));
+    }
+    let (ow, oh) = if u64::from(mw) * u64::from(h) <= u64::from(mh) * u64::from(w) {
+        (
+            mw,
+            (u64::from(h) * u64::from(mw) / u64::from(w)).max(1) as u32,
+        )
+    } else {
+        (
+            (u64::from(w) * u64::from(mh) / u64::from(h)).max(1) as u32,
+            mh,
+        )
+    };
+    dimensions(ow, oh)?;
+    Ok((ow, oh))
+}
+
+// Untagged samples are explicitly interpreted as sRGB for this filter only.
+// Filter linear-light premultiplied RGBA, then unpremultiply and encode sRGB.
+fn linear(v: u8) -> f32 {
+    let v = f32::from(v) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+fn srgb(v: f32) -> u8 {
+    let v = v.clamp(0.0, 1.0);
+    let v = if v <= 0.0031308 {
+        v * 12.92
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (v * 255.0).round() as u8
+}
+fn lanczos(src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
+    if (width, height) == (src.width, src.height) {
+        return Ok(src);
+    }
+    let len = src.width as usize * src.height as usize * 4;
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).map_err(|_| budget())?;
+    for px in src.bytes.chunks_exact(src.channels) {
+        let a = if src.channels == 4 {
+            f32::from(px[3]) / 255.0
+        } else {
+            1.0
+        };
+        values.extend_from_slice(&[linear(px[0]) * a, linear(px[1]) * a, linear(px[2]) * a, a]);
+    }
+    let image = image::ImageBuffer::<image::Rgba<f32>, _>::from_raw(src.width, src.height, values)
+        .ok_or_else(budget)?;
+    // image's internal filter allocations are not a hard process-memory bound.
+    let resized =
+        image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3);
+    let mut bytes = allocate(width as usize * height as usize * src.channels)?;
+    for (dst, px) in bytes.chunks_exact_mut(src.channels).zip(resized.pixels()) {
+        let a = px[3].clamp(0.0, 1.0);
+        let alpha = (a * 255.0).round() as u8;
+        for c in 0..3 {
+            dst[c] = if alpha == 0 { 0 } else { srgb(px[c] / a) };
+        }
+        if src.channels == 4 {
+            dst[3] = alpha;
+        }
+    }
+    Ok(Pixels {
+        width,
+        height,
+        channels: src.channels,
+        color: src.color,
+        bytes,
+    })
+}
+
 fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
     if matches!(operation, Operation::Reencode | Operation::Optimize { .. }) {
         return Ok(src);
     }
     let (width, height) = match operation {
+        Operation::Resize {
+            max_width,
+            max_height,
+            allow_upscale,
+            ..
+        } => resize_dimensions(src.width, src.height, max_width, max_height, allow_upscale)?,
         Operation::Rotate90 | Operation::Rotate270 => (src.height, src.width),
         Operation::Crop {
             x,
@@ -209,10 +328,25 @@ fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
         _ => (src.width, src.height),
     };
     dimensions(width, height)?;
+    if matches!(
+        operation,
+        Operation::Resize {
+            algorithm: ResizeAlgorithm::Lanczos3,
+            ..
+        }
+    ) {
+        return lanczos(src, width, height);
+    }
     let mut bytes = allocate(width as usize * height as usize * src.channels)?;
     for y in 0..height {
         for x in 0..width {
             let (sx, sy) = match operation {
+                Operation::Resize { .. } => (
+                    (((2 * u64::from(x) + 1) * u64::from(src.width)) / (2 * u64::from(width)))
+                        as u32,
+                    (((2 * u64::from(y) + 1) * u64::from(src.height)) / (2 * u64::from(height)))
+                        as u32,
+                ),
                 Operation::Rotate90 => (y, src.height - 1 - x),
                 Operation::Rotate180 => (src.width - 1 - x, src.height - 1 - y),
                 Operation::Rotate270 => (src.width - 1 - y, x),
@@ -380,6 +514,10 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
         output_matches_expected_pixels: true,
         expected_pixels_source: match operation {
             Operation::Reencode | Operation::Optimize { .. } => "input_stored_samples",
+            Operation::Resize { .. } if original == (pixels.width, pixels.height) => {
+                "input_stored_samples"
+            }
+            Operation::Resize { .. } => "resampled_stored_samples",
             _ => "transformed_stored_samples",
         },
         color_type_preserved: true,
@@ -397,7 +535,49 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
         } else {
             None
         },
-        warning: if matches!(operation, Operation::Optimize { .. }) {
+        resize: if let Operation::Resize {
+            max_width,
+            max_height,
+            allow_upscale,
+            algorithm,
+        } = operation
+        {
+            Some(ResizeMetadata {
+                algorithm: match algorithm {
+                    ResizeAlgorithm::Nearest => "nearest",
+                    ResizeAlgorithm::Lanczos3 => "lanczos3",
+                },
+                coordinate_mapping: if original == (pixels.width, pixels.height) {
+                    "identity"
+                } else {
+                    "pixel_centers"
+                },
+                max_width,
+                max_height,
+                allow_upscale,
+                applied: original != (pixels.width, pixels.height),
+                aspect_ratio_policy: "fit_floor_minimum_one_pixel",
+                alpha_policy: if original == (pixels.width, pixels.height) {
+                    "preserve_all_input_stored_samples_including_hidden_rgb"
+                } else {
+                    match algorithm {
+                    ResizeAlgorithm::Nearest => "copy_selected_stored_samples_without_blending",
+                    ResizeAlgorithm::Lanczos3 => {
+                        "assume_srgb_linear_light_premultiplied_alpha_clamp_round_zero_hidden_rgb"
+                    }
+                }
+                },
+            })
+        } else {
+            None
+        },
+        warning: if matches!(operation, Operation::Resize { .. })
+            && original == (pixels.width, pixels.height)
+        {
+            "Resize was not applied because output dimensions equal input dimensions. All input stored samples, including alpha and hidden RGB, are preserved without filtering or color-space conversion. PNG is reencoded and output may be larger. Not privacy scrubbing or a hard process-memory/time bound."
+        } else if matches!(operation, Operation::Resize { .. }) {
+            "Resizing changes samples and may discard details; integer rounding approximates aspect ratio. Lanczos3 assumes sRGB, filters linear-light premultiplied alpha, clamps ringing and zeros RGB at zero output alpha; nearest copies selected samples and can alias. No ICC color management. Pixel verification compares to resampled pixels, not the input. Output may be larger. Not privacy scrubbing or a hard process-memory/time bound."
+        } else if matches!(operation, Operation::Optimize { .. }) {
             "PNG optimization preserves all stored samples and color type; output is never larger, but savings are not guaranteed. Metadata outside IHDR/IDAT/IEND is rejected. Soft optimization timeout only; no hard process-memory or time bound. Not privacy scrubbing or color management; hidden RGB may contain private information."
         } else {
             "Candidate PNG-only processing; output may be larger. Stored pixel samples are preserved except discarded crop pixels. No color management, privacy scrubbing, time limit or hard process-memory bound. Pixel content and RGB under transparent alpha may contain private information."
@@ -475,7 +655,18 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                 * u64::from(processed.metadata.output_height);
             let original = u64::from(processed.metadata.input_width)
                 * u64::from(processed.metadata.input_height);
-            if retained < original {
+            if processed
+                .metadata
+                .resize
+                .as_ref()
+                .is_some_and(|r| r.applied)
+            {
+                report.fidelity = "resampled_stored_pixels";
+                report.losses.push(crate::Diagnostic {
+                    code: "resize_resampled_pixels".into(),
+                    message: "Resize changes the pixel grid and may discard details; no visual equivalence guarantee".into(),
+                });
+            } else if processed.metadata.resize.is_none() && retained < original {
                 report.losses.push(crate::Diagnostic {
                     code: "crop_discarded_pixels".into(),
                     message: format!(
@@ -523,6 +714,102 @@ mod tests {
         )
         .unwrap();
         d.bytes.iter().step_by(4).copied().collect()
+    }
+    fn resize_op(algorithm: ResizeAlgorithm, w: u32, h: u32, upscale: bool) -> Operation {
+        Operation::Resize {
+            algorithm,
+            max_width: w,
+            max_height: h,
+            allow_upscale: upscale,
+        }
+    }
+    #[test]
+    fn ordinary_resize_fit_rounding_and_budgets() {
+        assert_eq!(resize_dimensions(100, 50, 30, 30, false).unwrap(), (30, 15));
+        assert_eq!(resize_dimensions(7, 3, 4, 4, false).unwrap(), (4, 1));
+        assert_eq!(resize_dimensions(1, 4096, 1, 1, false).unwrap(), (1, 1));
+        assert_eq!(resize_dimensions(2, 3, 20, 20, false).unwrap(), (2, 3));
+        assert_eq!(resize_dimensions(2, 3, 20, 20, true).unwrap(), (13, 20));
+        assert!(resize_dimensions(2, 3, 0, 1, false).is_err());
+        assert!(resize_dimensions(2, 3, u32::MAX, u32::MAX, true).is_err());
+        assert_eq!(
+            resize_dimensions(2, 3, u32::MAX, u32::MAX, false).unwrap(),
+            (2, 3)
+        );
+        assert!(resize_dimensions(2, 2, 4096, 4096, true).is_err());
+    }
+    #[test]
+    fn ordinary_resize_nearest_and_noop_preserve_selected_rgba() {
+        let input = sample();
+        let out = process_bytes(&input, resize_op(ResizeAlgorithm::Nearest, 1, 2, false)).unwrap();
+        assert_eq!(
+            (out.metadata.output_width, out.metadata.output_height),
+            (1, 1)
+        );
+        assert_eq!(decode(&out.bytes, (1, 1)).unwrap().bytes, [10, 11, 12, 255]);
+        for algorithm in [ResizeAlgorithm::Nearest, ResizeAlgorithm::Lanczos3] {
+            let out = process_bytes(&input, resize_op(algorithm, 20, 20, false)).unwrap();
+            assert_eq!(
+                decode(&out.bytes, (2, 3)).unwrap().bytes,
+                decode(&input, (2, 3)).unwrap().bytes
+            );
+            let resize = out.metadata.resize.as_ref().unwrap();
+            assert!(!resize.applied);
+            assert_eq!(
+                resize.alpha_policy,
+                "preserve_all_input_stored_samples_including_hidden_rgb"
+            );
+            assert_eq!(resize.coordinate_mapping, "identity");
+            assert_eq!(out.metadata.expected_pixels_source, "input_stored_samples");
+            assert!(out.metadata.warning.contains("Resize was not applied"));
+            assert!(!out.metadata.warning.contains("zeros RGB"));
+            assert!(processing_report(Path::new("sample.png"), &Ok(out))
+                .losses
+                .is_empty());
+        }
+    }
+    #[test]
+    fn ordinary_resize_lanczos_linear_light_and_premultiplied_alpha() {
+        for (data, expected) in [
+            (
+                vec![0, 0, 0, 255, 255, 255, 255, 255],
+                vec![188, 188, 188, 255],
+            ),
+            (vec![255, 0, 0, 0, 0, 0, 255, 255], vec![0, 0, 255, 128]),
+            (vec![255, 0, 0, 0, 0, 255, 0, 0], vec![0, 0, 0, 0]),
+        ] {
+            let mut input = Vec::new();
+            PngEncoder::new(&mut input)
+                .write_image(&data, 2, 1, ColorType::Rgba8.into())
+                .unwrap();
+            let out =
+                process_bytes(&input, resize_op(ResizeAlgorithm::Lanczos3, 1, 1, false)).unwrap();
+            assert_eq!(decode(&out.bytes, (1, 1)).unwrap().bytes, expected);
+            assert!(out.metadata.resize.as_ref().unwrap().applied);
+            assert!(out
+                .metadata
+                .resize
+                .as_ref()
+                .unwrap()
+                .alpha_policy
+                .ends_with("zero_hidden_rgb"));
+            assert!(out.metadata.warning.contains("zeros RGB"));
+            assert_eq!(
+                out.metadata.expected_pixels_source,
+                "resampled_stored_samples"
+            );
+            let report = processing_report(Path::new("ordinary.png"), &Ok(out));
+            assert_eq!(report.fidelity, "resampled_stored_pixels");
+            assert_eq!(report.losses[0].code, "resize_resampled_pixels");
+        }
+        let mut input = Vec::new();
+        PngEncoder::new(&mut input)
+            .write_image(&[40, 80, 120, 40, 80, 120], 2, 1, ColorType::Rgb8.into())
+            .unwrap();
+        let out = process_bytes(&input, resize_op(ResizeAlgorithm::Lanczos3, 1, 1, false)).unwrap();
+        assert_eq!(decode(&out.bytes, (1, 1)).unwrap().bytes, [40, 80, 120]);
+        let optimized = process_bytes(&out.bytes, Operation::Optimize { effort: 0 }).unwrap();
+        assert!(optimized.bytes.len() <= out.bytes.len());
     }
     #[test]
     fn ordinary_optimization_preserves_rgb_rgba_and_hidden_samples() {

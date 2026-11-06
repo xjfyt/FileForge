@@ -17,6 +17,9 @@ fn png_capability_matches_compiled_feature() {
         .unwrap()
         .iter()
         .any(|op| op == "optimize"));
+    assert_eq!(png["resize"], true);
+    assert_eq!(png["resizing"]["default_algorithm"], "lanczos3");
+    assert_eq!(png["resizing"]["default_allow_upscale"], false);
     assert_eq!(png["optimization"]["backend"], "oxipng");
     assert_eq!(png["optimization"]["no_larger_than_input"], true);
     assert_eq!(png["optimization"]["quality_parameter"], false);

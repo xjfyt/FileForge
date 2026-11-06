@@ -34,6 +34,36 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
     for (n, command, params, operation) in [
         (0, "reencode", vec![], png::Operation::Reencode),
         (
+            7,
+            "resize",
+            vec!["--max-width", "1", "--max-height", "2"],
+            png::Operation::Resize {
+                algorithm: png::ResizeAlgorithm::Lanczos3,
+                max_width: 1,
+                max_height: 2,
+                allow_upscale: false,
+            },
+        ),
+        (
+            8,
+            "resize",
+            vec![
+                "--max-width",
+                "4",
+                "--max-height",
+                "6",
+                "--allow-upscale",
+                "--algorithm",
+                "nearest",
+            ],
+            png::Operation::Resize {
+                algorithm: png::ResizeAlgorithm::Nearest,
+                max_width: 4,
+                max_height: 6,
+                allow_upscale: true,
+            },
+        ),
+        (
             5,
             "optimize",
             vec![],
@@ -102,6 +132,8 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
             png::Operation::Reencode | png::Operation::Optimize { .. }
         ) {
             "input_stored_samples"
+        } else if matches!(operation, png::Operation::Resize { .. }) {
+            "resampled_stored_samples"
         } else {
             "transformed_stored_samples"
         };
@@ -303,4 +335,85 @@ fn optimize_receipt_and_argument_contract() {
         assert!(!rejected.status.success());
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+#[test]
+fn ordinary_resize_contract_and_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let base = [
+        "--json",
+        "image",
+        "resize",
+        "input.png",
+        "--format",
+        "png",
+        "--output-root",
+        root,
+        "--output",
+        "noop.png",
+    ];
+    let mut args = base.to_vec();
+    args.extend(["--max-width", "20", "--max-height", "20"]);
+    let output = run(dir.path(), &args);
+    assert!(output.status.success());
+    let v = json(&output);
+    assert_eq!(v["conversion"]["image"]["resize"]["algorithm"], "lanczos3");
+    assert_eq!(v["conversion"]["image"]["resize"]["applied"], false);
+    assert_eq!(
+        v["conversion"]["image"]["resize"]["alpha_policy"],
+        "preserve_all_input_stored_samples_including_hidden_rgb"
+    );
+    assert_eq!(
+        v["conversion"]["image"]["expected_pixels_source"],
+        "input_stored_samples"
+    );
+    assert!(v["conversion"]["image"]["warning"]
+        .as_str()
+        .unwrap()
+        .contains("Resize was not applied"));
+    assert_eq!(v["conversion"]["image"]["resize"]["allow_upscale"], false);
+    assert_eq!(v["conversion"]["image"]["output_width"], 2);
+    assert_eq!(v["conversion"]["image"]["output_height"], 3);
+    assert!(v["losses"].as_array().unwrap().is_empty());
+    for params in [
+        vec!["--max-width", "0", "--max-height", "2"],
+        vec!["--max-width", "2"],
+        vec![
+            "--max-width",
+            "2",
+            "--max-height",
+            "2",
+            "--algorithm",
+            "unknown",
+        ],
+    ] {
+        let mut args = base.to_vec();
+        args.extend(params);
+        assert!(!run(dir.path(), &args).status.success());
+    }
+    let output = run(
+        dir.path(),
+        &[
+            "--json",
+            "image",
+            "resize",
+            "input.png",
+            "--format",
+            "jpeg",
+            "--output-root",
+            root,
+            "--output",
+            "jpeg.png",
+            "--max-width",
+            "1",
+            "--max-height",
+            "1",
+        ],
+    );
+    assert_eq!(
+        json(&output)["diagnostics"][0]["code"],
+        "unsupported_jpeg_operation"
+    );
+    assert!(!dir.path().join("jpeg.png").exists());
 }
