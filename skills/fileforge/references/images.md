@@ -20,6 +20,45 @@ Use `target/debug/fileforge` for those builds. Default builds enable neither fea
 
 Use explicit formats, relative input paths under an authorized `--root`, an existing trusted output directory on a supported filesystem, and a fresh single-leaf output name with the target extension. Never overwrite the source. Capture JSON stdout and stderr separately. Inspect diagnostics, losses and the publication receipt even on failure; unknown publication or interrupted stdout requires read-only reconciliation before any retry. See [publication rules](limits-and-output.md#publication-and-retries). Binary image output is file-only, never raw stdout or inline JSON.
 
+## Choose image settings by scenario
+
+Start with the requested goal: exact samples, smaller bytes, a required format/size, or an explicitly acceptable visual loss. Confirm format compatibility, transparency and metadata requirements before comparing candidates. A request to make a file smaller is not permission to flatten alpha, discard metadata, resize/crop, or introduce unspecified loss. Keep candidates separate and always encode from the same original input, not from an already degraded candidate.
+
+### Charts, text and transparent graphics
+
+Compare lossless options first. If PNG must remain PNG or its supported metadata must be retained, use `image optimize`; it has a no-growth contract. If WebP is permitted and native encoding is available, compare explicit native lossless WebP as another candidate. Lossy WebP/JPEG can be larger than lossless output on flat-color artwork while also adding error; do not infer the best route from the format name.
+
+The following transcode examples require strict metadata-free RGB/RGBA8 PNG input; `transparent.png` is RGBA. An input accepted by PNG optimize is not necessarily accepted by transcode. Check native capability/help before running native examples, and read [common PNG opt-in](#explicit-common-png-input-for-jpegwebp) before considering any deliberately destructive metadata policy.
+
+```sh
+fileforge --root ./inputs --json image optimize chart.png --format png --effort 2 --output-root ./outputs --output chart-optimized.png
+fileforge --root ./inputs --json image transcode chart.png --format png --to webp --webp-mode lossless --webp-quality 75 --webp-effort 4 --output-root ./outputs --output chart-lossless.webp
+fileforge --root ./inputs --json image transcode transparent.png --format png --to webp --webp-mode lossless --webp-quality 75 --webp-effort 4 --output-root ./outputs --output alpha-lossless.webp
+```
+
+Geometry preserves retained samples; lossless encoding preserves the samples presented to its encoder, not necessarily the original file's metadata or pre-ICC/pre-resize appearance. Preserve alpha and hidden RGB when required. Native lossy WebP preserves alpha but can change RGB, including hidden RGB. JPEG cannot retain alpha: only use it for RGBA when flattening is explicitly wanted, with an explicit background. Do not silently add `--background` or `--png-common` after a refusal. None of these routes is a privacy scrubber.
+
+### Photos when visual loss is explicitly allowed
+
+Compare a few settings on the actual input. These are comparison examples, not universal presets; all preserve the oriented dimensions and use the same original `photo.jpg`. JPEG still requires explicit quality and sampling. Inspect retained detail, colored boundaries and the output size before selecting a result.
+
+```sh
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to jpeg --quality 85 --sampling s420 --output-root ./outputs --output photo-q85-s420.jpg
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to jpeg --quality 85 --sampling s444 --output-root ./outputs --output photo-q85-s444.jpg
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to webp --webp-mode lossy --webp-quality 80 --webp-effort 4 --output-root ./outputs --output photo-webp-q80-e4.webp
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to webp --webp-mode lossy --webp-quality 80 --webp-effort 2 --output-root ./outputs --output photo-webp-q80-e2.webp
+```
+
+JPEG `s420` reduces chroma resolution; `s444` retains it. Raising JPEG quality does not undo chroma downsampling, and quality 100 remains lossy. JPEG and WebP quality numbers are different controls, not comparable perceptual scores. Reencoding an already lossy source cannot restore its original detail. Supported JPEG ICC conversion/orientation and EXIF/comment removal still apply; JPEG-derived PNG/WebP remain untagged sRGB. Check those losses before selecting or sharing a result, even when its target encoder is lossless.
+
+### Effort, defaults and result checks
+
+Do not change global defaults based on synthetic measurements; choose explicit per-job settings only within the user’s allowed quality/format tradeoffs. Default transcode WebP is pure-Rust lossless; native mode must be explicit. Native WebP quality controls visual loss in lossy mode but compression search in lossless mode. Effort controls computation/search tradeoffs, not a guaranteed quality level or size reduction. Higher effort may cost much more time for little saving; very low effort may inflate a lossless file. Compare one parameter at a time when diagnosing these tradeoffs, and do not automatically choose effort 6 or quality 95/100. Native WebP targets above 4,194,304 pixels require effort ≤4; [existing bounds](#exact-route-budgets-and-scope) and source policies still apply.
+
+Check publication state first: computed conversion details do not prove that a file was published. Read final dimensions, input/output bytes and growth/reduction from the human image summary or the route's structured metadata, plus all losses/warnings and the publication receipt. Transcode final dimensions are `conversion.image.width`/`height`; PNG-only operations use `conversion.image.output_width`/`output_height`. Geometry's own output dimensions are before any subsequent resize. A negative `bytes_saved` or explicit growth message is a real tradeoff to report, not a reason to switch silently to lossy encoding. Do not promise a smaller file from lossless encoding; only PNG optimize has the stated no-growth guarantee.
+
+When quality matters, inspect the actual candidates at useful scale and, for transparent content, over both light and dark backgrounds. Pixel equality is meaningful for exact-sample paths. Optional PSNR/MAE comparisons require aligned dimensions/color interpretation and an explicit alpha-compositing policy; global averages can hide sparse edge/text damage and are not perceptual guarantees. Synthetic examples can suggest which candidates to try, but cannot establish universal speed, file-size savings, preferred quality or defaults. Preserve the no-overwrite and uncertain-publication rules above throughout comparisons.
+
 ## PNG transforms
 
 PNG info/reencode/optimize/rotate/crop/resize accept static, non-interlaced 1/2/4/8-bit grayscale/indexed or 8-bit gray-alpha/RGB/RGBA (tRNS only for legal grayscale/RGB/indexed combinations, not gray-alpha/RGBA) with a bounded ancillary subset: sRGB, gAMA, cHRM, pHYs and tEXt. They retain these fields rather than silently stripping them. 16-bit, interlacing, animation, ICC (iCCP), EXIF (eXIf), compressed/international text (zTXt/iTXt) and unknown chunks remain refused. By default, image transcode PNG→PNG/JPEG/WebP requires strict metadata-free 8-bit RGB/RGBA input (no grayscale/indexed/gray-alpha or tRNS), including when transcode resize bounds are supplied; This includes PNG→PNG via image transcode; use image reencode for metadata-preserving PNG reencoding. Acceptance by PNG-only info/transforms does not imply transcode acceptance.
