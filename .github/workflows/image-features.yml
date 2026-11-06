@@ -1,4 +1,4 @@
-name: Image feature tests (no distribution)
+name: Image feature checks (no distribution)
 
 on:
   push:
@@ -9,14 +9,15 @@ on:
 permissions:
   contents: read
 
-# Test-only discovery. No release build, archive, upload, or distribution gate changes.
+# Tests and local release-profile smoke checks only. No archive, upload, release,
+# packaging, runtime audit, or distribution gate changes. These are not release assets.
 # Six native targets exercise the full combination; Linux covers the remaining
 # feature boundaries to avoid a 6 x 6 matrix. This is not minimum-OS validation.
 jobs:
   image-features:
-    name: Image tests ${{ matrix.target }} (${{ matrix.flavor }})
+    name: Image checks ${{ matrix.target }} (${{ matrix.flavor }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -95,6 +96,8 @@ jobs:
           rustup toolchain install "$RUST_VERSION-$TARGET" --profile minimal
           rustup default "$RUST_VERSION-$TARGET"
           rustc -vV
+          # Check the selected compiler host too, not just the runner label.
+          test "$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')" = "$TARGET"
       - name: Test feature discovery, ordinary images, and MCP contracts
         run: |
           set -euo pipefail
@@ -153,3 +156,18 @@ jobs:
             test_core_filter "$common_png_min" jpeg_processing::tests::common_png_
             test_core_filter 4 image_target_size::tests::
           fi
+      - uses: actions/setup-python@v5
+        if: matrix.flavor == 'native-webp-mcp'
+        with:
+          python-version: "3.12"
+      - name: Build and execute full image release profile (not for distribution)
+        if: matrix.flavor == 'native-webp-mcp'
+        run: |
+          set -euo pipefail
+          python -m unittest discover -s scripts -p test_check_image_release.py
+          cargo build -p fileforge-cli --bin fileforge --release --locked --target "$TARGET" --features "$FEATURES"
+          binary="target/$TARGET/release/fileforge"
+          if [[ "$TARGET" == *-windows-msvc ]]; then
+            binary="${binary}.exe"
+          fi
+          python scripts/check_image_release.py --binary "$binary"
