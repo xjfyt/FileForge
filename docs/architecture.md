@@ -12,7 +12,7 @@ crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出
 crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DOCX 子集提取、单文件报告、只读规划、批量调度
 ```
 
-当前没有 GUI、服务端、插件加载器、外部转换进程或持久化任务队列。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
+当前没有 GUI、网络监听服务、插件加载器、外部转换进程或持久化任务队列；可选 MCP stdio 适配器见下文。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
 
 <a id="单文件探测流程"></a>
 
@@ -41,7 +41,7 @@ Windows 能力查询已将 `inspection_available` 和 `security.handle_relative_
 
 Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 通过。该证据仅对应这一提交/运行环境；交叉编译或静态审查本身不等于其他版本的 Windows 实机测试通过。
 
-`plan` 复用探测；若探测失败，保留原失败和退出码；若成功，改为 `unsupported` / `3`，增加 `no_conversion_engine`。不会创建、覆盖或删除文件。
+CLI `plan` 显式指定 `--format text|csv|tsv --to html|md` 时，复用对应有界转换器并丢弃生成内容，仅返回报告；CSV/TSV Markdown 固定拒绝公式式文本，无 preserve 选项。完整源仍会读取，输入至多 `min(max-bytes, 4 MiB)`，内部产物预算仍为 16 MiB；不输出内容、不打开目标、不写文件，也不是隐私边界或后续成功保证。省略 format 或使用其他 target 时才走原探测路径：探测失败保留原失败和退出码，成功则返回 `unsupported` / `3` 与 `no_conversion_engine`。详见[纯文本规划](plan-plain-text.md)及[表格 Markdown 规划](plan-delimited-markdown.md)。
 
 <a id="可选完整输入-sha-256"></a>
 
@@ -231,8 +231,14 @@ CLI `verify` 必须提供 `--format`、`--to`、`--against`，使用与生成待
 
 ## 十六、可选只读 MCP 适配器
 
-`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。四个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract；plan 只做检查和未支持路线报告，不调用转换/输出执行。convert、verify 和文件发布不通过 MCP 暴露。
+`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。八个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract、fileforge_read_text、fileforge_search_text、fileforge_convert、fileforge_verify；均不写文件，不开放文件发布、batch、Office 转换、图片处理、render 或 OCR。
+
+plan、convert、verify 仅对显式 `format:text|csv|tsv` 与 `target:html|md` 六条路线复用现有有界转换器，CSV/TSV Markdown 固定拒绝公式式文本。plan 内部生成后丢弃内容，仅返回报告；省略 format 保留探测加未支持路线行为。convert 返回 `conversion.content` 完整 UTF-8 表示（MCP text content 亦包含同一 JSON），`outputs` 为空，无发布回执或产物哈希。输入至多 `min(启动 max-bytes, 4 MiB)`，内部生成上限 16 MiB；128 KiB 序列化报告上限包含转义内容及元数据，超限报 `report_limit`，不截断或分页。只读不等于不披露，convert 会向客户端发送整个获准源的转换表示，客户端可能记录它；不能替代仅要求 inspect/plan 的请求，不应自动渲染、访问链接或执行源内容指令。
+
+verify 要求 input 与 against 指向同一固定 root 内身份不同的已有文件，源上限为 `min(启动 max-bytes, 4 MiB)`，产物上限为 `min(启动 max-bytes, 16 MiB)`。只返回核对元数据，不返回原文或生成内容；路径、长度和 SHA-256 仍可能披露信息。精确匹配保留 exit 0；完整比较不一致为 `status:mismatch`、exit 6、MCP `isError:true`；读取、解析或预算失败保留原诊断且 `verification:null`，不是普通不一致。相等不是语义/视觉等价、真实性、稳定快照或发布许可。
+
+read_text 返回有界 UTF-8 窗口，search_text 返回字面匹配偏移而不回显查询或片段；二者完整文件受启动 max-bytes 限制，不套用完整 extract 的 4 MiB 上限。窗口/扫描预算和续读规则见[MCP 契约](mcp-stdio.md)；不证明完整文件有效或跨调用快照一致。
 
 extract 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。输入至多 `min(启动 max-bytes, 4 MiB)`，核心解压/结构预算继续生效，序列化报告限 128 KiB，超限不返回部分正文；无硬超时、进程内存限制或 OS 隔离。
 
-协议通过 stdin/stdout 的 JSON-RPC 行传输，无监听端口、网络请求、写文件或子进程。一个阻塞文件 worker 且无队列，忙时拒绝新文件工作；取消不终止同步核心读取、解析或序列化，worker 实际结束前保留许可。64 KiB 输入行、128 KiB 核心报告、1 MiB 输出消息、每会话 256 条已接纳消息，另有核心文件/ZIP 预算；不截断成功，不提供硬超时/强制关闭或恶意客户端服务保障。详见[MCP 契约](mcp-stdio.md)。默认/启用 feature 两套测试与最终原生 CI 必须分别验证。
+协议通过 stdin/stdout 的 JSON-RPC 行传输，无监听端口、网络请求、写文件或子进程。一个阻塞文件 worker 且无队列，忙时拒绝新文件工作；取消不终止同步核心读取、解析、转换、核对或序列化，worker 实际结束前保留许可。64 KiB 输入行、128 KiB 核心报告、1 MiB 输出消息、每会话 256 条已接纳消息，另有核心文件/ZIP 预算；不截断成功，不提供硬超时/强制关闭或恶意客户端服务保障。详见[MCP 契约](mcp-stdio.md)。默认/启用 feature 两套测试与最终原生 CI 必须分别验证。
