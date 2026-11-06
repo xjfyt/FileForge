@@ -300,6 +300,7 @@ dependencies = [
  "libc",
  "moxcms",
  "oxipng",
+ "png",
  "quick-xml",
  "serde",
  "serde_json",

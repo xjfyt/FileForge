@@ -1,6 +1,6 @@
 # PNG metadata compatibility candidate
 
-PNG info/reencode/optimize/rotate/crop/resize now accept static non-interlaced 8-bit RGB/RGBA with sRGB, gAMA, cHRM, pHYs and tEXt. Existing full CRC, ordering, singleton, metadata (1 MiB), chunk-count (4096), image-byte (8 MiB), dimension (4096) and pixel (4 Mi) checks remain. Unknown chunks, iCCP, eXIf, compressed/international text, APNG, palette, grayscale, 16-bit, interlacing and tRNS remain rejected. This is deliberately partial compatibility, not a general PNG validator.
+PNG info/reencode/optimize/rotate/crop/resize now accept static non-interlaced grayscale/indexed 1/2/4/8-bit and gray-alpha/RGB/RGBA8 (including tRNS) with sRGB, gAMA, cHRM, pHYs and tEXt. Existing full CRC, ordering, singleton, metadata (1 MiB), chunk-count (4096), image-byte (8 MiB), dimension (4096) and pixel (4 Mi) checks remain. Unknown chunks, iCCP, eXIf, compressed/international text, APNG, 16-bit and interlacing remain rejected. This is deliberately partial compatibility, not a general PNG validator.
 
 ## Color and alpha
 
@@ -21,3 +21,13 @@ Linux single-run release-small measurements are evidence, not performance guaran
 This independent candidate has not been applied to the original checkout or pushed. No abnormal ZIP/PDF tests, publication-package review or cross-platform release validation were run. Existing historical subset docs predate this candidate; this file and capability text describe the extension.
 
 Follow-up: human-readable info and all processing warnings explicitly disclose that tEXt is retained and may contain private information. Canonical combined sRGB/gAMA/cHRM and tEXt/DPI Pillow input passed info, reencode, rotation, crop and Lanczos resize, including text/tag retention and warning checks. Core tests also cover conflicting companion-tag refusal.
+
+## Sample model extension
+
+PNG-only transforms explicitly expand grayscale, palette indices and transparency keys to RGB/RGBA8. Low-depth gray uses exact full-range scaling (1-bit: 0/255; 2-bit: multiples of 85; 4-bit: multiples of 17). Palette RGB remains present even at zero alpha. This changes sample representation, and unused palette entries/order are not retained; metadata receipts and human warnings disclose that fact. No quantization or file-byte preservation is claimed. `info` reports source bit depth/type/stored channels separately from decoded channels. Optional suggested PLTE on truecolor remains refused rather than dropped.
+
+Optimization preserves original IHDR depth/type, PLTE and tRNS bytes, and verifies both expanded pixels and identity-decoded native packed samples (including duplicate palette index identity). It still never grows output and keeps all supported metadata. Added direct optional dependency png 0.18.1 was already present transitively; no new codec version. Cross-format strict admission is unchanged.
+
+Extension validation: Rust 1.98.1 and 1.99.1 targeted PNG tests; existing PNG CLI tests and discovery; Pillow 13 ordinary model fixtures through both core and original CLI publication in /tmp. 56 exact RGBA comparisons cover reencode/optimize/90-degree rotation/nearest resize across L, LA and P (1/2/4/8-bit palettes and grayscale transparency), including hidden RGB at alpha zero. Pillow leaves 2/4-bit grayscale tRNS keys in original units while expanding L samples, so those independent comparisons explicitly scale that key before Pillow conversion; this is not claimed as unmodified Pillow equality. Rust expected-value tests separately check exact 0/85/170/255 and multiples-of-17 mappings.
+
+Linux single-run release core timing for ordinary 1024-square L/LA/P: reencode 18.8/30.9/34.4 ms; optimize effort 0 21.8/45.9/18.9 ms; Lanczos to 512 square 41.7/48.1/44.2 ms. L reencoding grew 3,025→4,548 bytes and LA grew 5,345→9,941 bytes, a disclosed cost of RGB/RGBA expansion; P shrank 7,226→5,714. Optimization never grew files. These are core-probe timings including process launch/test artifact write, not CLI publication benchmarks, hard resource bounds, or a baseline speedup claim. Oxipng can trim trailing opaque tRNS values despite disabled reductions; such a representation-changing candidate is discarded and original bytes returned.

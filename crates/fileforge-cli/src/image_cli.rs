@@ -39,7 +39,7 @@ fn background(s: &str) -> Result<[u8; 3], String> {
 #[derive(Args)]
 pub(super) struct Input {
     input: PathBuf,
-    /// Required source format; PNG metadata-free RGB/RGBA or bounded baseline/progressive JPEG/EXIF subset.
+    /// Required source format. PNG-only supports grayscale/palette/RGB/RGBA; transcode PNG requires metadata-free RGB/RGBA8.
     #[arg(long, value_enum)]
     format: Format,
 }
@@ -95,7 +95,7 @@ pub(super) enum Command {
         #[command(flatten)]
         input: Input,
     },
-    /// Lossless stored samples, not guaranteed smaller; not metadata or privacy scrubbing.
+    /// Exact expanded PNG pixels; grayscale/palette may become RGB/RGBA. Not guaranteed smaller or privacy scrubbed.
     Reencode {
         #[command(flatten)]
         input: Input,
@@ -292,8 +292,8 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                         &value,
                         as_json,
                         &format!(
-                            "PNG {}x{}, {} channels, 8-bit; {} input bytes; decoded, not sanitized. PNG tEXt metadata is retained by processing and may contain private information.",
-                            info.width, info.height, info.channels, info.input_bytes
+                            "PNG {}x{}, {} stored channels, {}-bit; {} decoded channels; {} input bytes; decoded, not sanitized. PNG tEXt metadata is retained by processing and may contain private information.",
+                            info.width, info.height, info.channels, info.bit_depth, info.decoded_channels, info.input_bytes
                         ),
                     )?;
                     Ok(0)

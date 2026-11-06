@@ -1,4 +1,4 @@
-//! Static 8-bit RGB/RGBA PNG processing with bounded, preserved metadata.
+//! Static RGB/RGBA, grayscale and indexed PNG processing with bounded, preserved metadata.
 //! Core processing never publishes files; optional CLI uses the no-replace publisher. Not a sandbox,
 //! privacy scrubber, color-management implementation, or hard memory/time limit.
 use crate::{embedded_image, Error, Policy};
@@ -67,6 +67,11 @@ pub struct Metadata {
     pub output_matches_expected_pixels: bool,
     pub expected_pixels_source: &'static str,
     pub color_type_preserved: bool,
+    pub input_color_type: u8,
+    pub output_color_type: u8,
+    pub input_bit_depth: u8,
+    pub output_bit_depth: u8,
+    pub sample_representation_policy: &'static str,
     pub changed: bool,
     pub color_policy: &'static str,
     pub privacy_policy: &'static str,
@@ -112,7 +117,7 @@ fn failure(code: &'static str, message: &str, exit_code: u8) -> Error {
 fn unsupported() -> Error {
     failure(
         "unsupported_png_processing",
-        "Only metadata-free static non-interlaced 8-bit RGB/RGBA PNG is admitted",
+        "Unsupported PNG processing subset: PNG-only supports bounded static non-interlaced grayscale/indexed/RGB/RGBA up to 8 bits with selected metadata; cross-format requires metadata-free RGB/RGBA8",
         3,
     )
 }
@@ -176,13 +181,27 @@ pub(crate) fn admit(bytes: &[u8]) -> Result<(u32, u32), Error> {
 fn admit_compatible(bytes: &[u8]) -> Result<(u32, u32), Error> {
     let e = embedded_image::check_png(bytes)?;
     dimensions(e.width, e.height)?;
-    if e.bit_depth != 8 || !matches!(e.color_type, 2 | 6) {
+    if !((e.bit_depth == 8 && matches!(e.color_type, 0 | 2 | 4 | 6))
+        || (matches!(e.color_type, 0 | 3) && matches!(e.bit_depth, 1 | 2 | 4 | 8)))
+    {
+        return Err(unsupported());
+    }
+    if e.color_type != 3 && chunks(bytes).any(|c| &c[4..8] == b"PLTE") {
         return Err(unsupported());
     }
     for chunk in chunks(bytes) {
         if !matches!(
             &chunk[4..8],
-            b"IHDR" | b"IDAT" | b"IEND" | b"sRGB" | b"gAMA" | b"cHRM" | b"pHYs" | b"tEXt"
+            b"IHDR"
+                | b"IDAT"
+                | b"IEND"
+                | b"PLTE"
+                | b"tRNS"
+                | b"sRGB"
+                | b"gAMA"
+                | b"cHRM"
+                | b"pHYs"
+                | b"tEXt"
         ) {
             return Err(unsupported());
         }
@@ -203,7 +222,11 @@ fn admit_compatible(bytes: &[u8]) -> Result<(u32, u32), Error> {
                 _ => false,
             };
             if conflict {
-                return Err(failure("conflicting_png_color_tags", "sRGB requires canonical gAMA/cHRM companion values; conflicting color declarations are not accepted", 3));
+                return Err(failure(
+                    "conflicting_png_color_tags",
+                    "sRGB requires canonical gAMA/cHRM companion values; conflicting color declarations are not accepted",
+                    3,
+                ));
             }
         }
     }
@@ -225,7 +248,7 @@ fn chunks(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn retained_metadata(bytes: &[u8], operation: Operation) -> Vec<u8> {
     let mut result = Vec::new();
     for c in chunks(bytes) {
-        if matches!(&c[4..8], b"IHDR" | b"IDAT" | b"IEND") {
+        if matches!(&c[4..8], b"IHDR" | b"IDAT" | b"IEND" | b"PLTE" | b"tRNS") {
             continue;
         }
         let start = result.len();
@@ -278,6 +301,8 @@ pub(crate) fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error
     }
     let color = decoder.color_type();
     let channels = match color {
+        ColorType::L8 => 1,
+        ColorType::La8 => 2,
         ColorType::Rgb8 => 3,
         ColorType::Rgba8 => 4,
         _ => return Err(unsupported()),
@@ -289,6 +314,30 @@ pub(crate) fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error
     }
     let mut pixels = allocate(len)?;
     decoder.read_image(&mut pixels).map_err(codec)?;
+    let (pixels, channels, color) = if channels <= 2 {
+        let out_channels = if channels == 2 { 4 } else { 3 };
+        let mut expanded = allocate(expected.0 as usize * expected.1 as usize * out_channels)?;
+        for (src, dst) in pixels
+            .chunks_exact(channels)
+            .zip(expanded.chunks_exact_mut(out_channels))
+        {
+            dst[..3].fill(src[0]);
+            if channels == 2 {
+                dst[3] = src[1];
+            }
+        }
+        (
+            expanded,
+            out_channels,
+            if channels == 2 {
+                ColorType::Rgba8
+            } else {
+                ColorType::Rgb8
+            },
+        )
+    } else {
+        (pixels, channels, color)
+    };
     Ok(Pixels {
         width: expected.0,
         height: expected.1,
@@ -557,9 +606,32 @@ impl Write for BoundedWriter {
         Ok(())
     }
 }
+// Identity decoding checks original packed samples, not merely rendered colors.
+// This additionally catches changes among duplicate palette entries.
+fn native_samples(input: &[u8]) -> Result<Vec<u8>, Error> {
+    let decoder = png::Decoder::new_with_limits(
+        Cursor::new(input),
+        png::Limits {
+            bytes: 64 * 1024 * 1024,
+        },
+    );
+    let mut reader = decoder
+        .read_info()
+        .map_err(|_| failure("png_codec_failed", "PNG native sample decoding failed", 2))?;
+    let len = reader.output_buffer_size().ok_or_else(budget)?;
+    if len > MAX_PIXELS as usize * 4 {
+        return Err(budget());
+    }
+    let mut bytes = allocate(len)?;
+    let info = reader
+        .next_frame(&mut bytes)
+        .map_err(|_| failure("png_codec_failed", "PNG native sample decoding failed", 2))?;
+    bytes.truncate(info.buffer_size());
+    Ok(bytes)
+}
 fn optimize(input: &[u8], pixels: &Pixels, effort: u8) -> Result<Vec<u8>, Error> {
     let mut options = oxipng::Options::from_preset(effort);
-    // Keep the existing RGB/RGBA 8-bit input/output subset and all stored samples,
+    // Keep the admitted input sample representation and all stored samples,
     // including RGB under zero alpha. No quantization or metadata stripping.
     options.fix_errors = false;
     options.force = false;
@@ -612,11 +684,33 @@ fn optimize(input: &[u8], pixels: &Pixels, effort: u8) -> Result<Vec<u8>, Error>
             1,
         ));
     }
+    if candidate[24..26] != input[24..26]
+        || chunks(&candidate)
+            .filter(|c| matches!(&c[4..8], b"PLTE" | b"tRNS"))
+            .collect::<Vec<_>>()
+            != chunks(input)
+                .filter(|c| matches!(&c[4..8], b"PLTE" | b"tRNS"))
+                .collect::<Vec<_>>()
+    {
+        // oxipng can trim trailing opaque tRNS entries even with reductions
+        // disabled. Reject that candidate, not the valid input: preserve all
+        // original representation bytes using the same no-growth fallback.
+        let mut original = allocate(input.len())?;
+        original.copy_from_slice(input);
+        return Ok(original);
+    }
     let check = decode(&candidate, expected)?;
     if check.color != pixels.color || check.bytes != pixels.bytes {
         return Err(failure(
             "png_roundtrip_failed",
             "Optimized stored samples changed",
+            1,
+        ));
+    }
+    if native_samples(&candidate)? != native_samples(input)? {
+        return Err(failure(
+            "png_roundtrip_failed",
+            "Optimizer changed native samples",
             1,
         ));
     }
@@ -649,7 +743,11 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
             != original
             && !srgb_filter_compatible(input)
         {
-            return Err(failure("unsupported_png_color_resize", "Lanczos3 requires explicit sRGB or untagged assumed-sRGB input; gamma/chromaticities-only PNG can use nearest or non-resampling operations", 3));
+            return Err(failure(
+                "unsupported_png_color_resize",
+                "Lanczos3 requires explicit sRGB or untagged assumed-sRGB input; gamma/chromaticities-only PNG can use nearest or non-resampling operations",
+                3,
+            ));
         }
     }
     let retained = retained_metadata(input, operation);
@@ -705,6 +803,7 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
             1,
         ));
     }
+    let expanded_input = !matches!(input[25], 2 | 6) || chunks(input).any(|c| &c[4..8] == b"tRNS");
     let metadata = Metadata {
         format: "png",
         input_width: original.0,
@@ -720,6 +819,14 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
         sanitized: false,
         output_matches_expected_pixels: true,
         expected_pixels_source: match operation {
+            Operation::Reencode | Operation::Optimize { .. } if expanded_input => {
+                "input_expanded_rgb_rgba_samples"
+            }
+            Operation::Resize { .. }
+                if expanded_input && original == (pixels.width, pixels.height) =>
+            {
+                "input_expanded_rgb_rgba_samples"
+            }
             Operation::Reencode | Operation::Optimize { .. } => "input_stored_samples",
             Operation::Resize { .. } if original == (pixels.width, pixels.height) => {
                 "input_stored_samples"
@@ -727,7 +834,19 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
             Operation::Resize { .. } => "resampled_stored_samples",
             _ => "transformed_stored_samples",
         },
-        color_type_preserved: true,
+        color_type_preserved: input[25] == output[25],
+        input_color_type: input[25],
+        output_color_type: output[25],
+        input_bit_depth: input[24],
+        output_bit_depth: output[24],
+        sample_representation_policy: if (input[24..26] == output[24..26]
+            && !chunks(input).any(|c| &c[4..8] == b"tRNS"))
+            || matches!(operation, Operation::Optimize { .. })
+        {
+            "preserve_sample_representation"
+        } else {
+            "expand_grayscale_palette_and_transparency_to_rgb_rgba8_no_quantization_palette_table_not_retained"
+        },
         changed: output != input,
         color_policy:
             "retain_srgb_gamma_chromaticities_no_profile_conversion_untagged_lanczos_assumes_srgb",
@@ -775,17 +894,19 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
                     "preserve_all_input_stored_samples_including_hidden_rgb"
                 } else {
                     match algorithm {
-                    ResizeAlgorithm::Nearest => "copy_selected_stored_samples_without_blending",
-                    ResizeAlgorithm::Lanczos3 => {
-                        "assume_srgb_linear_light_premultiplied_alpha_clamp_round_zero_hidden_rgb"
+                        ResizeAlgorithm::Nearest => "copy_selected_stored_samples_without_blending",
+                        ResizeAlgorithm::Lanczos3 => {
+                            "assume_srgb_linear_light_premultiplied_alpha_clamp_round_zero_hidden_rgb"
+                        }
                     }
-                }
                 },
             })
         } else {
             None
         },
-        warning: if matches!(operation, Operation::Resize { .. })
+        warning: if expanded_input && !matches!(operation, Operation::Optimize { .. }) {
+            "PNG grayscale/palette/transparency is expanded to RGB/RGBA8 without quantization, including hidden colors at zero alpha. Original sample type, indices, palette ordering and unused palette entries are not preserved. Color, text and density metadata are retained. Geometry/filter operations compare against transformed/resampled expanded pixels; actual resize changes samples and can discard detail. Lanczos assumes sRGB and zeros hidden RGB at zero output alpha. Output may be larger. Not file-byte preservation, privacy scrubbing, color management or a hard resource bound."
+        } else if matches!(operation, Operation::Resize { .. })
             && original == (pixels.width, pixels.height)
         {
             "PNG tEXt metadata is retained and may contain private information. Resize was not applied because output dimensions equal input dimensions. All input stored samples, including alpha and hidden RGB, are preserved without filtering or color-space conversion. PNG is reencoded and output may be larger. Not privacy scrubbing or a hard process-memory/time bound."
@@ -834,6 +955,8 @@ pub struct Info {
     pub height: u32,
     pub channels: usize,
     pub bit_depth: u8,
+    pub input_color_type: u8,
+    pub decoded_channels: usize,
     pub input_bytes: usize,
     pub image_decoded: bool,
     pub sanitized: bool,
@@ -847,8 +970,16 @@ pub fn info_png(policy: &Policy, path: &Path) -> Result<Info, Error> {
         format: "png",
         width: pixels.width,
         height: pixels.height,
-        channels: pixels.channels,
-        bit_depth: 8,
+        channels: match input[25] {
+            0 | 3 => 1,
+            2 => 3,
+            4 => 2,
+            6 => 4,
+            _ => unreachable!(),
+        },
+        bit_depth: input[24],
+        input_color_type: input[25],
+        decoded_channels: pixels.channels,
         input_bytes: input.len(),
         image_decoded: true,
         sanitized: false,
@@ -887,6 +1018,15 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                         "Crop discarded {} stored pixels outside the selected rectangle",
                         original - retained
                     ),
+                });
+            }
+            if processed.metadata.sample_representation_policy != "preserve_sample_representation" {
+                if report.fidelity == "stored_pixel_samples" {
+                    report.fidelity = "expanded_pixel_samples";
+                }
+                report.warnings.push(crate::Diagnostic {
+                    code: "png_sample_representation_expanded".into(),
+                    message: "Grayscale, palette indices and/or transparency keys expanded to RGB/RGBA8 without quantization. Palette entries are represented by pixel colors; unused palette entries and palette ordering are not retained. Color/text/density tags remain preserved. Not original sample-type or file-byte preservation.".into(),
                 });
             }
             report.warnings.push(crate::Diagnostic {
@@ -929,6 +1069,203 @@ mod tests {
         let mut out = input.to_vec();
         out.splice(33..33, chunk);
         out
+    }
+    fn model_sample(
+        color: png::ColorType,
+        depth: png::BitDepth,
+        raw: &[u8],
+        transparency: Option<Vec<u8>>,
+    ) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+            encoder.set_color(color);
+            encoder.set_depth(depth);
+            if color == png::ColorType::Indexed {
+                encoder.set_palette(vec![7, 19, 211, 91, 28, 5]);
+            }
+            if let Some(t) = transparency {
+                encoder.set_trns(t);
+            }
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(raw)
+                .unwrap();
+        }
+        bytes
+    }
+    #[test]
+    fn grayscale_palette_and_transparency_expand_without_losing_hidden_samples() {
+        use png::{BitDepth::*, ColorType::*};
+        for (color, depth, raw, trns, expected) in [
+            (
+                Grayscale,
+                Eight,
+                vec![7, 99],
+                None,
+                vec![7, 7, 7, 99, 99, 99],
+            ),
+            (
+                GrayscaleAlpha,
+                Eight,
+                vec![7, 0, 99, 123],
+                None,
+                vec![7, 7, 7, 0, 99, 99, 99, 123],
+            ),
+            (
+                Grayscale,
+                Eight,
+                vec![7, 99],
+                Some(vec![0, 7]),
+                vec![7, 7, 7, 0, 99, 99, 99, 255],
+            ),
+            (
+                Grayscale,
+                One,
+                vec![0b01000000],
+                None,
+                vec![0, 0, 0, 255, 255, 255],
+            ),
+            (
+                Grayscale,
+                Two,
+                vec![0b01100000],
+                None,
+                vec![85, 85, 85, 170, 170, 170],
+            ),
+            (
+                Grayscale,
+                Four,
+                vec![0x19],
+                Some(vec![0, 1]),
+                vec![17, 17, 17, 0, 153, 153, 153, 255],
+            ),
+            (
+                Indexed,
+                One,
+                vec![0b01000000],
+                Some(vec![0, 123]),
+                vec![7, 19, 211, 0, 91, 28, 5, 123],
+            ),
+            (
+                Indexed,
+                Two,
+                vec![0b00010000],
+                Some(vec![0]),
+                vec![7, 19, 211, 0, 91, 28, 5, 255],
+            ),
+            (Indexed, Four, vec![0x01], None, vec![7, 19, 211, 91, 28, 5]),
+            (
+                Indexed,
+                Eight,
+                vec![0, 1],
+                Some(vec![0, 123]),
+                vec![7, 19, 211, 0, 91, 28, 5, 123],
+            ),
+        ] {
+            let input = model_sample(color, depth, &raw, trns);
+            assert!(admit(&input).is_err(), "cross-format stays strict");
+            assert_eq!(decode(&input, (2, 1)).unwrap().bytes, expected);
+            for operation in [
+                Operation::Reencode,
+                Operation::Rotate180,
+                Operation::Optimize { effort: 0 },
+            ] {
+                let output = process_bytes(&input, operation).unwrap();
+                let actual = decode(&output.bytes, (2, 1)).unwrap();
+                let mut wanted = expected.clone();
+                if matches!(operation, Operation::Rotate180) {
+                    let n = wanted.len() / 2;
+                    wanted.rotate_left(n);
+                }
+                assert_eq!(actual.bytes, wanted);
+                if matches!(operation, Operation::Optimize { .. }) {
+                    assert_eq!(
+                        native_samples(&output.bytes).unwrap(),
+                        native_samples(&input).unwrap()
+                    );
+                    assert_eq!(output.bytes[24..26], input[24..26]);
+                    assert!(output.bytes.len() <= input.len());
+                } else {
+                    assert!(!output.metadata.color_type_preserved);
+                    assert_eq!(output.metadata.output_bit_depth, 8);
+                    assert!(processing_report(Path::new("input.png"), &Ok(output))
+                        .warnings
+                        .iter()
+                        .any(|d| d.code == "png_sample_representation_expanded"));
+                }
+            }
+        }
+    }
+    #[test]
+    fn optimizer_preserves_trailing_opaque_transparency_and_duplicate_indices() {
+        let input = model_sample(
+            png::ColorType::Indexed,
+            png::BitDepth::Eight,
+            &[0, 1],
+            Some(vec![0, 255]),
+        );
+        let output = process_bytes(&input, Operation::Optimize { effort: 0 }).unwrap();
+        assert_eq!(
+            chunks(&input)
+                .filter(|c| &c[4..8] == b"tRNS")
+                .collect::<Vec<_>>(),
+            chunks(&output.bytes)
+                .filter(|c| &c[4..8] == b"tRNS")
+                .collect::<Vec<_>>()
+        );
+        let mut duplicate =
+            model_sample(png::ColorType::Indexed, png::BitDepth::Eight, &[1, 0], None);
+        let pos = 33;
+        duplicate[pos + 11..pos + 14].copy_from_slice(&[7, 19, 211]);
+        let crc = crc32fast::hash(&duplicate[pos + 4..pos + 14]);
+        duplicate[pos + 14..pos + 18].copy_from_slice(&crc.to_be_bytes());
+        let output = process_bytes(&duplicate, Operation::Optimize { effort: 0 }).unwrap();
+        assert_eq!(native_samples(&output.bytes).unwrap(), vec![1, 0]);
+    }
+    #[test]
+    fn expanded_models_retain_tags_and_use_existing_resize_policy() {
+        let input = with_chunk(
+            &with_chunk(
+                &model_sample(
+                    png::ColorType::GrayscaleAlpha,
+                    png::BitDepth::Eight,
+                    &[7, 0, 99, 128],
+                    None,
+                ),
+                b"tEXt",
+                b"Author\0Ordinary fixture",
+            ),
+            b"gAMA",
+            &50000u32.to_be_bytes(),
+        );
+        let reencoded = process_bytes(&input, Operation::Reencode).unwrap();
+        assert_eq!(
+            retained_metadata(&input, Operation::Reencode),
+            retained_metadata(&reencoded.bytes, Operation::Reencode)
+        );
+        let op = Operation::Resize {
+            algorithm: ResizeAlgorithm::Lanczos3,
+            max_width: 1,
+            max_height: 1,
+            allow_upscale: false,
+        };
+        assert_eq!(
+            process_bytes(&input, op).err().unwrap().code,
+            "unsupported_png_color_resize"
+        );
+        let input = model_sample(
+            png::ColorType::GrayscaleAlpha,
+            png::BitDepth::Eight,
+            &[7, 0, 99, 128],
+            None,
+        );
+        let rgb = process_bytes(&input, Operation::Reencode).unwrap();
+        assert_eq!(
+            process_bytes(&input, op).unwrap().bytes,
+            process_bytes(&rgb.bytes, op).unwrap().bytes
+        );
     }
     #[test]
     fn ordinary_metadata_is_retained_with_reentry_and_density_rotation() {
