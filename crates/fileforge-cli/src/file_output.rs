@@ -106,6 +106,61 @@ impl Completion {
     }
 }
 
+// Human-only image detail. Read fixed numeric fields and known encoding labels;
+// never copy private source metadata or alter the serialized receipt/state.
+fn image_summary(value: &Value, published_bytes: usize) -> Option<String> {
+    let image = &value["conversion"]["image"];
+    let (width, height, encoding) = match value["engine"].as_str()? {
+        "fileforge-image-transcode" => (
+            image["width"].as_u64()?,
+            image["height"].as_u64()?,
+            match image["output_encoding"].as_str()? {
+                "lossless_png" => "lossless PNG",
+                "lossless_webp" => "lossless WebP",
+                "lossy_jpeg" => "lossy JPEG",
+                "lossy_webp" => "lossy WebP",
+                _ => return None,
+            },
+        ),
+        "fileforge-png-processing" => (
+            image["output_width"].as_u64()?,
+            image["output_height"].as_u64()?,
+            "lossless PNG",
+        ),
+        _ => return None,
+    };
+    let input = image["input_bytes"].as_u64()?;
+    let output = image["output_bytes"].as_u64()?;
+    if width == 0 || height == 0 || input == 0 || output != published_bytes as u64 {
+        return None;
+    }
+    let change = if input == output {
+        "unchanged size".into()
+    } else {
+        let delta = input.abs_diff(output);
+        // Integer tenths of a percent, rounded; no overflow for u64 byte counts.
+        let tenths = (u128::from(delta) * 1000 + u128::from(input) / 2) / u128::from(input);
+        format!(
+            "{delta} bytes {}, {}.{}% {}",
+            if output > input { "larger" } else { "smaller" },
+            tenths / 10,
+            tenths % 10,
+            if output > input {
+                "increase"
+            } else {
+                "reduction"
+            }
+        )
+    };
+    let mut summary = format!(
+        "Image: {width}x{height} pixels; {encoding}. Size: {input} -> {output} bytes ({change})."
+    );
+    if output > input && encoding.starts_with("lossless") {
+        summary.push_str(" Lossless encoding does not guarantee a smaller file.");
+    }
+    Some(summary)
+}
+
 /// Only the publish closure performs filesystem effects. This boundary also lets
 /// tests inject publication outcomes without runtime failure-injection switches.
 #[allow(clippy::too_many_arguments)]
@@ -226,6 +281,12 @@ where
             (if published { bytes } else { 0 }).to_string()
         };
         let mut summary = format!("Output: {state}. Bytes published: {bytes_summary}. Experimental atomic no-replace publication. Sync success does not guarantee persistence on volatile storage.");
+        if published && conversion_ok {
+            if let Some(image) = image_summary(&value, bytes) {
+                summary.push('\n');
+                summary.push_str(&image);
+            }
+        }
         summary.push_str(&format!(
             "\nRequested destination (path may have changed): {}",
             destinations[0]
@@ -343,6 +404,97 @@ mod tests {
             fileforge_core::delimited::Delimiter::Csv,
         )
         .0
+    }
+    #[test]
+    fn image_summary_uses_final_dimensions_and_is_read_only() {
+        let value = json!({"engine":"fileforge-image-transcode", "conversion":{"image":{
+            "width":240,"height":320,"input_bytes":100,"output_bytes":150,
+            "output_encoding":"lossless_webp", "geometry":{"output_width":480,"output_height":640}
+        }}});
+        let before = serde_json::to_vec(&value).unwrap();
+        let summary = image_summary(&value, 150).unwrap();
+        assert!(summary.contains("240x320 pixels; lossless WebP"));
+        assert!(summary.contains("100 -> 150 bytes (50 bytes larger, 50.0% increase)"));
+        assert!(summary.contains("does not guarantee a smaller file"));
+        assert!(!summary.contains("480x640"));
+        assert_eq!(serde_json::to_vec(&value).unwrap(), before);
+        assert!(image_summary(&value, 149).is_none());
+        let mut png = json!({"engine":"fileforge-png-processing", "conversion":{"image":{
+            "output_width":2,"output_height":3,"input_bytes":150,"output_bytes":100
+        }}});
+        assert!(image_summary(&png, 100)
+            .unwrap()
+            .contains("50 bytes smaller, 33.3% reduction"));
+        png["conversion"]["image"]["input_bytes"] = json!(100);
+        assert!(image_summary(&png, 100).unwrap().contains("unchanged size"));
+        png["conversion"]["image"]["input_bytes"] = json!(0);
+        assert!(image_summary(&png, 100).is_none());
+        assert!(image_summary(&Value::Null, 0).is_none());
+    }
+    #[test]
+    fn image_summary_never_claims_failed_or_unknown_publication() {
+        for outcome in [
+            Outcome::Published,
+            Outcome::PublishedNotDurable,
+            Outcome::PublicationUnknown,
+            Outcome::Collision,
+            Outcome::ConversionFailed,
+        ] {
+            let mut report = report();
+            report.engine = "fileforge-image-transcode";
+            if matches!(outcome, Outcome::ConversionFailed) {
+                report.exit_code = 2;
+                report.status = "failed";
+            }
+            let metadata = json!({"image":{"width":2,"height":3,"input_bytes":6,"output_bytes":3,"output_encoding":"lossless_png"}});
+            let completion = prepare_bytes_and_publish(
+                report,
+                Some(b"abc"),
+                metadata,
+                Path::new("root"),
+                Path::new("out.png"),
+                100,
+                100_000,
+                |_, _, _| match outcome {
+                    Outcome::Published => Ok(()),
+                    Outcome::PublishedNotDurable => Err(PublishError::PublishedNotDurable(
+                        io::Error::other("injected"),
+                    )),
+                    Outcome::PublicationUnknown => Err(PublishError::PublicationUnknown(
+                        io::Error::other("injected"),
+                    )),
+                    Outcome::Collision => Err(PublishError::NotPublished(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "injected",
+                    ))),
+                    _ => panic!("conversion failure must not publish"),
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                completion.summary.contains("Image: 2x3"),
+                outcome.published()
+            );
+            let value: Value = serde_json::from_slice(&completion.encoded).unwrap();
+            assert_eq!(
+                value["publication"]["bytes_published"],
+                if matches!(outcome, Outcome::PublicationUnknown) {
+                    Value::Null
+                } else {
+                    json!(if outcome.published() { 3 } else { 0 })
+                }
+            );
+            assert_eq!(
+                completion.exit_code,
+                if matches!(outcome, Outcome::Published) {
+                    0
+                } else if matches!(outcome, Outcome::ConversionFailed) {
+                    2
+                } else {
+                    1
+                }
+            );
+        }
     }
     #[test]
     fn publication_states_are_truthful_and_content_is_absent() {

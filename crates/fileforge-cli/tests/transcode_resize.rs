@@ -346,3 +346,74 @@ fn ordinary_geometry_cli_visual_jpeg_coordinates_and_error_boundaries() {
     ));
     assert_eq!(report["conversion"]["image"]["alpha_composited"], true);
 }
+
+#[test]
+fn ordinary_image_human_summary_reports_final_size_without_changing_pixels() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("source.png"),
+        include_bytes!("fixtures/geometry/source.png"),
+    )
+    .unwrap();
+    let extra = [
+        "--crop",
+        "1,0,3,2",
+        "--rotate",
+        "90",
+        "--max-width",
+        "1",
+        "--max-height",
+        "2",
+        "--resize-algorithm",
+        "nearest",
+    ];
+    let report = geometry_success(geometry_run(
+        root,
+        "source.png",
+        "png",
+        "png",
+        "json.png",
+        &extra,
+    ));
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_fileforge"))
+            .arg("--root")
+            .arg(root)
+            .args([
+                "image",
+                "transcode",
+                "source.png",
+                "--format",
+                "png",
+                "--to",
+                "png",
+                "--output-root",
+            ])
+            .arg(root)
+            .args(["--output", "human.png"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let human = run();
+    assert!(human.status.success(), "{human:?}");
+    let text = String::from_utf8(human.stdout).unwrap();
+    let image = &report["conversion"]["image"];
+    assert!(text.contains("Image: 1x1 pixels; lossless PNG"), "{text}");
+    assert!(!text.contains("Image: 2x3"));
+    assert!(text.contains(&format!(
+        "Size: {} -> {} bytes",
+        image["input_bytes"], image["output_bytes"]
+    )));
+    assert!(text.contains("crop_discarded_pixels"));
+    assert!(text.contains("resize_resampled_pixels"));
+    let saved = std::fs::read(root.join("human.png")).unwrap();
+    assert_eq!(saved, std::fs::read(root.join("json.png")).unwrap());
+    let collision = run();
+    assert!(!collision.status.success());
+    let text = String::from_utf8(collision.stdout).unwrap();
+    assert!(!text.contains("Image: "));
+    assert!(text.contains("not_published"));
+    assert_eq!(saved, std::fs::read(root.join("human.png")).unwrap());
+}
