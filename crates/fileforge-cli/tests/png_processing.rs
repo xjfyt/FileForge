@@ -34,6 +34,18 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
     for (n, command, params, operation) in [
         (0, "reencode", vec![], png::Operation::Reencode),
         (
+            5,
+            "optimize",
+            vec![],
+            png::Operation::Optimize { effort: 2 },
+        ),
+        (
+            6,
+            "optimize",
+            vec!["--effort", "0"],
+            png::Operation::Optimize { effort: 0 },
+        ),
+        (
             1,
             "rotate",
             vec!["--degrees", "90"],
@@ -81,6 +93,19 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
         assert!(out.status.success(), "{:?}", out);
         assert!(out.stderr.is_empty());
         assert_eq!(json(&out)["input"]["detected_format"], "png");
+        let receipt = json(&out);
+        let metadata = &receipt["conversion"]["image"];
+        assert_eq!(metadata["output_matches_expected_pixels"], true);
+        assert!(metadata.get("pixels_equal_verified").is_none());
+        let expected_source = if matches!(
+            operation,
+            png::Operation::Reencode | png::Operation::Optimize { .. }
+        ) {
+            "input_stored_samples"
+        } else {
+            "transformed_stored_samples"
+        };
+        assert_eq!(metadata["expected_pixels_source"], expected_source);
         let expected = png::process_png(&policy, Path::new("input.png"), operation).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join(&filename)).unwrap(),
@@ -231,4 +256,51 @@ fn ordinary_crop_reports_losses_in_human_and_json_modes() {
         std::fs::read(dir.path().join("crop-json.png")).unwrap()
     );
     assert_eq!(std::fs::read(dir.path().join("input.png")).unwrap(), SAMPLE);
+}
+
+#[test]
+fn optimize_receipt_and_argument_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let args = [
+        "--json",
+        "image",
+        "optimize",
+        "input.png",
+        "--format",
+        "png",
+        "--output-root",
+        root,
+        "--output",
+        "optimized.png",
+    ];
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{output:?}");
+    let value = json(&output);
+    let image = &value["conversion"]["image"];
+    assert_eq!(value["conversion"]["operation"], "optimize");
+    assert_eq!(image["optimization"]["backend"], "oxipng");
+    assert_eq!(image["optimization"]["effort"], 2);
+    assert_eq!(image["optimization"]["no_larger_than_input"], true);
+    assert_eq!(image["optimization"]["hard_memory_or_time_bound"], false);
+    assert_eq!(image["output_matches_expected_pixels"], true);
+    assert_eq!(image["expected_pixels_source"], "input_stored_samples");
+    assert_eq!(image["color_type_preserved"], true);
+    assert_eq!(image["metadata_policy"], "reject_nonessential_chunks");
+    assert_eq!(image["sanitized"], false);
+    assert!(image["bytes_saved"].as_i64().unwrap() >= 0);
+    assert!(
+        std::fs::read(dir.path().join("optimized.png"))
+            .unwrap()
+            .len()
+            <= SAMPLE.len()
+    );
+    for flag in [["--effort", "7"], ["--quality", "80"]] {
+        let mut invalid = args.to_vec();
+        invalid.extend(flag);
+        let rejected = run(dir.path(), &invalid);
+        assert!(!rejected.status.success());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }

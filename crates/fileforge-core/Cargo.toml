@@ -6,9 +6,10 @@ publish.workspace = true
 
 [features]
 default = []
-image-processing = ["dep:image"]
+image-processing = ["dep:image", "dep:oxipng"]
 
 [dependencies]
+oxipng = { version = "=10.2.1", optional = true, default-features = false }
 image = { version = "=0.25.8", optional = true, default-features = false, features = ["png"] }
 serde.workspace = true
 libc.workspace = true

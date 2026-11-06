@@ -225,3 +225,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ## 可选 PNG CLI 候选（默认关闭）
 
 独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。仅限无 metadata 的静态 8-bit RGB/RGBA PNG；格式必须显式指定，变换输出复用既有不覆盖发布。无 JPEG/缩放支持，不保证压缩后变小。命令、限额、依赖及验证范围见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)。
+
+### PNG 无损体积优化候选
+
+可选 `image-processing` 的 `image optimize` 使用 oxipng，在保持全部 RGB/RGBA 样本和颜色类型的前提下尝试减小 PNG；成功输出保证不增大，未节省时原样返回。`--effort 0..6` 控制计算投入，不是画质。沿用严格 PNG 子集、显式路径和不覆盖发布；只有软超时，没有硬内存/时间隔离。详见 [PNG 优化契约](docs/png-optimization.md)。

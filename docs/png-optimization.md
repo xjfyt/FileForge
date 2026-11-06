@@ -1,0 +1,34 @@
+# PNG 无损体积优化（候选）
+
+可选 `image-processing` feature 新增 `image optimize`，使用 oxipng 10.2.1，与 rimage 0.14 的 PNG 后端相同；并未引入 rimage CLI 或多格式解码器。
+
+```sh
+cargo run --features image-processing -p fileforge-cli -- --root ./inputs --json image optimize sample.png --format png --output-root ./outputs --output optimized.png --effort 2
+```
+
+输出目录必须已存在；沿用现有显式输入格式、路径 Policy、单叶文件名与原子 no-replace 发布。不会覆盖源文件，也不会把二进制图片输出到 stdout。默认不编译图片处理。
+
+## 契约
+
+- 仅静态、非交错、无附加元数据的 8-bit RGB/RGBA PNG，IHDR/IDAT/IEND only；其他块继续拒绝，不静默删除。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
+- `reencode` 保留像素但可能增大；`optimize` 尝试减少字节，候选通过验证后只有严格更小时才使用，否则返回原始字节，因此成功输出不大于输入。不保证一定节省、固定压缩率或全局最优。
+- `--effort 0..6` 默认 2，是计算投入，不是质量。无 `--quality`；不量化、不改尺寸、不缩位深、不转调色板/灰度、不去 alpha，也不改 alpha=0 下的 RGB。
+- 优化候选重新通过结构准入、解码及颜色类型和完整像素逐字节比较，包括隐藏 RGB。优化后 PNG 仍能被同一严格处理流程接受。
+- 回执提供 `optimization` 后端/版本/effort/软超时与不增大声明，以及 `changed`、`output_matches_expected_pixels`、`expected_pixels_source`、`color_type_preserved`、`metadata_policy`、bytes_saved、输出 SHA256。其他操作不附带 `optimization`。
+- 像素验证字段的对比对象必须结合 `expected_pixels_source` 阅读：reencode/optimize 为 `input_stored_samples`，表示与输入原始存储像素相等；rotate/crop 为 `transformed_stored_samples`，仅表示与旋转/裁剪后的预期像素相等，**不表示输出与原图逐像素相同**。裁剪仍丢弃选区外像素，旋转仍改变像素位置；`output_matches_expected_pixels=true` 是输出编码/解码验证，不是“操作未改变原图”的声明。
+- `sanitized=false`。像素或透明 RGB 中仍可能含私密信息；没有隐私擦除、颜色管理、OCR 或安全扫描。拒绝 metadata 不等于清理任意图片隐私。
+
+## 资源边界
+
+oxipng 配置按像素布局限制 IDAT 最大解压大小；禁用默认 binary/parallel/zopfli features。5 秒 timeout 是合作式软超时：只跳过后续优化，不能中断正在执行的编码。后端仍会分配完整输出 Vec 与内部 buffer，最终长度检查并不限制这些分配。**无硬进程内存、硬墙钟超时或隔离保证**；不能将 BoundedWriter 或 max_decompressed_size 宣称为总进程内存限制。需要硬限制时必须另加受限工作进程。
+
+## 验证范围
+
+普通合成 RGB/RGBA 样本覆盖 effort 0/2/6、零/部分透明度、完整隐藏 RGB 保留、可再次处理、再次优化不增大及原样回退；CLI 检查真实文件发布、回执、已有文件不覆盖和 effort/quality 参数契约。只验证 PNG，不运行异常 ZIP/PDF 样本，也不代表跨平台原生发布验收。
+
+```sh
+cargo test -p fileforge-core --features image-processing image_processing::tests --locked --target-dir target/optimize-tests
+cargo test -p fileforge-cli --features image-processing --test png_processing --test png_discovery --locked --target-dir target/optimize-tests
+```
+
+依赖记录：oxipng 10.2.1（MIT），锁定 Cargo.lock；选择直接后端是为了重用现有安全入口并避免额外 codec/像素转换，不以许可证限制用户功能。rimage 包装仍可作为未来多格式路线单独评估。

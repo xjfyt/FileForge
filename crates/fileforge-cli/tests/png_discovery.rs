@@ -11,6 +11,16 @@ fn png_capability_matches_compiled_feature() {
         value["png_processing"]["available"],
         cfg!(feature = "image-processing")
     );
+    let png = &value["png_processing"];
+    assert!(png["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|op| op == "optimize"));
+    assert_eq!(png["optimization"]["backend"], "oxipng");
+    assert_eq!(png["optimization"]["no_larger_than_input"], true);
+    assert_eq!(png["optimization"]["quality_parameter"], false);
+    assert_eq!(png["optimization"]["hard_memory_or_time_bound"], false);
     let help = Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .args(["image", "--help"])
         .output()

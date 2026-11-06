@@ -37,6 +37,15 @@ pub(super) enum Command {
         #[command(flatten)]
         output: Output,
     },
+    /// Lossless optimization, never larger; effort controls computation, not quality.
+    Optimize {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        output: Output,
+        #[arg(long, default_value_t = 2, value_parser=clap::value_parser!(u8).range(0..=6))]
+        effort: u8,
+    },
     /// Clockwise rotation of stored pixels, including alpha and hidden RGB.
     Rotate {
         #[command(flatten)]
@@ -96,6 +105,16 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
         Command::Reencode { input, output } => {
             (input, output, png::Operation::Reencode, "reencode")
         }
+        Command::Optimize {
+            input,
+            output,
+            effort,
+        } => (
+            input,
+            output,
+            png::Operation::Optimize { effort },
+            "optimize",
+        ),
         Command::Rotate {
             input,
             output,

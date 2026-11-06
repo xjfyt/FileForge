@@ -8,6 +8,11 @@ use serde::Serialize;
 use std::io::{self, Cursor, Read, Write};
 use std::path::Path;
 
+/// Cooperative optimization deadline, not a hard wall-clock bound.
+pub const OPTIMIZE_SOFT_TIMEOUT_SECONDS: u64 = 5;
+pub const MAX_OPTIMIZE_EFFORT: u8 = 6;
+pub const OPTIMIZER_VERSION: &str = "10.2.1";
+
 pub const MAX_SIDE: u32 = 4096;
 pub const MAX_PIXELS: u64 = 4 * 1024 * 1024;
 // Keep encoded output within the same byte ceiling as admitted PNG input.
@@ -17,6 +22,9 @@ pub const MAX_OUTPUT_BYTES: usize = embedded_image::MAX_IMAGE_BYTES;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operation {
     Reencode,
+    Optimize {
+        effort: u8,
+    },
     Rotate90,
     Rotate180,
     Rotate270,
@@ -41,7 +49,25 @@ pub struct Metadata {
     pub image_decoded: bool,
     pub alpha_preserved: bool,
     pub sanitized: bool,
+    /// Output decoding equals the pixels identified by expected_pixels_source.
+    /// Rotation/crop compare with transformed pixels, not the original image.
+    pub output_matches_expected_pixels: bool,
+    pub expected_pixels_source: &'static str,
+    pub color_type_preserved: bool,
+    pub changed: bool,
+    pub metadata_policy: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub optimization: Option<OptimizationMetadata>,
     pub warning: &'static str,
+}
+#[derive(Debug, Serialize)]
+pub struct OptimizationMetadata {
+    pub backend: &'static str,
+    pub backend_version: &'static str,
+    pub effort: u8,
+    pub no_larger_than_input: bool,
+    pub soft_timeout_seconds: u64,
+    pub hard_memory_or_time_bound: bool,
 }
 pub struct Processed {
     pub metadata: Metadata,
@@ -156,7 +182,7 @@ fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error> {
     })
 }
 fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
-    if matches!(operation, Operation::Reencode) {
+    if matches!(operation, Operation::Reencode | Operation::Optimize { .. }) {
         return Ok(src);
     }
     let (width, height) = match operation {
@@ -193,7 +219,7 @@ fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
                 Operation::Crop {
                     x: left, y: top, ..
                 } => (left + x, top + y),
-                Operation::Reencode => (x, y),
+                Operation::Reencode | Operation::Optimize { .. } => (x, y),
             };
             let from = (sy as usize * src.width as usize + sx as usize) * src.channels;
             let to = (y as usize * width as usize + x as usize) * src.channels;
@@ -233,29 +259,104 @@ impl Write for BoundedWriter {
         Ok(())
     }
 }
-fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error> {
-    let original = admit(input)?;
-    let pixels = transform(decode(input, original)?, operation)?;
-    let mut output = BoundedWriter {
-        bytes: Vec::new(),
-        limit: MAX_OUTPUT_BYTES,
-        exceeded: false,
-    };
-    let encoded =
-        PngEncoder::new_with_quality(&mut output, CompressionType::Best, FilterType::Adaptive)
-            .write_image(
-                &pixels.bytes,
-                pixels.width,
-                pixels.height,
-                pixels.color.into(),
-            );
-    if output.exceeded {
+fn optimize(input: &[u8], pixels: &Pixels, effort: u8) -> Result<Vec<u8>, Error> {
+    let mut options = oxipng::Options::from_preset(effort);
+    // Keep the existing RGB/RGBA 8-bit input/output subset and all stored samples,
+    // including RGB under zero alpha. No quantization or metadata stripping.
+    options.fix_errors = false;
+    options.force = false;
+    options.interlace = Some(false);
+    options.optimize_alpha = false;
+    options.scale_16 = false;
+    options.bit_depth_reduction = false;
+    options.color_type_reduction = false;
+    options.palette_reduction = false;
+    options.grayscale_reduction = false;
+    options.strip = oxipng::StripChunks::None;
+    options.max_decompressed_size = Some(
+        (pixels.width as usize)
+            .checked_mul(pixels.channels)
+            .and_then(|n| n.checked_add(1))
+            .and_then(|n| n.checked_mul(pixels.height as usize))
+            .ok_or_else(budget)?,
+    );
+    options.timeout = Some(std::time::Duration::from_secs(
+        OPTIMIZE_SOFT_TIMEOUT_SECONDS,
+    ));
+    // This API allocates internal buffers and a complete output Vec. The size
+    // check below is NOT an allocator/process-memory cap. Its timeout only skips
+    // further optimization work, and cannot interrupt a running codec call.
+    let candidate = oxipng::optimize_from_memory(input, &options).map_err(|_| {
+        failure(
+            "png_optimization_failed",
+            "PNG optimizer failed; no result produced",
+            2,
+        )
+    })?;
+    if candidate.len() > MAX_OUTPUT_BYTES {
         return Err(budget());
     }
-    encoded.map_err(codec)?;
+    // Validate even candidates that will be discarded by the no-growth rule.
+    let expected = (pixels.width, pixels.height);
+    if admit(&candidate)? != expected {
+        return Err(failure(
+            "png_roundtrip_failed",
+            "Optimized dimensions changed",
+            1,
+        ));
+    }
+    let check = decode(&candidate, expected)?;
+    if check.color != pixels.color || check.bytes != pixels.bytes {
+        return Err(failure(
+            "png_roundtrip_failed",
+            "Optimized stored samples changed",
+            1,
+        ));
+    }
+    if candidate.len() < input.len() {
+        Ok(candidate)
+    } else {
+        let mut original = allocate(input.len())?;
+        original.copy_from_slice(input);
+        Ok(original)
+    }
+}
+
+fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error> {
+    if matches!(operation, Operation::Optimize { effort } if effort > MAX_OPTIMIZE_EFFORT) {
+        return Err(failure(
+            "invalid_image_effort",
+            "PNG optimization effort must be 0 through 6",
+            2,
+        ));
+    }
+    let original = admit(input)?;
+    let pixels = transform(decode(input, original)?, operation)?;
+    let output = if let Operation::Optimize { effort } = operation {
+        optimize(input, &pixels, effort)?
+    } else {
+        let mut output = BoundedWriter {
+            bytes: Vec::new(),
+            limit: MAX_OUTPUT_BYTES,
+            exceeded: false,
+        };
+        let encoded =
+            PngEncoder::new_with_quality(&mut output, CompressionType::Best, FilterType::Adaptive)
+                .write_image(
+                    &pixels.bytes,
+                    pixels.width,
+                    pixels.height,
+                    pixels.color.into(),
+                );
+        if output.exceeded {
+            return Err(budget());
+        }
+        encoded.map_err(codec)?;
+        output.bytes
+    };
     // Re-decode produced bytes and compare every retained channel, including alpha
     // and RGB underneath alpha=0. This is not privacy scrubbing or a security scan.
-    let check = decode(&output.bytes, (pixels.width, pixels.height))?;
+    let check = decode(&output, (pixels.width, pixels.height))?;
     if check.color != pixels.color || check.bytes != pixels.bytes {
         return Err(failure(
             "png_roundtrip_failed",
@@ -264,17 +365,47 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
         ));
     }
     let metadata = Metadata {
-        format: "png", input_width: original.0, input_height: original.1,
-        output_width: pixels.width, output_height: pixels.height,
-        input_bytes: input.len(), output_bytes: output.bytes.len(),
-        bytes_saved: input.len() as i64 - output.bytes.len() as i64,
-        output_sha256: crate::sha256_bytes(&output.bytes), image_decoded: true,
-        alpha_preserved: true, sanitized: false,
-        warning: "Candidate PNG-only processing; output may be larger. Stored pixel samples are preserved except discarded crop pixels. No color management, privacy scrubbing, time limit or hard process-memory bound. Pixel content and RGB under transparent alpha may contain private information.",
+        format: "png",
+        input_width: original.0,
+        input_height: original.1,
+        output_width: pixels.width,
+        output_height: pixels.height,
+        input_bytes: input.len(),
+        output_bytes: output.len(),
+        bytes_saved: input.len() as i64 - output.len() as i64,
+        output_sha256: crate::sha256_bytes(&output),
+        image_decoded: true,
+        alpha_preserved: true,
+        sanitized: false,
+        output_matches_expected_pixels: true,
+        expected_pixels_source: match operation {
+            Operation::Reencode | Operation::Optimize { .. } => "input_stored_samples",
+            _ => "transformed_stored_samples",
+        },
+        color_type_preserved: true,
+        changed: output != input,
+        metadata_policy: "reject_nonessential_chunks",
+        optimization: if let Operation::Optimize { effort } = operation {
+            Some(OptimizationMetadata {
+                backend: "oxipng",
+                backend_version: OPTIMIZER_VERSION,
+                effort,
+                no_larger_than_input: true,
+                soft_timeout_seconds: OPTIMIZE_SOFT_TIMEOUT_SECONDS,
+                hard_memory_or_time_bound: false,
+            })
+        } else {
+            None
+        },
+        warning: if matches!(operation, Operation::Optimize { .. }) {
+            "PNG optimization preserves all stored samples and color type; output is never larger, but savings are not guaranteed. Metadata outside IHDR/IDAT/IEND is rejected. Soft optimization timeout only; no hard process-memory or time bound. Not privacy scrubbing or color management; hidden RGB may contain private information."
+        } else {
+            "Candidate PNG-only processing; output may be larger. Stored pixel samples are preserved except discarded crop pixels. No color management, privacy scrubbing, time limit or hard process-memory bound. Pixel content and RGB under transparent alpha may contain private information."
+        },
     };
     Ok(Processed {
         metadata,
-        bytes: output.bytes,
+        bytes: output,
     })
 }
 /// Explicit PNG-only route. Opens once under Policy and never publishes files.
@@ -392,6 +523,109 @@ mod tests {
         )
         .unwrap();
         d.bytes.iter().step_by(4).copied().collect()
+    }
+    #[test]
+    fn ordinary_optimization_preserves_rgb_rgba_and_hidden_samples() {
+        for color in [ColorType::Rgb8, ColorType::Rgba8] {
+            let mut pixels = Vec::new();
+            for y in 0..32u8 {
+                for x in 0..64u8 {
+                    pixels.extend_from_slice(&[x, y, x.wrapping_mul(y)]);
+                    if color == ColorType::Rgba8 {
+                        pixels.push(if x < 32 { 0 } else { 128 });
+                    }
+                }
+            }
+            let mut input = Vec::new();
+            PngEncoder::new_with_quality(&mut input, CompressionType::Fast, FilterType::Adaptive)
+                .write_image(&pixels, 64, 32, color.into())
+                .unwrap();
+            for effort in [0, 2, 6] {
+                let out = process_bytes(&input, Operation::Optimize { effort }).unwrap();
+                assert!(out.bytes.len() <= input.len());
+                assert!(out.metadata.bytes_saved >= 0);
+                assert_eq!(out.metadata.changed, out.bytes != input);
+                assert_eq!(admit(&out.bytes).unwrap(), (64, 32));
+                let decoded = decode(&out.bytes, (64, 32)).unwrap();
+                assert_eq!(decoded.bytes, pixels);
+                assert_eq!(decoded.color, color);
+                assert!(out.metadata.output_matches_expected_pixels);
+                assert_eq!(out.metadata.expected_pixels_source, "input_stored_samples");
+                assert!(out.metadata.color_type_preserved);
+                assert!(!out.metadata.sanitized);
+                let optimization = out.metadata.optimization.as_ref().unwrap();
+                assert_eq!(optimization.effort, effort);
+                assert!(optimization.no_larger_than_input);
+                assert!(!optimization.hard_memory_or_time_bound);
+                assert_eq!(out.metadata.output_sha256, crate::sha256_bytes(&out.bytes));
+                let again = process_bytes(&out.bytes, Operation::Optimize { effort }).unwrap();
+                assert!(again.bytes.len() <= out.bytes.len());
+                assert_eq!(decode(&again.bytes, (64, 32)).unwrap().bytes, pixels);
+                if again.bytes.len() == out.bytes.len() {
+                    assert_eq!(again.bytes, out.bytes);
+                    assert!(!again.metadata.changed);
+                }
+            }
+        }
+    }
+    #[test]
+    fn ordinary_pixel_verification_reports_the_actual_comparison_reference() {
+        let input = sample();
+        let original = decode(&input, (2, 3)).unwrap();
+        for operation in [
+            Operation::Reencode,
+            Operation::Optimize { effort: 2 },
+            Operation::Rotate90,
+            Operation::Rotate180,
+            Operation::Rotate270,
+            Operation::Crop {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 2,
+            },
+        ] {
+            let out = process_bytes(&input, operation).unwrap();
+            assert!(out.metadata.output_matches_expected_pixels);
+            let expected = transform(decode(&input, (2, 3)).unwrap(), operation).unwrap();
+            let actual = decode(&out.bytes, (expected.width, expected.height)).unwrap();
+            assert_eq!(actual.bytes, expected.bytes);
+            let identity = matches!(operation, Operation::Reencode | Operation::Optimize { .. });
+            assert_eq!(
+                out.metadata.expected_pixels_source,
+                if identity {
+                    "input_stored_samples"
+                } else {
+                    "transformed_stored_samples"
+                }
+            );
+            if identity {
+                assert_eq!(actual.bytes, original.bytes);
+            } else {
+                // This ordinary asymmetric fixture proves a successful pixel
+                // verification does not assert equality with the input image.
+                assert_ne!(actual.bytes, original.bytes);
+            }
+        }
+    }
+    #[test]
+    fn ordinary_tiny_optimization_never_grows_and_validates_effort() {
+        let input = sample();
+        let first = process_bytes(&input, Operation::Optimize { effort: 2 }).unwrap();
+        let second = process_bytes(&first.bytes, Operation::Optimize { effort: 2 }).unwrap();
+        assert!(first.bytes.len() <= input.len());
+        assert_eq!(first.bytes, second.bytes);
+        assert!(!second.metadata.changed);
+        assert_eq!(second.metadata.bytes_saved, 0);
+        assert_eq!(
+            process_bytes(&input, Operation::Optimize { effort: 7 })
+                .err()
+                .unwrap()
+                .code,
+            "invalid_image_effort"
+        );
+        let reencoded = process_bytes(&input, Operation::Reencode).unwrap();
+        assert!(reencoded.metadata.optimization.is_none());
     }
     #[test]
     fn ordinary_reencode_preserves_all_channels() {
