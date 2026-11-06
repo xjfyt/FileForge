@@ -1,4 +1,10 @@
-#![cfg(all(feature = "image-processing", target_os = "linux"))]
+#![cfg(all(
+    feature = "image-processing",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+// Ordinary trusted fixtures: require successful publication on the native
+// supported filesystem. Never skip unsupported output or treat refusal as pass.
+
 use fileforge_core::{image_processing as png, Policy};
 use std::{
     path::Path,

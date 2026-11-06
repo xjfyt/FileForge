@@ -1,0 +1,111 @@
+name: Image feature tests (no distribution)
+
+on:
+  push:
+    tags:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Test-only discovery. No release build, archive, upload, or distribution gate changes.
+# Six native targets exercise the full combination; Linux covers the remaining
+# feature boundaries to avoid a 6 x 6 matrix. This is not minimum-OS validation.
+jobs:
+  image-features:
+    name: Image tests ${{ matrix.target }} (${{ matrix.flavor }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: ARM64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: X64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: ARM64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            arch: X64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: ARM64
+            flavor: native-webp-mcp
+            features: fileforge-cli/native-webp,fileforge-cli/mcp
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: default
+            features: ""
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: mcp
+            features: fileforge-cli/mcp
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: image-processing
+            features: fileforge-cli/image-processing
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: native-webp
+            features: fileforge-cli/native-webp
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            arch: X64
+            flavor: image-processing-mcp
+            features: fileforge-cli/image-processing,fileforge-cli/mcp
+    env:
+      RUST_VERSION: 1.98.1
+      TARGET: ${{ matrix.target }}
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      FEATURES: ${{ matrix.features }}
+      # Existing output contracts: supported Linux FS, local NTFS, or private APFS.
+      FILEFORGE_REQUIRE_ATOMIC_OUTPUT: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require native architecture and install pinned Rust
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          rustup toolchain install "$RUST_VERSION-$TARGET" --profile minimal
+          rustup default "$RUST_VERSION-$TARGET"
+          rustc -vV
+      - name: Test feature discovery, ordinary images, and MCP contracts
+        run: |
+          set -euo pipefail
+          feature_args=()
+          if [[ -n "$FEATURES" ]]; then
+            feature_args=(--features "$FEATURES")
+          fi
+          # The CLI and all its tests share one explicit feature selection.
+          cargo test -p fileforge-cli --locked --target "$TARGET" "${feature_args[@]}" \
+            --test png_discovery --test jpeg_discovery --test webp_discovery \
+            --test png_processing --test jpeg_processing --test webp_processing --test mcp
+          if [[ "$FEATURES" == *fileforge-cli/mcp* ]]; then
+            cargo test -p fileforge-mcp -p fileforge-cli --lib --locked --target "$TARGET" "${feature_args[@]}"
+          fi
