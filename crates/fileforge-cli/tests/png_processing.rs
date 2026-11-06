@@ -325,7 +325,10 @@ fn optimize_receipt_and_argument_contract() {
     assert_eq!(image["output_matches_expected_pixels"], true);
     assert_eq!(image["expected_pixels_source"], "input_stored_samples");
     assert_eq!(image["color_type_preserved"], true);
-    assert_eq!(image["metadata_policy"], "reject_nonessential_chunks");
+    assert_eq!(
+        image["metadata_policy"],
+        "preserve_color_text_and_density_swap_density_axes_on_quarter_turn_no_privacy_cleanup"
+    );
     assert_eq!(image["sanitized"], false);
     assert!(image["bytes_saved"].as_i64().unwrap() >= 0);
     assert!(
@@ -422,4 +425,45 @@ fn ordinary_resize_contract_and_noop() {
         "unsupported_jpeg_operation"
     );
     assert!(!dir.path().join("jpeg.png").exists());
+}
+
+#[test]
+fn ordinary_png_human_output_discloses_retained_text_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let info = run(
+        dir.path(),
+        &["image", "info", "input.png", "--format", "png"],
+    );
+    assert!(info.status.success());
+    assert!(String::from_utf8_lossy(&info.stdout)
+        .contains("tEXt metadata is retained by processing and may contain private information"));
+    for (i, op, args) in [
+        (0, "reencode", vec![]),
+        (1, "rotate", vec!["--degrees", "90"]),
+        (
+            2,
+            "crop",
+            vec!["--x", "0", "--y", "0", "--width", "1", "--height", "1"],
+        ),
+        (3, "resize", vec!["--max-width", "1", "--max-height", "1"]),
+    ] {
+        let target = format!("warning-{i}.png");
+        let mut command = vec!["image", op, "input.png", "--format", "png"];
+        command.extend(args);
+        command.extend([
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            &target,
+        ]);
+        let output = run(dir.path(), &command);
+        assert!(output.status.success(), "{:?}", output);
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains("tEXt metadata is retained and may contain private information"),
+            "{:?}",
+            output
+        );
+    }
 }

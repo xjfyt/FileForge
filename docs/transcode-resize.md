@@ -53,7 +53,7 @@ ICC conversion, alpha-compositing and encoder loss information.
   to the resized target, not to dimensions that will be discarded.
 - No `--allow-upscale` in transcode. Zero/incomplete bounds, algorithm without
   bounds, unsupported modes and mismatched codec options fail explicitly.
-- Existing metadata refusals remain: animated/tagged WebP, PNG ancillary chunks,
+- Existing metadata refusals remain: animated/tagged WebP, PNG ancillary chunks on image transcode PNG→PNG/JPEG/WebP routes,
   complex ICC, unsupported JPEG color metadata, and physical density/aspect that
   the selected target subset cannot preserve are not silently discarded.
   Supported JPEG EXIF/comments are stripped with the existing explicit warning;

@@ -10,13 +10,13 @@ cargo run --features image-processing -p fileforge-cli -- --root ./inputs --json
 
 ## 契约
 
-- 仅静态、非交错、无附加元数据的 8-bit RGB/RGBA PNG，IHDR/IDAT/IEND only；其他块继续拒绝，不静默删除。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
+- 仅静态、非交错 8-bit RGB/RGBA PNG；现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，有 sRGB 时颜色伴随声明必须一致。其他块仍拒绝，不静默删除。详见 [metadata 兼容契约](png-metadata-compatibility.md)。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
 - `reencode` 保留像素但可能增大；`optimize` 尝试减少字节，候选通过验证后只有严格更小时才使用，否则返回原始字节，因此成功输出不大于输入。不保证一定节省、固定压缩率或全局最优。
 - `--effort 0..6` 默认 2，是计算投入，不是质量。无 `--quality`；不量化、不改尺寸、不缩位深、不转调色板/灰度、不去 alpha，也不改 alpha=0 下的 RGB。
 - 优化候选重新通过结构准入、解码及颜色类型和完整像素逐字节比较，包括隐藏 RGB。优化后 PNG 仍能被同一严格处理流程接受。
 - 回执提供 `optimization` 后端/版本/effort/软超时与不增大声明，以及 `changed`、`output_matches_expected_pixels`、`expected_pixels_source`、`color_type_preserved`、`metadata_policy`、bytes_saved、输出 SHA256。其他操作不附带 `optimization`。
 - 像素验证字段的对比对象必须结合 `expected_pixels_source` 阅读：reencode/optimize 为 `input_stored_samples`，表示与输入原始存储像素相等；rotate/crop 为 `transformed_stored_samples`，仅表示与旋转/裁剪后的预期像素相等，**不表示输出与原图逐像素相同**。裁剪仍丢弃选区外像素，旋转仍改变像素位置；`output_matches_expected_pixels=true` 是输出编码/解码验证，不是“操作未改变原图”的声明。
-- `sanitized=false`。像素或透明 RGB 中仍可能含私密信息；没有隐私擦除、颜色管理、OCR 或安全扫描。拒绝 metadata 不等于清理任意图片隐私。
+- `sanitized=false`。保留的 tEXt、像素或透明 RGB 中仍可能含私密信息；没有隐私擦除、ICC 色彩管理、OCR 或安全扫描。保留受支持 metadata、拒绝其他 metadata 均不等于隐私清理。
 
 ## 资源边界
 

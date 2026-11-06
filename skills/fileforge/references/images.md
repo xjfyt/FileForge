@@ -22,7 +22,11 @@ Use explicit formats, relative input paths under an authorized `--root`, an exis
 
 ## PNG transforms
 
-These commands accept only static, non-interlaced, metadata-free 8-bit RGB/RGBA PNG (IHDR/IDAT/IEND). They refuse palette/grayscale/16-bit, animation and ancillary metadata, including ICC, gamma and sRGB markers; they do not silently strip it.
+PNG info/reencode/optimize/rotate/crop/resize accept static, non-interlaced 8-bit RGB/RGBA with a bounded ancillary subset: sRGB, gAMA, cHRM, pHYs and tEXt. They retain these fields rather than silently stripping them. Palette/grayscale/16-bit, interlacing, tRNS, animation, ICC (iCCP), EXIF (eXIf), compressed/international text (zTXt/iTXt) and unknown chunks remain refused. image transcode PNG→PNG/JPEG/WebP still requires the strict metadata-free source subset, including when transcode resize bounds are supplied; This includes PNG→PNG via image transcode; use image reencode for metadata-preserving PNG reencoding. Acceptance by PNG-only info/transforms does not imply transcode acceptance.
+
+Read the actual binary's capabilities/help and [PNG metadata contract](../../../docs/png-metadata-compatibility.md), since older image builds can still refuse these fields. Color tags are preserved byte-for-byte, without ICC conversion or a promise of identical appearance across viewers. With sRGB present, gAMA/cHRM companions must match canonical sRGB values; conflicting declarations fail. A dimension-changing Lanczos3 resize requires sRGB or untagged assumed-sRGB input. gAMA/cHRM-only input, even gamma 45455, is refused for actual Lanczos3 resampling; nearest, no-op resize and non-resampling operations remain available. Do not silently change algorithms to bypass that refusal.
+
+Retained tEXt may include author/location/private strings: warn before sharing, and do not call any operation a privacy scrubber. Pixels and hidden RGB may also be private. pHYs density is retained; 90/270-degree rotation swaps X/Y density, while crop/resize preserve density and therefore change physical extent. Metadata after IDAT may move before IDAT during reencoding while retaining its bytes and relative metadata order. Existing 1 MiB metadata, 4096-chunk, 8 MiB input/output, 4096-side and 4,194,304-pixel limits remain. Optimize retains metadata and its no-growth fallback.
 
 ```sh
 fileforge --root ./inputs --json image info graphic.png --format png
@@ -35,7 +39,7 @@ fileforge --root ./inputs --json image crop graphic.png --format png --x 0 --y 0
 
 The crop rectangle must fit the actual input. Rotation is clockwise 90/180/270 degrees. Reencode/rotate/crop preserve the selected stored samples including hidden RGB; crop discards outside pixels. Only optimize promises output no larger than input, using original bytes if no saving is found; effort is 0..6, not image quality. Other output can grow.
 
-Resize fits inside both required positive bounds, defaults to no upscaling and Lanczos3; choose `--allow-upscale` or `--algorithm nearest` explicitly. Changed-size Lanczos3 assumes untagged sRGB, uses linear-light premultiplied alpha and can clear hidden RGB where alpha quantizes to zero. Nearest copies selected stored samples. No-op resize preserves every sample but reencodes bytes. Resampling is lossy, not a privacy cleanup, color-profile validation or visual-quality guarantee. These transforms do not accept JPEG/WebP, even if a shared help enum lists those formats.
+Resize fits inside both required positive bounds, defaults to no upscaling and Lanczos3; choose `--allow-upscale` or `--algorithm nearest` explicitly. Changed-size Lanczos3 uses explicit sRGB or assumes sRGB for untagged input, uses linear-light premultiplied alpha and can clear hidden RGB where alpha quantizes to zero. Nearest copies selected stored samples. No-op resize preserves every sample but reencodes bytes. Resampling is lossy, not a privacy cleanup, color-profile validation or visual-quality guarantee. These transforms do not accept JPEG/WebP, even if a shared help enum lists those formats.
 
 ## JPEG processing
 
@@ -59,7 +63,7 @@ No new conversion flag is required: supported ICC JPEGs use the same `image info
 
 The supported profile takes precedence over EXIF sRGB. EXIF ColorSpace Uncalibrated (65535) is accepted only with a supported ICC; other unsupported declarations still fail. Transcode uses relative-colorimetric conversion to sRGB, without black-point compensation, before orientation/encoding. Out-of-gamut colors clip and 8-bit rounding can change samples. Untagged input is only assumed sRGB, not proven sRGB. `info` remains read-only; it does not rewrite the source.
 
-After ICC conversion, JPEG output embeds a new canonical sRGB ICC profile, not the original private profile. PNG/WebP output is untagged sRGB to retain the existing metadata-free subset: downstream consumers must interpret it as sRGB. If explicit color tags are required, use JPEG or a full color-managed editor. This does not add PNG/WebP input ICC support; those profiles are still refused, not discarded.
+After ICC conversion, JPEG output embeds a new canonical sRGB ICC profile, not the original private profile. JPEG-derived PNG/WebP output remains untagged sRGB under the transcode output policy: downstream consumers must interpret it as sRGB. If explicit color tags are required, use JPEG or a full color-managed editor. This does not add PNG/WebP input ICC support; those profiles are still refused, not discarded.
 
 Read `icc_converted_to_srgb`, `output_color_space` and the color-conversion loss diagnostic. `lossy` describes encoding only: PNG or lossless WebP may report false even though gamut clipping/rounding changed samples. Their lossless readback preserves post-conversion samples (and post-resampling samples when resize is requested). Original ICC, EXIF/private fields and comments are removed as specified, but private pixels can remain; neither conversion nor metadata removal is sanitization.
 
@@ -104,12 +108,12 @@ With resize bounds present, the actual output must be ≤4,194,304 pixels and �
 
 Full source decoding is still performed. A dimension-changing Lanczos3 resize additionally needs floating-point filter buffers; nearest and no-op fits do not need those buffers. The current lazy linear-light source view avoids materializing a full RGBA32F source (formerly 192 MiB for 12MP); intermediate and output float buffers remain. A separate historical Linux x86_64 core-harness comparison of retained release/image-processing executables measured a synthetic 4096×3072 JPEG→1280×960 PNG at 121,748 KiB peak RSS (about 119 MiB), versus 281,248 KiB (about 275 MiB) for its baseline. Those maxima cover three alternating repetitions and exclude successful CLI publication. The older approximately 276 MiB CLI result used a different measurement scope and is not the current memory requirement or a directly interchangeable baseline. These are not fresh builds of the current commit, measurements of this invocation, camera-photo quality tests or memory ceilings. See [the measurement scope](../../../experiments/resize-memory.md). Source-admission estimates are not full-pipeline hard limits. Budget concurrency accordingly; no hard RSS/time isolation is provided.
 
-ICC/metadata rules above are unchanged: supported JPEG ICC is converted, complex ICC and PNG/WebP input tags remain refused, and transformed PNG/WebP outputs remain untagged sRGB. Existing no-overwrite receipts, unknown-outcome reconciliation and read-only MCP scope also remain unchanged. See [the cross-format resize contract](../../../docs/transcode-resize.md).
+ICC/metadata rules above are unchanged: supported JPEG ICC is converted, complex ICC and WebP input tags remain refused; image transcode PNG→PNG/JPEG/WebP still refuses ancillary metadata despite the broader PNG-only operations. JPEG-derived PNG/WebP outputs remain untagged sRGB. Existing no-overwrite receipts, unknown-outcome reconciliation and read-only MCP scope also remain unchanged. See [the cross-format resize contract](../../../docs/transcode-resize.md).
 
 ## Exact route budgets and scope
 
 - All routes: 4096 maximum per side, 8 MiB compressed input and encoded output; input also obeys `--max-bytes`. Raising that option does not raise codec caps.
-- PNG inputs/transforms: 4,194,304 pixels. PNG→JPEG/WebP still uses that PNG input cap.
+- PNG inputs/transforms: 4,194,304 pixels. image transcode PNG→PNG/JPEG/WebP still uses that PNG input cap.
 - JPEG inputs and JPEG→PNG/WebP: 12,582,912 pixels. A larger generated PNG may subsequently be refused by PNG info/transforms; output success does not imply all downstream routes accept it.
 - WebP info, WebP→WebP and WebP→JPEG: 12,582,912 pixels. WebP→PNG remains 4,194,304 pixels.
 - Native WebP above 4,194,304 pixels: effort at most 4. Separate encode-work and estimated-working-memory admission apply; there is one encoder call and one verification decode, without automatic retries/fallback.

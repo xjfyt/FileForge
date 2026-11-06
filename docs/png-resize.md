@@ -14,7 +14,7 @@ fileforge --root ./inputs --json image resize sample.png --format png --max-widt
 
 缩放是有损采样，`output_matches_expected_pixels=true` 只确认编码后像素等于生成的重采样缓冲，不是与原图相等或视觉质量认证。实际变尺寸时 `expected_pixels_source=resampled_stored_samples`；no-op 时为 `input_stored_samples`，`resize.coordinate_mapping=identity`、`alpha_policy=preserve_all_input_stored_samples_including_hidden_rgb`，warning 明确未滤波或转色彩空间、所有隐藏 RGB 保留；尺寸变化时 fidelity 为 `resampled_stored_pixels`，losses 为 `resize_resampled_pixels`，不误报 crop。`resize` 包含算法、边界、放大许可、实际是否变尺寸、取整和 alpha 策略。输出可能更大，bytes_saved 可为负。之后可单独 optimize，optimize 本身保持像素与不增大契约。
 
-沿用静态非交错、无元数据 8-bit RGB/RGBA PNG 子集（仅 IHDR/IDAT/IEND），8 MiB 输入/输出上限与 Policy 输入预算。带 ICC/gamma/sRGB 标记、动画等继续拒绝，不静默删除。不做 JPEG resize、ICC 色彩管理、OCR、自动方向修正、图片隐私清理。CLI 沿用 no-replace 输出发布；MCP 不新增写入工具。
+静态非交错 8-bit RGB/RGBA PNG 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，文本可能含私密信息；有 sRGB 时其他颜色声明必须一致。实际 Lanczos3 缩放只接受 sRGB 或未标记的假定 sRGB，gAMA/cHRM-only 即使 gamma=45455 也拒绝；nearest/no-op 或非重采样操作可保留它们。pHYs 保留密度，因此缩放改变物理尺寸。ICC/EXIF、动画、未知块等仍拒绝，不静默删除。8 MiB 输入/输出上限、4MP与 Policy 输入预算不变，详见 [PNG metadata 兼容契约](png-metadata-compatibility.md)。本命令仍是 PNG-only；JPEG/WebP 缩放另走 image transcode，image transcode PNG→PNG/JPEG/WebP 仍拒绝附属 metadata。不做 PNG ICC 色彩管理、OCR、自动方向修正或隐私清理。CLI 沿用 no-replace 输出发布；MCP 不新增写入工具。
 
 浮点 RGBA 转换与可分离滤波需要完整缓冲，滤波器内部还有分配，输入尺寸预算不是硬 RSS 限制。无硬超时/进程隔离。仅局部普通图像测试，不代表 Windows/macOS 原生发布验证。
 

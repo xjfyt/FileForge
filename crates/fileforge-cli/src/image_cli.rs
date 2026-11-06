@@ -287,12 +287,12 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
         Command::Info { input } => {
             return match png::info_png(policy, &input.input) {
                 Ok(info) => {
-                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Stored pixel information only; not privacy scrubbing, color management or a security scan. No hard process-memory or time bound."});
+                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"PNG tEXt metadata is retained by processing and may contain private information. Stored pixel information only; not privacy scrubbing, color management or a security scan. No hard process-memory or time bound."});
                     super::emit(
                         &value,
                         as_json,
                         &format!(
-                            "PNG {}x{}, {} channels, 8-bit; {} input bytes; decoded, not sanitized",
+                            "PNG {}x{}, {} channels, 8-bit; {} input bytes; decoded, not sanitized. PNG tEXt metadata is retained by processing and may contain private information.",
                             info.width, info.height, info.channels, info.input_bytes
                         ),
                     )?;

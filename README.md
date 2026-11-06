@@ -224,7 +224,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ## 可选 PNG CLI 候选（默认关闭）
 
-独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。仅限无 metadata 的静态 8-bit RGB/RGBA PNG；格式必须显式指定，变换输出复用既有不覆盖发布。这是最初 PNG 候选的范围；当前还支持下述 PNG 缩放及 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
+独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。静态、非交错 8-bit RGB/RGBA PNG 的 info/reencode/optimize/rotate/crop/resize 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt；文本可能含私密信息，不是清理工具。ICC/EXIF、动画及未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 仍要求无附属 metadata。详见 [PNG metadata 兼容契约](docs/png-metadata-compatibility.md)。格式必须显式指定，输出仍不覆盖；另支持下述 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
 
 ### PNG 无损体积优化候选
 
