@@ -38,11 +38,25 @@ impl Outcome {
             Self::PublicationUnknown => Some(("output_publication_unknown", "Publication outcome is unknown; the complete destination may exist. Reconcile the destination before any further action. Do not retry or delete the destination based on this result.", 1)),
             Self::Collision => Some(("output_exists", "The destination already exists. It was not overwritten; no new output was published.", 1)),
             Self::InvalidTarget => Some(("invalid_output_path", "Output requires an existing root without parent traversal and a single normal leaf name without separators or NUL. No output was published.", 2)),
-            Self::Unsupported => Some(("output_unsupported", "Experimental output publication is unavailable on this platform or filesystem. No fallback or output was created.", 3)),
+            Self::Unsupported => Some(("output_unsupported", unsupported_message(), 3)),
             Self::IoError => Some(("output_io_error", "Opening, writing, syncing or linking the experimental output failed. No output was published by this operation. Check root/leaf paths, permissions, filesystem and kernel support.", 1)),
         }
     }
 }
+// Keep the advice platform-specific and bounded before any publication attempt.
+// This is guidance, not a claim that every Unsupported error means overlayfs:
+// allowed Linux filesystems still require the kernel's secure publication APIs.
+fn unsupported_message() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        "Experimental output publication is unavailable on this Linux filesystem or kernel. Linux output requires an ext-family, XFS, Btrfs or tmpfs directory with secure atomic publication support; overlayfs, FUSE and network filesystems are deliberately unsupported. Choose an existing output directory on a supported filesystem; tmpfs is temporary, not persistent storage. No fallback or output was created."
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        "Experimental output publication is unavailable on this platform or filesystem. No fallback or output was created."
+    }
+}
+
 fn classify(result: Result<(), PublishError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Published,
@@ -533,6 +547,50 @@ mod tests {
                     }));
                     assert!(!message.contains("No output was published"));
                 }
+            }
+        }
+    }
+    #[test]
+    fn unsupported_output_advice_preserves_status_in_json_and_text() {
+        for as_json in [true, false] {
+            let completion = prepare_and_publish(
+                report(),
+                Some("content"),
+                Value::Null,
+                Path::new("root"),
+                Path::new("out"),
+                100,
+                100_000,
+                |_, _, _| {
+                    Err(PublishError::NotPublished(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "untrusted detail must not enter the diagnostic",
+                    )))
+                },
+            )
+            .unwrap();
+            let value: Value = serde_json::from_slice(&completion.encoded).unwrap();
+            assert_eq!(value["publication"]["state"], "not_published");
+            assert_eq!(value["publication"]["published"], false);
+            assert_eq!(value["publication"]["bytes_published"], 0);
+            assert_eq!(value["outputs"], json!([]));
+            assert_eq!(value["diagnostics"][0]["code"], "output_unsupported");
+            assert_eq!(value["diagnostics"][0]["message"], unsupported_message());
+            let mut emitted = Vec::new();
+            assert_eq!(completion.emit_to(as_json, &mut emitted).unwrap(), 3);
+            let emitted = String::from_utf8(emitted).unwrap();
+            assert!(emitted.contains("No fallback or output was created."));
+            assert!(!emitted.contains("untrusted detail"));
+            #[cfg(target_os = "linux")]
+            {
+                assert!(emitted.contains("overlayfs, FUSE and network filesystems"));
+                assert!(emitted.contains("ext-family, XFS, Btrfs or tmpfs"));
+                assert!(emitted.contains("tmpfs is temporary, not persistent storage"));
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                assert!(!emitted.contains("Linux"));
+                assert!(!emitted.contains("overlayfs"));
             }
         }
     }

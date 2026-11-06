@@ -43,6 +43,16 @@ the kernel, filesystem and security policy must also support `O_TMPFILE`, a secu
 inode-linking route, and file/directory `fsync`. Unsupported operations return errors;
 there is no named temporary-file, copy or overwriting rename fallback.
 
+The CLI keeps `output_unsupported` (exit 3) and `not_published` for these
+refusals. On Linux its message names the supported filesystem families and
+explicitly notes that overlayfs, FUSE and network filesystems are unsupported.
+Choose an existing output directory on ext-family, XFS or Btrfs for persistent
+output. tmpfs can be used for temporary tests but is not persistent storage.
+The message is guidance, not a diagnosis that every refusal is caused by
+overlayfs: an allowed filesystem can still lack required kernel operations.
+Other operating systems retain their existing platform-neutral diagnostic.
+This advice does not add a fallback or relax the filesystem allowlist.
+
 The primary route is `linkat(AT_EMPTY_PATH)`. Linux 6.8 checks
 `CAP_DAC_READ_SEARCH` for this flag
 ([kernel implementation](https://github.com/torvalds/linux/blob/v6.8/fs/namei.c#L4379-L4381));
