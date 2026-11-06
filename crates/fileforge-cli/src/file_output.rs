@@ -221,7 +221,7 @@ where
                 summary.push_str(&format!("\nOutput SHA-256: {digest}"));
             }
         }
-        for field in ["warnings", "diagnostics"] {
+        for field in ["warnings", "losses", "diagnostics"] {
             for diagnostic in value[field].as_array().expect("Report diagnostic array") {
                 summary.push_str(&format!(
                     "\n{}: {}",

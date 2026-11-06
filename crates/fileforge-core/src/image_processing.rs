@@ -1,0 +1,538 @@
+//! Experimental candidate: static, metadata-free 8-bit RGB/RGBA PNG processing.
+//! Core processing never publishes files; optional CLI uses the no-replace publisher. Not a sandbox,
+//! privacy scrubber, color-management implementation, or hard memory/time limit.
+use crate::{embedded_image, Error, Policy};
+use image::codecs::png::{CompressionType, FilterType, PngDecoder, PngEncoder};
+use image::{ColorType, ImageDecoder, ImageEncoder, Limits};
+use serde::Serialize;
+use std::io::{self, Cursor, Read, Write};
+use std::path::Path;
+
+pub const MAX_SIDE: u32 = 4096;
+pub const MAX_PIXELS: u64 = 4 * 1024 * 1024;
+// Keep encoded output within the same byte ceiling as admitted PNG input.
+pub const MAX_OUTPUT_BYTES: usize = embedded_image::MAX_IMAGE_BYTES;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Operation {
+    Reencode,
+    Rotate90,
+    Rotate180,
+    Rotate270,
+    Crop {
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    },
+}
+#[derive(Debug, Serialize)]
+pub struct Metadata {
+    pub format: &'static str,
+    pub input_width: u32,
+    pub input_height: u32,
+    pub output_width: u32,
+    pub output_height: u32,
+    pub input_bytes: usize,
+    pub output_bytes: usize,
+    pub bytes_saved: i64,
+    pub output_sha256: String,
+    pub image_decoded: bool,
+    pub alpha_preserved: bool,
+    pub sanitized: bool,
+    pub warning: &'static str,
+}
+pub struct Processed {
+    pub metadata: Metadata,
+    pub bytes: Vec<u8>,
+}
+fn failure(code: &'static str, message: &str, exit_code: u8) -> Error {
+    Error {
+        code,
+        message: message.into(),
+        exit_code,
+    }
+}
+fn unsupported() -> Error {
+    failure(
+        "unsupported_png_processing",
+        "Only metadata-free static non-interlaced 8-bit RGB/RGBA PNG is admitted",
+        3,
+    )
+}
+fn budget() -> Error {
+    Error::security("PNG processing dimension, input, allocation or output budget exceeded")
+}
+fn codec(error: image::ImageError) -> Error {
+    // Preserve resource-limit classification without exposing opaque messages.
+    match error {
+        image::ImageError::Limits(_) => budget(),
+        image::ImageError::IoError(ref e) if e.kind() == io::ErrorKind::OutOfMemory => budget(),
+        image::ImageError::Unsupported(_) => unsupported(),
+        _ => failure(
+            "png_codec_failed",
+            "PNG codec failed; no result produced",
+            2,
+        ),
+    }
+}
+fn allocate(size: usize) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| budget())?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+fn dimensions(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err(budget());
+    }
+    Ok(())
+}
+fn admit(bytes: &[u8]) -> Result<(u32, u32), Error> {
+    // Full existing structural/CRC pass precedes the narrower chunk walk.
+    let e = embedded_image::check_png(bytes)?;
+    dimensions(e.width, e.height)?;
+    if e.bit_depth != 8 || !matches!(e.color_type, 2 | 6) {
+        return Err(unsupported());
+    }
+    let mut pos = 8;
+    while pos < bytes.len() {
+        let header = bytes.get(pos..pos + 8).ok_or_else(unsupported)?;
+        if !matches!(&header[4..8], b"IHDR" | b"IDAT" | b"IEND") {
+            // Includes text, EXIF/ICC, sRGB/gamma, transparency and animation.
+            // Reject rather than silently stripping interpretation or metadata.
+            return Err(unsupported());
+        }
+        let n = u32::from_be_bytes(header[..4].try_into().map_err(|_| unsupported())?) as usize;
+        pos = pos
+            .checked_add(n)
+            .and_then(|v| v.checked_add(12))
+            .ok_or_else(budget)?;
+    }
+    Ok((e.width, e.height))
+}
+struct Pixels {
+    width: u32,
+    height: u32,
+    channels: usize,
+    color: ColorType,
+    bytes: Vec<u8>,
+}
+fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    // Decoder's allocation limit is BEST EFFORT, not total process memory.
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(codec)?;
+    if decoder.dimensions() != expected || decoder.is_apng().map_err(codec)? {
+        return Err(unsupported());
+    }
+    let color = decoder.color_type();
+    let channels = match color {
+        ColorType::Rgb8 => 3,
+        ColorType::Rgba8 => 4,
+        _ => return Err(unsupported()),
+    };
+    let len = usize::try_from(u64::from(expected.0) * u64::from(expected.1) * channels as u64)
+        .map_err(|_| budget())?;
+    if decoder.total_bytes() != len as u64 {
+        return Err(unsupported());
+    }
+    let mut pixels = allocate(len)?;
+    decoder.read_image(&mut pixels).map_err(codec)?;
+    Ok(Pixels {
+        width: expected.0,
+        height: expected.1,
+        channels,
+        color,
+        bytes: pixels,
+    })
+}
+fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
+    if matches!(operation, Operation::Reencode) {
+        return Ok(src);
+    }
+    let (width, height) = match operation {
+        Operation::Rotate90 | Operation::Rotate270 => (src.height, src.width),
+        Operation::Crop {
+            x,
+            y,
+            width,
+            height,
+        } => {
+            if width == 0
+                || height == 0
+                || x.checked_add(width).is_none_or(|v| v > src.width)
+                || y.checked_add(height).is_none_or(|v| v > src.height)
+            {
+                return Err(failure(
+                    "invalid_image_crop",
+                    "Crop must be a nonempty rectangle inside stored pixels",
+                    2,
+                ));
+            }
+            (width, height)
+        }
+        _ => (src.width, src.height),
+    };
+    dimensions(width, height)?;
+    let mut bytes = allocate(width as usize * height as usize * src.channels)?;
+    for y in 0..height {
+        for x in 0..width {
+            let (sx, sy) = match operation {
+                Operation::Rotate90 => (y, src.height - 1 - x),
+                Operation::Rotate180 => (src.width - 1 - x, src.height - 1 - y),
+                Operation::Rotate270 => (src.width - 1 - y, x),
+                Operation::Crop {
+                    x: left, y: top, ..
+                } => (left + x, top + y),
+                Operation::Reencode => (x, y),
+            };
+            let from = (sy as usize * src.width as usize + sx as usize) * src.channels;
+            let to = (y as usize * width as usize + x as usize) * src.channels;
+            bytes[to..to + src.channels].copy_from_slice(&src.bytes[from..from + src.channels]);
+        }
+    }
+    Ok(Pixels {
+        width,
+        height,
+        channels: src.channels,
+        color: src.color,
+        bytes,
+    })
+}
+struct BoundedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+impl Write for BoundedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.limit.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(io::Error::other("PNG output budget exceeded"));
+        }
+        if self.bytes.try_reserve_exact(data.len()).is_err() {
+            self.exceeded = true;
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "PNG allocation budget exhausted",
+            ));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error> {
+    let original = admit(input)?;
+    let pixels = transform(decode(input, original)?, operation)?;
+    let mut output = BoundedWriter {
+        bytes: Vec::new(),
+        limit: MAX_OUTPUT_BYTES,
+        exceeded: false,
+    };
+    let encoded =
+        PngEncoder::new_with_quality(&mut output, CompressionType::Best, FilterType::Adaptive)
+            .write_image(
+                &pixels.bytes,
+                pixels.width,
+                pixels.height,
+                pixels.color.into(),
+            );
+    if output.exceeded {
+        return Err(budget());
+    }
+    encoded.map_err(codec)?;
+    // Re-decode produced bytes and compare every retained channel, including alpha
+    // and RGB underneath alpha=0. This is not privacy scrubbing or a security scan.
+    let check = decode(&output.bytes, (pixels.width, pixels.height))?;
+    if check.color != pixels.color || check.bytes != pixels.bytes {
+        return Err(failure(
+            "png_roundtrip_failed",
+            "Output pixels did not match transformed pixels",
+            1,
+        ));
+    }
+    let metadata = Metadata {
+        format: "png", input_width: original.0, input_height: original.1,
+        output_width: pixels.width, output_height: pixels.height,
+        input_bytes: input.len(), output_bytes: output.bytes.len(),
+        bytes_saved: input.len() as i64 - output.bytes.len() as i64,
+        output_sha256: crate::sha256_bytes(&output.bytes), image_decoded: true,
+        alpha_preserved: true, sanitized: false,
+        warning: "Candidate PNG-only processing; output may be larger. Stored pixel samples are preserved except discarded crop pixels. No color management, privacy scrubbing, time limit or hard process-memory bound. Pixel content and RGB under transparent alpha may contain private information.",
+    };
+    Ok(Processed {
+        metadata,
+        bytes: output.bytes,
+    })
+}
+/// Explicit PNG-only route. Opens once under Policy and never publishes files.
+/// The optional CLI publishes separately through the existing no-replace publisher.
+fn read_png(policy: &Policy, path: &Path) -> Result<Vec<u8>, Error> {
+    let file = policy.open(path)?;
+    let limit = policy.max_bytes.min(embedded_image::MAX_IMAGE_BYTES as u64);
+    if file.metadata().map_err(Error::io)?.len() > limit {
+        return Err(budget());
+    }
+    let mut input = Vec::new();
+    file.take(limit + 1).read_to_end(&mut input).map_err(|e| {
+        if e.kind() == io::ErrorKind::OutOfMemory {
+            budget()
+        } else {
+            Error::io(e)
+        }
+    })?;
+    if input.len() as u64 > limit {
+        return Err(budget());
+    }
+    Ok(input)
+}
+/// Explicit PNG-only processing; reads under Policy, does not publish.
+pub fn process_png(policy: &Policy, path: &Path, operation: Operation) -> Result<Processed, Error> {
+    process_bytes(&read_png(policy, path)?, operation)
+}
+#[derive(Debug, Serialize)]
+pub struct Info {
+    pub format: &'static str,
+    pub width: u32,
+    pub height: u32,
+    pub channels: usize,
+    pub bit_depth: u8,
+    pub input_bytes: usize,
+    pub image_decoded: bool,
+    pub sanitized: bool,
+}
+/// Reads and decodes the same narrow subset; no output encoding or publication.
+pub fn info_png(policy: &Policy, path: &Path) -> Result<Info, Error> {
+    let input = read_png(policy, path)?;
+    let dimensions = admit(&input)?;
+    let pixels = decode(&input, dimensions)?;
+    Ok(Info {
+        format: "png",
+        width: pixels.width,
+        height: pixels.height,
+        channels: pixels.channels,
+        bit_depth: 8,
+        input_bytes: input.len(),
+        image_decoded: true,
+        sanitized: false,
+    })
+}
+/// Report shared with the existing CLI publication protocol.
+pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
+    let mut report = crate::Report::new(path);
+    report.engine = "fileforge-png-processing";
+    report.fidelity = "stored_pixel_samples";
+    report.requested_target = Some("png".into());
+    match result {
+        Ok(processed) => {
+            report.input.detected_format = Some(crate::Format::Png);
+            report.input.size_bytes = Some(processed.metadata.input_bytes as u64);
+            report.input.bytes_probed = processed.metadata.input_bytes;
+            let retained = u64::from(processed.metadata.output_width)
+                * u64::from(processed.metadata.output_height);
+            let original = u64::from(processed.metadata.input_width)
+                * u64::from(processed.metadata.input_height);
+            if retained < original {
+                report.losses.push(crate::Diagnostic {
+                    code: "crop_discarded_pixels".into(),
+                    message: format!(
+                        "Crop discarded {} stored pixels outside the selected rectangle",
+                        original - retained
+                    ),
+                });
+            }
+            report.warnings.push(crate::Diagnostic {
+                code: "png_processing_limits".into(),
+                message: processed.metadata.warning.into(),
+            });
+        }
+        Err(error) => {
+            report.status = "failed";
+            report.exit_code = error.exit_code;
+            report.diagnostics.push(crate::Diagnostic {
+                code: error.code.into(),
+                message: error.message.clone(),
+            });
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> Vec<u8> {
+        // Trusted ordinary 2x3 RGBA pixels, including partial and zero alpha.
+        let pixels = [
+            1, 2, 3, 0, 4, 5, 6, 128, 7, 8, 9, 255, 10, 11, 12, 255, 13, 14, 15, 255, 16, 17, 18,
+            255,
+        ];
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&pixels, 2, 3, ColorType::Rgba8.into())
+            .unwrap();
+        png
+    }
+    fn labels(p: &Processed) -> Vec<u8> {
+        let d = decode(
+            &p.bytes,
+            (p.metadata.output_width, p.metadata.output_height),
+        )
+        .unwrap();
+        d.bytes.iter().step_by(4).copied().collect()
+    }
+    #[test]
+    fn ordinary_reencode_preserves_all_channels() {
+        let input = sample();
+        let result = process_bytes(&input, Operation::Reencode).unwrap();
+        assert_eq!(
+            decode(&input, (2, 3)).unwrap().bytes,
+            decode(&result.bytes, (2, 3)).unwrap().bytes
+        );
+        assert!(result.metadata.image_decoded);
+        assert!(!result.metadata.sanitized);
+        assert_eq!(
+            result.metadata.output_sha256,
+            crate::sha256_bytes(&result.bytes)
+        );
+        assert_eq!(
+            result.metadata.bytes_saved,
+            input.len() as i64 - result.bytes.len() as i64
+        );
+    }
+    #[test]
+    fn ordinary_clockwise_rotations_and_crop() {
+        let input = sample();
+        assert_eq!(
+            labels(&process_bytes(&input, Operation::Rotate90).unwrap()),
+            [13, 7, 1, 16, 10, 4]
+        );
+        assert_eq!(
+            labels(&process_bytes(&input, Operation::Rotate180).unwrap()),
+            [16, 13, 10, 7, 4, 1]
+        );
+        assert_eq!(
+            labels(&process_bytes(&input, Operation::Rotate270).unwrap()),
+            [4, 10, 16, 1, 7, 13]
+        );
+        assert_eq!(
+            labels(
+                &process_bytes(
+                    &input,
+                    Operation::Crop {
+                        x: 1,
+                        y: 1,
+                        width: 1,
+                        height: 2
+                    }
+                )
+                .unwrap()
+            ),
+            [10, 16]
+        );
+    }
+    #[test]
+    fn crop_bounds_and_output_writer_are_checked() {
+        for op in [
+            Operation::Crop {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 1,
+            },
+            Operation::Crop {
+                x: u32::MAX,
+                y: 0,
+                width: 2,
+                height: 1,
+            },
+        ] {
+            assert!(process_bytes(&sample(), op).is_err());
+        }
+        let mut w = BoundedWriter {
+            bytes: Vec::new(),
+            limit: 2,
+            exceeded: false,
+        };
+        w.write_all(&[1, 2]).unwrap();
+        assert!(w.write_all(&[3]).is_err());
+        assert_eq!(w.bytes, [1, 2]);
+    }
+    #[test]
+    fn codec_resource_errors_keep_security_classification() {
+        use image::error::{LimitError, LimitErrorKind};
+        let e =
+            image::ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory));
+        assert_eq!(codec(e).exit_code, 4);
+        let e = image::ImageError::IoError(io::Error::new(io::ErrorKind::OutOfMemory, "test"));
+        assert_eq!(codec(e).exit_code, 4);
+    }
+    #[test]
+    fn ordinary_rgb_is_supported() {
+        let mut input = Vec::new();
+        PngEncoder::new(&mut input)
+            .write_image(&[10, 20, 30], 1, 1, ColorType::Rgb8.into())
+            .unwrap();
+        let out = process_bytes(&input, Operation::Rotate90).unwrap();
+        assert_eq!(decode(&out.bytes, (1, 1)).unwrap().bytes, [10, 20, 30]);
+    }
+    #[test]
+    fn ordinary_outputs_can_be_processed_again() {
+        let input = sample();
+        for operation in [
+            Operation::Reencode,
+            Operation::Rotate90,
+            Operation::Rotate180,
+            Operation::Rotate270,
+            Operation::Crop {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 2,
+            },
+        ] {
+            let first = process_bytes(&input, operation).unwrap();
+            let dimensions = (first.metadata.output_width, first.metadata.output_height);
+            assert_eq!(admit(&first.bytes).unwrap(), dimensions);
+            let second = process_bytes(&first.bytes, Operation::Reencode).unwrap();
+            assert_eq!(
+                decode(&first.bytes, dimensions).unwrap().bytes,
+                decode(&second.bytes, dimensions).unwrap().bytes
+            );
+        }
+        let rotated = process_bytes(&input, Operation::Rotate90).unwrap();
+        let restored = process_bytes(&rotated.bytes, Operation::Rotate270).unwrap();
+        assert_eq!(
+            decode(&input, (2, 3)).unwrap().bytes,
+            decode(&restored.bytes, (2, 3)).unwrap().bytes
+        );
+    }
+    #[test]
+    fn policy_limit_and_no_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let input = sample();
+        std::fs::write(root.path().join("sample.png"), &input).unwrap();
+        let p = Policy::new(root.path(), input.len() as u64).unwrap();
+        assert!(process_png(&p, Path::new("sample.png"), Operation::Reencode).is_ok());
+        assert_eq!(
+            std::fs::read(root.path().join("sample.png")).unwrap(),
+            input
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        let p = Policy::new(root.path(), 1).unwrap();
+        assert!(process_png(&p, Path::new("sample.png"), Operation::Reencode).is_err());
+        assert!(process_png(&p, Path::new("../sample.png"), Operation::Reencode).is_err());
+    }
+}

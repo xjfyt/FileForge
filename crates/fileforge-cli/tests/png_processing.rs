@@ -1,0 +1,234 @@
+#![cfg(all(feature = "image-processing", target_os = "linux"))]
+use fileforge_core::{image_processing as png, Policy};
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
+const SAMPLE: &[u8] = include_bytes!("fixtures/png/rgba-2x3.png");
+fn run(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .arg("--root")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn json(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+#[test]
+fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let info = run(
+        dir.path(),
+        &["--json", "image", "info", "input.png", "--format", "png"],
+    );
+    assert!(info.status.success(), "{:?}", info);
+    assert_eq!(json(&info)["image"]["width"], 2);
+    assert_eq!(json(&info)["image"]["height"], 3);
+    assert_eq!(json(&info)["image"]["channels"], 4);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    let policy = Policy::new(dir.path(), 8 * 1024 * 1024).unwrap();
+    for (n, command, params, operation) in [
+        (0, "reencode", vec![], png::Operation::Reencode),
+        (
+            1,
+            "rotate",
+            vec!["--degrees", "90"],
+            png::Operation::Rotate90,
+        ),
+        (
+            2,
+            "rotate",
+            vec!["--degrees", "180"],
+            png::Operation::Rotate180,
+        ),
+        (
+            3,
+            "rotate",
+            vec!["--degrees", "270"],
+            png::Operation::Rotate270,
+        ),
+        (
+            4,
+            "crop",
+            vec!["--x", "1", "--y", "1", "--width", "1", "--height", "2"],
+            png::Operation::Crop {
+                x: 1,
+                y: 1,
+                width: 1,
+                height: 2,
+            },
+        ),
+    ] {
+        let filename = format!("out-{n}.png");
+        let mut args = vec![
+            "--json",
+            "image",
+            command,
+            "input.png",
+            "--format",
+            "png",
+            "--output-root",
+            root,
+            "--output",
+            &filename,
+        ];
+        args.extend(params);
+        let out = run(dir.path(), &args);
+        assert!(out.status.success(), "{:?}", out);
+        assert!(out.stderr.is_empty());
+        assert_eq!(json(&out)["input"]["detected_format"], "png");
+        let expected = png::process_png(&policy, Path::new("input.png"), operation).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join(&filename)).unwrap(),
+            expected.bytes
+        );
+        assert_eq!(
+            json(&out)["conversion"]["image"]["output_sha256"],
+            expected.metadata.output_sha256
+        );
+        let again = run(dir.path(), &args);
+        assert!(!again.status.success());
+        assert_eq!(
+            std::fs::read(dir.path().join(&filename)).unwrap(),
+            expected.bytes
+        );
+        assert_eq!(std::fs::read(dir.path().join("input.png")).unwrap(), SAMPLE);
+    }
+}
+#[test]
+fn explicit_format_limits_arguments_and_existing_source_are_preserved() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let root = dir.path().to_str().unwrap();
+    for args in [
+        vec!["--json", "image", "info", "input.png"],
+        vec!["--json", "image", "info", "input.png", "--format", "jpeg"],
+        vec![
+            "--json",
+            "--max-bytes",
+            "1",
+            "image",
+            "info",
+            "input.png",
+            "--format",
+            "png",
+        ],
+        vec![
+            "--json",
+            "image",
+            "crop",
+            "input.png",
+            "--format",
+            "png",
+            "--output-root",
+            root,
+            "--output",
+            "out.png",
+            "--x",
+            "2",
+            "--y",
+            "0",
+            "--width",
+            "1",
+            "--height",
+            "1",
+        ],
+        vec![
+            "--json",
+            "image",
+            "reencode",
+            "input.png",
+            "--format",
+            "png",
+            "--output-root",
+            root,
+            "--output",
+            "input.png",
+        ],
+        vec![
+            "--json",
+            "image",
+            "reencode",
+            "input.png",
+            "--format",
+            "png",
+            "--output-root",
+            root,
+            "--output",
+            "out.jpg",
+        ],
+    ] {
+        let out = run(dir.path(), &args);
+        assert!(!out.status.success(), "{:?}", out);
+        assert_ne!(json(&out)["exit_code"], 0);
+        assert_eq!(std::fs::read(dir.path().join("input.png")).unwrap(), SAMPLE);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    let human = run(
+        dir.path(),
+        &["image", "info", "input.png", "--format", "png"],
+    );
+    assert!(human.status.success());
+    assert!(String::from_utf8(human.stdout).unwrap().contains("PNG 2x3"));
+    let caps = run(dir.path(), &["--json", "capabilities"]);
+    assert_eq!(json(&caps)["png_processing"]["available"], true);
+    assert_eq!(json(&caps)["png_processing"]["jpeg"], false);
+}
+
+#[test]
+fn ordinary_crop_reports_losses_in_human_and_json_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
+    let root = dir.path().to_str().unwrap();
+    let args = [
+        "image",
+        "crop",
+        "input.png",
+        "--format",
+        "png",
+        "--output-root",
+        root,
+        "--output",
+        "crop-human.png",
+        "--x",
+        "1",
+        "--y",
+        "1",
+        "--width",
+        "1",
+        "--height",
+        "2",
+    ];
+    let human = run(dir.path(), &args);
+    assert!(human.status.success(), "{:?}", human);
+    let summary = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        summary.contains("crop_discarded_pixels: Crop discarded 4 stored pixels"),
+        "{summary}"
+    );
+    let mut json_args = vec!["--json"];
+    json_args.extend(args);
+    let output_index = json_args
+        .iter()
+        .position(|v| *v == "crop-human.png")
+        .unwrap();
+    json_args[output_index] = "crop-json.png";
+    let output = run(dir.path(), &json_args);
+    assert!(output.status.success(), "{:?}", output);
+    let value = json(&output);
+    assert_eq!(value["input"]["detected_format"], "png");
+    assert_eq!(value["losses"][0]["code"], "crop_discarded_pixels");
+    assert_eq!(
+        value["losses"][0]["message"],
+        "Crop discarded 4 stored pixels outside the selected rectangle"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("crop-human.png")).unwrap(),
+        std::fs::read(dir.path().join("crop-json.png")).unwrap()
+    );
+    assert_eq!(std::fs::read(dir.path().join("input.png")).unwrap(), SAMPLE);
+}

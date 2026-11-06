@@ -21,6 +21,8 @@ pub mod text_search;
 pub mod text_window;
 pub use hash::sha256_bytes;
 pub mod html;
+#[cfg(feature = "image-processing")]
+pub mod image_processing;
 pub mod output;
 pub mod pdf;
 pub mod verify;

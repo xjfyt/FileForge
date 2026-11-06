@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+image-processing = ["fileforge-core/image-processing"]
 mcp = ["dep:fileforge-mcp"]
 
 [dependencies]

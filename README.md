@@ -221,3 +221,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ### 含行内图片的 DOCX 转文字 HTML
 
 `convert report.docx --format docx --to html --include-pictures` 显式允许已支持的正文行内图片，以固定缺图文字标记保留位置，周围段落/表格正常转换。**不含图片内容、源alt/name/URL，不渲染或解码**；默认仍拒绝图片，未知结构不跳过。verify使用同选项，文件发布仍原子不覆盖；见[模式边界](docs/docx-extraction.md#html-显式缺图兼容模式)。
+
+## 可选 PNG CLI 候选（默认关闭）
+
+独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。仅限无 metadata 的静态 8-bit RGB/RGBA PNG；格式必须显式指定，变换输出复用既有不覆盖发布。无 JPEG/缩放支持，不保证压缩后变小。命令、限额、依赖及验证范围见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)。
