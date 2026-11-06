@@ -4,8 +4,9 @@
 
 `plan` now validates the existing explicit CSV/TSV → Markdown route, in addition
 to CSV/TSV → HTML. Use `--format tsv` for tab-separated input. File extensions do
-not select a dialect. This change does not add plain-text, spreadsheet, archive,
-PDF, or other planning routes.
+not select a dialect. Explicit [plain-text HTML/Markdown planning](plan-plain-text.md)
+is also available. Spreadsheet, archive, PDF and other planning routes are not
+added by these changes.
 
 Markdown planning calls the same bounded converter as `convert --format csv|tsv
 --to md` with its default reject-formula-like policy. It validates the entire

@@ -57,15 +57,17 @@ enum ImageSource {
     Docx,
 }
 #[derive(Clone, Copy, ValueEnum)]
-enum TableFormat {
+enum PlanFormat {
+    Text,
     Csv,
     Tsv,
 }
-impl TableFormat {
-    fn delimiter(self) -> Delimiter {
+impl PlanFormat {
+    fn delimiter(self) -> Option<Delimiter> {
         match self {
-            Self::Csv => Delimiter::Csv,
-            Self::Tsv => Delimiter::Tsv,
+            Self::Text => None,
+            Self::Csv => Some(Delimiter::Csv),
+            Self::Tsv => Some(Delimiter::Tsv),
         }
     }
 }
@@ -305,14 +307,14 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
-    /// Validate explicit CSV/TSV to HTML or Markdown without emitting content or files.
-    /// Markdown uses the default reject-formula-like policy; other routes remain unsupported.
+    /// Validate explicit text/CSV/TSV to HTML or Markdown without emitting content or files.
+    /// CSV/TSV Markdown uses the default reject-formula-like policy; other routes remain unsupported.
     Plan {
         input: PathBuf,
         #[arg(long)]
         to: String,
         #[arg(long, value_enum)]
-        format: Option<TableFormat>,
+        format: Option<PlanFormat>,
     },
     /// Inspect explicit files with bounded parallelism and ordered results.
     Batch {
@@ -2295,20 +2297,31 @@ fn run(cli: Cli) -> io::Result<u8> {
             Ok(report.exit_code)
         }
         Command::Plan { input, to, format } => {
-            let report = match (to.as_str(), format) {
-                ("html", Some(format)) => html::convert(&policy, &input, format.delimiter()).0,
-                ("md", Some(format)) => {
-                    // Validate the same bounded default route as convert, then
-                    // discard its content. Planning never publishes an artifact.
-                    delimited_markdown::convert(
-                        &policy,
-                        &input,
-                        format.delimiter(),
-                        delimited_markdown::ValuePolicy::RejectFormulaLike,
-                    )
-                    .report
+            let report = match (format, to.as_str()) {
+                (Some(PlanFormat::Text), "html" | "md") => {
+                    let target = if to == "html" {
+                        plain_text::Target::Html
+                    } else {
+                        plain_text::Target::Md
+                    };
+                    // Validate the actual bounded conversion and discard the
+                    // artifact. No destination is opened and no content is emitted.
+                    plain_text::convert(&policy, &input, target).report
                 }
-                _ => plan(&policy, &input, &to),
+                _ => match (to.as_str(), format.and_then(PlanFormat::delimiter)) {
+                    ("html", Some(source)) => html::convert(&policy, &input, source).0,
+                    ("md", Some(source)) => {
+                        // Keep the default delimited policy identical to convert.
+                        delimited_markdown::convert(
+                            &policy,
+                            &input,
+                            source,
+                            delimited_markdown::ValuePolicy::RejectFormulaLike,
+                        )
+                        .report
+                    }
+                    _ => plan(&policy, &input, &to),
+                },
             };
             emit(
                 &report,
