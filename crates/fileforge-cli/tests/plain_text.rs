@@ -139,6 +139,11 @@ fn text_publication_is_explicit_no_replace_and_budgeted() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("source"), "\u{feff}雪\n").unwrap();
     for target in ["html", "md"] {
+        // Resolve only trusted macOS fixture aliases, not Windows verbatim paths.
+        #[cfg(target_os = "macos")]
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let root = dir.path().to_path_buf();
         let args = [
             "--json",
             "convert",
@@ -148,26 +153,107 @@ fn text_publication_is_explicit_no_replace_and_budgeted() {
             "--to",
             target,
             "--output-root",
-            dir.path().to_str().unwrap(),
+            root.as_path().to_str().unwrap(),
             "--output",
             target,
         ];
-        let out = run(dir.path(), &args);
+        let out = run(root.as_path(), &args);
         let v = json(&out);
         assert_eq!(v["conversion"]["has_utf8_bom"], true);
         assert!(v["conversion"].get("content").is_none());
-        let path = dir.path().join(target);
-        if path.exists() {
-            let raw = run(
-                dir.path(),
-                &["convert", "source", "--format", "text", "--to", target],
+        let path = root.as_path().join(target);
+        let raw = run(
+            &root,
+            &["convert", "source", "--format", "text", "--to", target],
+        );
+        assert!(raw.status.success(), "{raw:?}");
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            let synced = cfg!(target_os = "linux");
+            let expected_exit = if synced { 0 } else { 1 };
+            assert_eq!(out.status.code(), Some(expected_exit), "{out:?}");
+            assert!(out.stderr.is_empty());
+            assert_eq!(v["exit_code"], expected_exit);
+            assert_eq!(v["status"], if synced { "success" } else { "failed" });
+            let receipt = &v["publication"];
+            assert_eq!(receipt["published"], true);
+            assert_eq!(
+                receipt["state"],
+                if synced {
+                    "published"
+                } else {
+                    "published_not_durable"
+                }
             );
-            assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
-            assert!(!run(dir.path(), &args).status.success());
+            assert_eq!(
+                receipt["backend"],
+                if cfg!(windows) {
+                    "windows_ntfs_atomic_no_replace"
+                } else if cfg!(target_os = "macos") {
+                    "macos_apfs_atomic_no_replace"
+                } else {
+                    "linux_atomic_no_replace"
+                }
+            );
+            assert_eq!(
+                receipt["durability"],
+                if synced {
+                    "sync_completed_not_a_persistence_guarantee"
+                } else {
+                    "unconfirmed"
+                }
+            );
+            assert_eq!(receipt["file_sync_completed"], true);
+            assert_eq!(receipt["directory_sync_completed"], synced);
+            assert_eq!(receipt["overwrite"], false);
+            let diagnostics = v["diagnostics"].as_array().unwrap();
+            if synced {
+                assert!(diagnostics.is_empty());
+            } else {
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0]["code"], "output_published_not_durable");
+            }
+            assert_eq!(receipt["requested_destination"], path.to_str().unwrap());
+            assert_eq!(v["outputs"], serde_json::json!([path.to_str().unwrap()]));
+            let bytes = std::fs::read(&path).expect("published artifact must exist");
+            assert_eq!(bytes, raw.stdout);
+            assert_eq!(receipt["bytes_published"], bytes.len());
+            assert_eq!(receipt["sha256"], fileforge_core::sha256_bytes(&bytes));
+            let collision = run(&root, &args);
+            assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+            let collision = json(&collision);
+            assert_eq!(collision["exit_code"], 1);
+            assert_eq!(collision["status"], "failed");
+            assert_eq!(collision["publication"]["state"], "not_published");
+            assert_eq!(collision["publication"]["published"], false);
+            assert_eq!(collision["publication"]["bytes_published"], 0);
+            assert_eq!(collision["outputs"], serde_json::json!([]));
+            let diagnostics = collision["diagnostics"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], "output_exists");
             assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
         } else {
-            assert!(!out.status.success());
-            assert_eq!(v["publication"]["published"], false);
+            // Other Unix targets retain conversion coverage but cannot publish.
+            assert_eq!(out.status.code(), Some(3), "{out:?}");
+            assert!(out.stderr.is_empty());
+            assert_eq!(v["exit_code"], 3);
+            assert_eq!(v["status"], "failed");
+            let receipt = &v["publication"];
+            assert_eq!(receipt["state"], "not_published");
+            assert_eq!(receipt["published"], false);
+            assert_eq!(receipt["bytes_published"], 0);
+            assert_eq!(receipt["durability"], "not_applicable");
+            assert!(receipt["file_sync_completed"].is_null());
+            assert!(receipt["directory_sync_completed"].is_null());
+            assert!(receipt.get("sha256").is_none());
+            assert_eq!(receipt["requested_destination"], path.to_str().unwrap());
+            assert_eq!(v["outputs"], serde_json::json!([]));
+            let diagnostics = v["diagnostics"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], "output_unsupported");
+            assert_eq!(
+                std::fs::symlink_metadata(&path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
         }
     }
     for content in ["&".repeat(3_400_000), "x".repeat(4 * 1024 * 1024 + 1)] {

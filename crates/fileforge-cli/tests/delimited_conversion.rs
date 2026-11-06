@@ -404,26 +404,115 @@ fn markdown_csv_tsv_ragged_unicode_verify_and_file_receipts() {
         assert_eq!(run(dir.path(), &args).status.code(), Some(0));
         std::fs::write(dir.path().join("artifact"), format!("{md}x")).unwrap();
         assert_eq!(run(dir.path(), &args).status.code(), Some(6));
+        // Resolve only trusted macOS fixture aliases, not Windows verbatim paths.
+        #[cfg(target_os = "macos")]
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        #[cfg(not(target_os = "macos"))]
+        let root = dir.path().to_path_buf();
         let output = format!("{format}.md");
         let extra = [
             "--json",
             "--output-root",
-            dir.path().to_str().unwrap(),
+            root.to_str().unwrap(),
             "--output",
             output.as_str(),
         ];
-        let published = convert(dir.path(), format, "md", &extra);
+        let published = convert(&root, format, "md", &extra);
         let p = json(&published);
         assert_eq!(p["conversion"]["row_widths"], serde_json::json!([2, 1, 1]));
         assert!(p["conversion"].get("content").is_none());
-        let path = dir.path().join(&output);
-        if path.exists() {
-            assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
-            assert!(!convert(dir.path(), format, "md", &extra).status.success());
+        let path = root.join(&output);
+        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+            let synced = cfg!(target_os = "linux");
+            let expected_exit = if synced { 0 } else { 1 };
+            assert_eq!(
+                published.status.code(),
+                Some(expected_exit),
+                "{published:?}"
+            );
+            assert!(published.stderr.is_empty());
+            assert_eq!(p["exit_code"], expected_exit);
+            assert_eq!(p["status"], if synced { "success" } else { "failed" });
+            let receipt = &p["publication"];
+            assert_eq!(receipt["published"], true);
+            assert_eq!(
+                receipt["state"],
+                if synced {
+                    "published"
+                } else {
+                    "published_not_durable"
+                }
+            );
+            assert_eq!(
+                receipt["backend"],
+                if cfg!(windows) {
+                    "windows_ntfs_atomic_no_replace"
+                } else if cfg!(target_os = "macos") {
+                    "macos_apfs_atomic_no_replace"
+                } else {
+                    "linux_atomic_no_replace"
+                }
+            );
+            assert_eq!(
+                receipt["durability"],
+                if synced {
+                    "sync_completed_not_a_persistence_guarantee"
+                } else {
+                    "unconfirmed"
+                }
+            );
+            assert_eq!(receipt["file_sync_completed"], true);
+            assert_eq!(receipt["directory_sync_completed"], synced);
+            assert_eq!(receipt["overwrite"], false);
+            let diagnostics = p["diagnostics"].as_array().unwrap();
+            if synced {
+                assert!(diagnostics.is_empty());
+            } else {
+                assert_eq!(diagnostics.len(), 1);
+                assert_eq!(diagnostics[0]["code"], "output_published_not_durable");
+            }
+            assert_eq!(receipt["requested_destination"], path.to_str().unwrap());
+            assert_eq!(p["outputs"], serde_json::json!([path.to_str().unwrap()]));
+            let bytes = std::fs::read(&path).expect("published artifact must exist");
+            assert_eq!(bytes, raw.stdout);
+            assert_eq!(receipt["bytes_published"], bytes.len());
+            assert_eq!(receipt["sha256"], fileforge_core::sha256_bytes(&bytes));
+            let collision = convert(&root, format, "md", &extra);
+            assert_eq!(collision.status.code(), Some(1), "{collision:?}");
+            let collision = json(&collision);
+            assert_eq!(collision["exit_code"], 1);
+            assert_eq!(collision["status"], "failed");
+            assert_eq!(collision["publication"]["state"], "not_published");
+            assert_eq!(collision["publication"]["published"], false);
+            assert_eq!(collision["publication"]["bytes_published"], 0);
+            assert_eq!(collision["outputs"], serde_json::json!([]));
+            let diagnostics = collision["diagnostics"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], "output_exists");
             assert_eq!(std::fs::read(&path).unwrap(), raw.stdout);
         } else {
-            assert!(!published.status.success());
-            assert_eq!(p["publication"]["published"], false);
+            // Other Unix targets retain conversion coverage but cannot publish.
+            assert_eq!(published.status.code(), Some(3), "{published:?}");
+            assert!(published.stderr.is_empty());
+            assert_eq!(p["exit_code"], 3);
+            assert_eq!(p["status"], "failed");
+            let receipt = &p["publication"];
+            assert_eq!(receipt["state"], "not_published");
+            assert_eq!(receipt["published"], false);
+            assert_eq!(receipt["bytes_published"], 0);
+            assert_eq!(receipt["durability"], "not_applicable");
+            assert!(receipt["file_sync_completed"].is_null());
+            assert!(receipt["directory_sync_completed"].is_null());
+            assert!(receipt.get("sha256").is_none());
+            assert_eq!(receipt["requested_destination"], path.to_str().unwrap());
+            assert_eq!(p["outputs"], serde_json::json!([]));
+            let diagnostics = p["diagnostics"].as_array().unwrap();
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0]["code"], "output_unsupported");
+            assert_eq!(
+                std::fs::symlink_metadata(&path).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
         }
     }
 }
