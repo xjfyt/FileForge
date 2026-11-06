@@ -89,7 +89,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
@@ -567,7 +567,7 @@ fn text_tool_schemas_and_default_reports_match_core() {
         );
         let caps = client.call("fileforge_capabilities", json!({})).await;
         let caps = &caps["result"]["structuredContent"];
-        assert_eq!(caps["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(caps["tools"].as_array().unwrap().len(), 8);
         assert_eq!(caps["text_windows"], true);
         assert_eq!(caps["literal_text_search"], true);
         assert_eq!(caps["text_limits"]["max_input_bytes"], DEFAULT_MAX_BYTES);
@@ -1120,7 +1120,7 @@ fn plan_schema_capabilities_and_missing_format_remain_compatible() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         let schema = &tools
             .iter()
             .find(|t| t["name"] == "fileforge_plan")
@@ -1522,7 +1522,7 @@ fn convert_schema_capabilities_keep_existing_tools_and_limits() {
             .await;
         let listed = client.response().await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         for name in [
             "fileforge_capabilities",
             "fileforge_inspect",
@@ -1880,4 +1880,620 @@ fn convert_report_boundary_is_inclusive_and_never_returns_a_prefix() {
     let value = json!({"result":serde_json::to_value(response).unwrap()});
     assert_conversion_failure(&value);
     assert_eq!(value["result"]["structuredContent"]["code"], "report_limit");
+}
+
+fn verify_route(format: &str, target: &str) -> fileforge_core::verify::Route {
+    use fileforge_core::verify::Route;
+    if format == "text" {
+        Route::PlainText {
+            target: if target == "html" {
+                plain_text::Target::Html
+            } else {
+                plain_text::Target::Md
+            },
+        }
+    } else {
+        let format = if format == "csv" {
+            delimited::Delimiter::Csv
+        } else {
+            delimited::Delimiter::Tsv
+        };
+        if target == "html" {
+            Route::DelimitedHtml { format }
+        } else {
+            Route::DelimitedMarkdown {
+                format,
+                value_policy: delimited_markdown::ValuePolicy::RejectFormulaLike,
+            }
+        }
+    }
+}
+fn verification_artifact(policy: &Policy, format: &str, target: &str) -> String {
+    if format == "text" {
+        plain_text::convert(
+            policy,
+            Path::new("sample"),
+            if target == "html" {
+                plain_text::Target::Html
+            } else {
+                plain_text::Target::Md
+            },
+        )
+        .conversion
+        .unwrap()
+        .content
+    } else {
+        let source = if format == "csv" {
+            delimited::Delimiter::Csv
+        } else {
+            delimited::Delimiter::Tsv
+        };
+        if target == "html" {
+            html::convert(policy, Path::new("sample"), source)
+                .1
+                .unwrap()
+        } else {
+            delimited_markdown::convert(
+                policy,
+                Path::new("sample"),
+                source,
+                delimited_markdown::ValuePolicy::RejectFormulaLike,
+            )
+            .conversion
+            .unwrap()
+            .content
+        }
+    }
+}
+fn assert_verification_metadata_only(value: &Value) {
+    let report = &value["result"]["structuredContent"];
+    for key in [
+        "conversion",
+        "content",
+        "html",
+        "markdown",
+        "text",
+        "document",
+        "publication",
+    ] {
+        assert!(report.get(key).is_none(), "unexpected {key}");
+    }
+    assert_eq!(report["outputs"], json!([]));
+    assert!(!value.to_string().contains("private-verify-marker"));
+    assert!(!value.to_string().contains("private&#45;verify&#45;marker"));
+    assert_eq!(
+        serde_json::from_str::<Value>(value["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap(),
+        *report
+    );
+    assert!(serde_json::to_vec(report).unwrap().len() <= MAX_REPORT_BYTES);
+}
+fn assert_verification_error(value: &Value) {
+    assert_eq!(value["result"]["isError"], true, "{value}");
+    assert_verification_metadata_only(value);
+    let report = &value["result"]["structuredContent"];
+    assert_eq!(report["status"], "failed");
+    assert_ne!(report["exit_code"], 0);
+    assert_ne!(report["exit_code"], 6);
+    assert!(report["verification"].is_null());
+}
+
+#[test]
+fn verify_six_routes_match_core_for_equal_different_and_empty_sources_without_content() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (format, source) in [
+            (
+                "text",
+                "\u{feff}private-verify-marker 雪😀\r\n<script>```\n",
+            ),
+            ("csv", "\u{feff}private-verify-marker,雪😀\r\nshort\n"),
+            ("tsv", "\u{feff}private-verify-marker\t雪😀\r\nshort\n"),
+        ] {
+            for source in [source, ""] {
+                std::fs::write(root.path().join("sample"), source).unwrap();
+                for target in ["html", "md"] {
+                    let expected_bytes = verification_artifact(&policy, format, target);
+                    for matches in [true, false] {
+                        let actual = if matches {
+                            expected_bytes.clone()
+                        } else {
+                            format!("{expected_bytes}different")
+                        };
+                        std::fs::write(root.path().join("artifact"), &actual).unwrap();
+                        let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                        assert_verification_metadata_only(&response);
+                        assert_eq!(response["result"]["isError"], !matches);
+                        let report = &response["result"]["structuredContent"];
+                        assert_eq!(
+                            report["status"],
+                            if matches { "success" } else { "mismatch" }
+                        );
+                        assert_eq!(report["exit_code"], if matches { 0 } else { 6 });
+                        assert_eq!(report["against"], "artifact");
+                        let comparison = &report["verification"];
+                        assert_eq!(comparison["matches"], matches);
+                        assert_eq!(comparison["expected_bytes"], expected_bytes.len());
+                        assert_eq!(comparison["actual_bytes"], actual.len());
+                        assert_eq!(
+                            comparison["expected_sha256"],
+                            fileforge_core::sha256_bytes(expected_bytes.as_bytes())
+                        );
+                        assert_eq!(
+                            comparison["actual_sha256"],
+                            fileforge_core::sha256_bytes(actual.as_bytes())
+                        );
+                        let expected = fileforge_core::verify::verify(
+                            &policy,
+                            Path::new("sample"),
+                            Path::new("artifact"),
+                            &verify_route(format, target),
+                        );
+                        let expected = serde_json::to_value(expected).unwrap();
+                        for key in [
+                            "status",
+                            "exit_code",
+                            "engine",
+                            "fidelity",
+                            "warnings",
+                            "losses",
+                            "diagnostics",
+                            "input",
+                            "requested_target",
+                            "against",
+                            "verification",
+                        ] {
+                            assert_eq!(report[key], expected[key], "{format}/{target}/{key}");
+                        }
+                        if !matches {
+                            assert!(report["diagnostics"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|d| d["code"] == "verification_mismatch"));
+                        }
+                        assert_eq!(
+                            std::fs::read(root.path().join("sample")).unwrap(),
+                            source.as_bytes()
+                        );
+                        assert_eq!(
+                            std::fs::read(root.path().join("artifact")).unwrap(),
+                            actual.as_bytes()
+                        );
+                        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+                    }
+                }
+            }
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_schema_capabilities_preserve_existing_interfaces_and_per_file_budgets() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(Server::new(root.path(), 64).unwrap());
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc":"2.0","id":200,"method":"tools/list"}))
+            .await;
+        let list = client.response().await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 8);
+        for name in [
+            "fileforge_capabilities",
+            "fileforge_inspect",
+            "fileforge_plan",
+            "fileforge_extract",
+            "fileforge_read_text",
+            "fileforge_search_text",
+            "fileforge_convert",
+            "fileforge_verify",
+        ] {
+            assert_eq!(tools.iter().filter(|t| t["name"] == name).count(), 1);
+        }
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == "fileforge_verify")
+            .unwrap();
+        let schema = &tool["inputSchema"];
+        assert_eq!(
+            schema["required"],
+            json!(["input", "against", "format", "target"])
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), 4);
+        assert_eq!(
+            schema["properties"]["input"],
+            schema["properties"]["against"]
+        );
+        assert_eq!(
+            schema["properties"]["format"]["enum"],
+            json!(["text", "csv", "tsv"])
+        );
+        assert_eq!(
+            schema["properties"]["target"]["enum"],
+            json!(["html", "md"])
+        );
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert_eq!(tool["annotations"]["openWorldHint"], false);
+        let caps = client.call("fileforge_capabilities", json!({})).await;
+        let caps = &caps["result"]["structuredContent"];
+        assert_eq!(caps["verification"], true);
+        assert_eq!(caps["conversion"], true);
+        assert_eq!(caps["publication"], false);
+        assert_eq!(caps["verification_formats"], json!(["text", "csv", "tsv"]));
+        assert_eq!(caps["verification_targets"], json!(["html", "md"]));
+        assert_eq!(
+            caps["verification_limits"],
+            json!({"max_source_bytes":64,"max_artifact_bytes":64,"max_generated_bytes":plain_text::MAX_OUTPUT_BYTES,"max_report_bytes":MAX_REPORT_BYTES,
+                "max_rows":delimited::MAX_ROWS,"max_columns":delimited::MAX_COLUMNS,
+                "max_field_bytes":delimited::MAX_FIELD_BYTES,
+                "markdown_max_rectangular_cells":delimited_markdown::MAX_RECTANGULAR_CELLS})
+        );
+        assert_eq!(caps["max_active_file_operations"], 1);
+        assert_eq!(caps["max_report_bytes"], MAX_REPORT_BYTES);
+        assert_eq!(caps["max_response_bytes"], MAX_RESPONSE_BYTES);
+        assert_eq!(caps["max_frame_bytes"], MAX_FRAME_BYTES);
+        assert_eq!(caps["max_session_messages"], MAX_SESSION_MESSAGES);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_arguments_and_both_paths_reject_overrides_before_file_access() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let valid = json!({"input":"missing","against":"artifact","format":"text","target":"md"});
+        let mut cases = Vec::new();
+        for key in ["input", "against", "format", "target"] {
+            let mut args = valid.clone();
+            args.as_object_mut().unwrap().remove(key);
+            cases.push(args);
+            let mut args = valid.clone();
+            args[key] = Value::Null;
+            cases.push(args);
+        }
+        for key in ["input", "against"] {
+            for path in [
+                "../outside",
+                "/absolute",
+                "a\\b",
+                "https://example.invalid/file",
+                "",
+                "C:stream",
+            ] {
+                let mut args = valid.clone();
+                args[key] = json!(path);
+                cases.push(args);
+            }
+        }
+        for format in ["pdf", "docx", "xlsx", "pptx", "auto", "TEXT"] {
+            let mut args = valid.clone();
+            args["format"] = json!(format);
+            cases.push(args);
+        }
+        for target in ["text", "csv", "tsv", "xlsx", "pdf", "MD"] {
+            let mut args = valid.clone();
+            args["target"] = json!(target);
+            cases.push(args);
+        }
+        for (key, value) in [
+            ("root", json!("/")),
+            ("output", json!("new")),
+            ("output_root", json!(".")),
+            ("max_bytes", json!(1000)),
+            ("max_artifact_bytes", json!(1000)),
+            ("max_report_bytes", json!(1000)),
+            ("value_policy", json!("preserve")),
+            ("accept_stored_content", json!(true)),
+            ("format_guess", json!(true)),
+        ] {
+            let mut args = valid.clone();
+            args[key] = value;
+            cases.push(args);
+        }
+        for args in cases {
+            let response = client.call("fileforge_verify", args).await;
+            assert_eq!(response["error"]["code"], -32602, "{response}");
+            assert!(response.get("result").is_none());
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_missing_invalid_sources_and_formula_failures_return_no_evidence() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+        for format in ["text", "csv", "tsv"] {
+            for target in ["html", "md"] {
+                std::fs::write(root.path().join("sample"), "private-verify-marker").unwrap();
+                let response=client.call("fileforge_verify",json!({"input":"sample","against":"missing","format":format,"target":target})).await;
+                assert_verification_error(&response);
+                std::fs::write(root.path().join("artifact"), "private-verify-marker").unwrap();
+                let response=client.call("fileforge_verify",json!({"input":"missing","against":"artifact","format":format,"target":target})).await;
+                assert_verification_error(&response);
+                std::fs::write(root.path().join("sample"), b"private-verify-marker\xff").unwrap();
+                let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                assert_verification_error(&response);
+                let expected = fileforge_core::verify::verify(
+                    &policy,
+                    Path::new("sample"),
+                    Path::new("artifact"),
+                    &verify_route(format, target),
+                );
+                assert_eq!(
+                    response["result"]["structuredContent"]["exit_code"],
+                    expected.report.exit_code
+                );
+                assert_eq!(
+                    response["result"]["structuredContent"]["diagnostics"],
+                    serde_json::to_value(expected.report.diagnostics).unwrap()
+                );
+            }
+        }
+        for format in ["csv", "tsv"] {
+            std::fs::write(root.path().join("sample"), "=1+1").unwrap();
+            let response = client
+                .call(
+                    "fileforge_verify",
+                    json!({"input":"sample","against":"artifact","format":format,"target":"md"}),
+                )
+                .await;
+            assert_verification_error(&response);
+            let artifact = verification_artifact(&policy, format, "html");
+            std::fs::write(root.path().join("artifact"), artifact).unwrap();
+            let response = client
+                .call(
+                    "fileforge_verify",
+                    json!({"input":"sample","against":"artifact","format":format,"target":"html"}),
+                )
+                .await;
+            assert_eq!(response["result"]["isError"], false);
+            assert_eq!(
+                response["result"]["structuredContent"]["verification"]["matches"],
+                true
+            );
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_source_generated_and_artifact_limits_never_return_partial_evidence() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        std::fs::write(root.path().join("artifact"), "").unwrap();
+        std::fs::write(root.path().join("sample"), vec![b'x'; 4 * 1024 * 1024 + 1]).unwrap();
+        for format in ["text", "csv", "tsv"] {
+            for target in ["html", "md"] {
+                let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                assert_verification_error(&response);
+            }
+        }
+        std::fs::write(root.path().join("sample"), "&".repeat(3_400_000)).unwrap();
+        let response = client
+            .call(
+                "fileforge_verify",
+                json!({"input":"sample","against":"artifact","format":"text","target":"html"}),
+            )
+            .await;
+        assert_verification_error(&response);
+        std::fs::write(root.path().join("sample"), "ordinary").unwrap();
+        std::fs::File::create(root.path().join("artifact"))
+            .unwrap()
+            .set_len(fileforge_core::verify::MAX_ARTIFACT_BYTES + 1)
+            .unwrap();
+        for format in ["text", "csv", "tsv"] {
+            for target in ["html", "md"] {
+                let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                assert_verification_error(&response);
+            }
+        }
+        client.finish().await;
+        let mut client = Client::new(Server::new(root.path(), 64).unwrap());
+        client.initialize().await;
+        // Exactly the lower launch cap can produce a mismatch, not an input error.
+        for size in [64, 65] {
+            std::fs::write(root.path().join("artifact"), vec![b'x'; size]).unwrap();
+            for format in ["text", "csv", "tsv"] {
+                for target in ["html", "md"] {
+                    let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                    if size == 64 {
+                        assert_verification_metadata_only(&response);
+                        assert_eq!(response["result"]["structuredContent"]["exit_code"], 6);
+                        assert_eq!(
+                            response["result"]["structuredContent"]["verification"]["actual_bytes"],
+                            64
+                        );
+                    } else {
+                        assert_verification_error(&response);
+                    }
+                }
+            }
+        }
+        std::fs::write(root.path().join("artifact"), "").unwrap();
+        std::fs::write(root.path().join("sample"), "x".repeat(65)).unwrap();
+        let response = client
+            .call(
+                "fileforge_verify",
+                json!({"input":"sample","against":"artifact","format":"text","target":"md"}),
+            )
+            .await;
+        assert_verification_error(&response);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_source_artifact_identity_aliases_are_rejected_for_all_routes() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample"), "private-verify-marker").unwrap();
+        std::fs::hard_link(root.path().join("sample"), root.path().join("alias")).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for against in ["sample", "alias"] {
+            for format in ["text", "csv", "tsv"] {
+                for target in ["html", "md"] {
+                    let response=client.call("fileforge_verify",json!({"input":"sample","against":against,"format":format,"target":target})).await;
+                    assert_verification_error(&response);
+                    assert_eq!(response["result"]["structuredContent"]["exit_code"], 4);
+                }
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("sample")).unwrap(),
+            "private-verify-marker"
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+        client.finish().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_both_input_paths_reject_symlinks_without_disclosure() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "private-verify-marker").unwrap();
+        std::fs::write(root.path().join("sample"), "ordinary").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("link"))
+            .unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (input, against) in [("sample", "link"), ("link", "sample")] {
+            for format in ["text", "csv", "tsv"] {
+                for target in ["html", "md"] {
+                    let response=client.call("fileforge_verify",json!({"input":input,"against":against,"format":format,"target":target})).await;
+                    assert_verification_error(&response);
+                }
+            }
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn verify_all_explicit_routes_share_busy_and_running_cancellation() {
+    for format in ["text", "csv", "tsv"] {
+        for target in ["html", "md"] {
+            run(async {
+                let root = tempfile::tempdir().unwrap();
+                std::fs::write(root.path().join("sample"), "private-verify-marker").unwrap();
+                let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+                let artifact = verification_artifact(&policy, format, target);
+                std::fs::write(root.path().join("artifact"), &artifact).unwrap();
+                let mut server = server(root.path());
+                let (release, rx) = std::sync::mpsc::channel();
+                let gate = Arc::new(TestGate {
+                    started: tokio::sync::Notify::new(),
+                    release: std::sync::Mutex::new(rx),
+                });
+                server.gate = Some(gate.clone());
+                let worker = server.worker.clone();
+                let mut client = Client::new(server);
+                client.initialize().await;
+                client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"fileforge_verify","arguments":{"input":"sample","against":"artifact","format":format,"target":target}}})).await;
+                tokio::time::timeout(Duration::from_secs(3), gate.started.notified())
+                    .await
+                    .unwrap();
+                client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":50}})).await;
+                let busy = client
+                    .call(
+                        "fileforge_verify",
+                        json!({"input":"sample","against":"artifact","format":format,"target":target}),
+                    )
+                    .await;
+                assert_eq!(busy["result"]["structuredContent"]["code"], "busy");
+                assert_eq!(worker.available_permits(), 0);
+                let caps = client.call("fileforge_capabilities", json!({})).await;
+                assert_eq!(caps["result"]["isError"], false);
+                release.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while worker.available_permits() == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                client
+                    .send(json!({"jsonrpc":"2.0","id":51,"method":"ping"}))
+                    .await;
+                assert_eq!(client.response().await["id"], 51);
+                client.finish().await;
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("artifact")).unwrap(),
+                    artifact
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("sample")).unwrap(),
+                    "private-verify-marker"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn verify_large_artifacts_return_only_bounded_metadata_for_all_six_routes() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for format in ["text", "csv", "tsv"] {
+            let source = if format == "text" {
+                format!("private-verify-marker{}", "a".repeat(200_000))
+            } else {
+                format!(
+                    "private-verify-marker\n{}",
+                    "ordinary-long-row\n".repeat(9000)
+                )
+            };
+            std::fs::write(root.path().join("sample"), &source).unwrap();
+            for target in ["html", "md"] {
+                let artifact = verification_artifact(&policy, format, target);
+                assert!(artifact.len() > MAX_REPORT_BYTES);
+                std::fs::write(root.path().join("artifact"), &artifact).unwrap();
+                let response=client.call("fileforge_verify",json!({"input":"sample","against":"artifact","format":format,"target":target})).await;
+                assert_verification_metadata_only(&response);
+                assert_eq!(response["result"]["isError"], false);
+                assert_eq!(
+                    response["result"]["structuredContent"]["verification"]["matches"],
+                    true
+                );
+                assert_eq!(
+                    response["result"]["structuredContent"]["verification"]["actual_bytes"],
+                    artifact.len()
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("artifact")).unwrap(),
+                    artifact
+                );
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("sample")).unwrap(),
+                    source
+                );
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+            }
+        }
+        client.finish().await;
+    });
 }

@@ -38,7 +38,7 @@ CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Sk
 
 [![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
 
-> **读图重点**：图中 MCP 为早期三工具示意；当前提供 capabilities、inspect、plan、extract、read_text、search_text、convert 共七个不写文件的工具；convert 仅返回显式文本路线的有界转换内容，仍不开放 verify 或文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
+> **读图重点**：图中 MCP 为早期三工具示意；当前提供 capabilities、inspect、plan、extract、read_text、search_text、convert、verify 共八个不写文件的工具；convert 仅返回显式文本路线的有界转换内容，verify 仅核对同六条路线的已有产物，不开放文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
 
 代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
 
@@ -218,7 +218,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，Linux/macOS 用 `target/debug/fileforge --root /absolute/trusted/directory serve mcp` 启动；Windows 用 `target\debug\fileforge.exe --root C:\trusted\directory serve mcp`。必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-提供 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_read_text`、`fileforge_search_text`、`fileforge_convert` 七个不写文件的工具。只有显式调用 `fileforge_convert` 才返回转换内容；不开放文件发布、verify、Office 转换或图片处理。`fileforge_plan` 显式 `format:text|csv|tsv` 配合 `target:html|md` 时复用 CLI 的有界转换器，内部生成后丢弃产物，仅返回报告；省略 format 仍为探测加未支持路线报告。CSV/TSV Markdown 固定拒绝公式式文本，不能指定 preserve。完整源会被读取，规划不是隐私边界或稳定快照，也不保证后续转换成功。
+提供 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_read_text`、`fileforge_search_text`、`fileforge_convert`、`fileforge_verify` 八个不写文件的工具。只有显式调用 `fileforge_convert` 才返回转换内容；不开放文件发布、Office 转换或图片处理。`fileforge_plan` 显式 `format:text|csv|tsv` 配合 `target:html|md` 时复用 CLI 的有界转换器，内部生成后丢弃产物，仅返回报告；省略 format 仍为探测加未支持路线报告。CSV/TSV Markdown 固定拒绝公式式文本，不能指定 preserve。完整源会被读取，规划不是隐私边界或稳定快照，也不保证后续转换成功。
 
 
 `fileforge_convert` 必须明确给出 `input`、`format`、`target`，仅支持 `text|csv|tsv` × `html|md` 六条路线。成功时 `structuredContent.conversion.content` 返回完整生成的 UTF-8 HTML/Markdown，同一 JSON 还会出现在 MCP text content 中；`outputs` 仍为空，不返回文件发布回执或产物哈希。它复用现有转换器，CSV/TSV Markdown 固定拒绝公式式文本（含负数文本），不能指定 preserve；HTML 保持已有惰性文本语义。不支持自动探测、选区、分页、root/output 参数或其他路线。`fileforge_plan` 的报告-only 行为不变。
@@ -236,6 +236,8 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 序列化报告、1 MiB 响应和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取、规划或转换计算，配额直到 worker 完成才释放。无硬超时或进程内存限制。
 
 `fileforge_extract` 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。extract 仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。extract 和显式 text/csv/tsv → HTML/Markdown 转换校验路线的输入至多 `min(启动 max-bytes, 4 MiB)`；各自核心预算继续生效，超报告上限不返回部分正文。
+
+`fileforge_verify` 必须显式提供 `input`、`against`、`format`、`target`，只核对同六条文本路线；两个已有且身份不同的文件均须位于固定 root 内，不返回原文、不写文件。匹配保留 exit 0；完整比较不一致保留 `status:mismatch`、exit 6 和 MCP `isError:true`；读取、解析、预算等错误保留原诊断且 `verification:null`，不能混同为普通“不一致”。源文件上限为 min(启动上限,4 MiB)，已有产物为 min(启动上限,16 MiB)，报告仍限128 KiB。路径、长度和哈希仍可能披露信息；相等不是语义/视觉等价、真实性或稳定快照，也不是发布许可。见[MCP 核对合同](docs/mcp-stdio.md#explicit-exact-byte-verification)。
 
 `fileforge_read_text` 返回有界 UTF-8 窗口，可按 `page.next_offset` 续读；`fileforge_search_text` 做大小写敏感、可重叠的字面搜索，只返回偏移，不回显搜索词或片段。两者的完整文件仍须满足启动 max-bytes，但不套用完整 extract 的 4 MiB 上限；各自窗口、扫描和报告预算不变，不验证整个文件或提供快照。read 的 JSON 转义可能触发 `report_limit`，应缩小 length 并保持同一 offset；search 的截断续查规则见[MCP 契约](docs/mcp-stdio.md)。
 
