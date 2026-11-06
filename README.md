@@ -69,7 +69,7 @@ cargo run --locked -p fileforge-cli -- --json formats
 默认 CLI 不启用 `image-processing`、`native-webp` 或 `mcp`。按需选择本地构建（后一次构建会替换同一 debug 路径的二进制）：
 
 ```sh
-# PNG/JPEG/WebP 图片子集，WebP 默认纯 Rust 无损编码
+# PNG/JPEG/WebP 图片子集；oxipng/libdeflate 需要目标 C 编译工具链，WebP 默认编码器本身为纯 Rust
 cargo build -p fileforge-cli --features image-processing --locked
 # 只读 MCP，不自动启用图片处理
 cargo build -p fileforge-cli --features mcp --locked
@@ -77,7 +77,7 @@ cargo build -p fileforge-cli --features mcp --locked
 cargo build -p fileforge-cli --features native-webp,mcp --locked
 ```
 
-原生 WebP 编码还需要目标平台的 C 工具链；运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。现有六目标流程只定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。当前流程不归档或上传二进制，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
+`image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。现有六目标流程只定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。当前流程不归档或上传二进制，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
 
 以下示例适用于 Linux/macOS shell：
 

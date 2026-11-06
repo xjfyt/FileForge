@@ -11,10 +11,15 @@ fileforge image transcode --help
 Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available`, and `webp_processing.native_webp_available`. For JPEG ICC conversion also inspect `jpeg_processing.color_management` and `jpeg_processing.icc`; older image-enabled binaries can still refuse every ICC profile. Command help, MIME type, filename extension or a detected file prefix alone does not prove availability or successful decoding. In an authorized source-build workflow:
 
 ```sh
+# PNG optimizer already requires target C compiler/archiver via oxipng/libdeflate:
 cargo build -p fileforge-cli --features image-processing --locked
-# Optional native encoder; implies image-processing and needs a C toolchain/archiver:
+# Optional native WebP adds libwebp/sharpyuv C code; implies image-processing:
 cargo build -p fileforge-cli --features native-webp --locked
 ```
+
+`image-processing` is not a C-free build: oxipng depends on libdeflater/libdeflate-sys, which compiles bundled libdeflate C. The default WebP codec is pure Rust, but that statement applies only to the WebP backend. `native-webp` adds a separate libwebp/sharpyuv C build. Use matching target C compiler/archiver and linker/SDK: MSVC Build Tools plus Windows SDK for MSVC targets, Xcode command-line tools/SDK on macOS, and the appropriate C toolchain on Linux. Installing a Rust cross target alone is insufficient.
+
+For compiler/archiver, missing-header/SDK or wrong-architecture failures, identify the failing `libdeflate-sys` or `libwebp-sys` build step, check the target tools and any `CC`/`AR` overrides, and inspect verbose Cargo output locally. Do not switch dependencies/features or drop optimization to bypass the failure. See [native image build troubleshooting](../../../docs/png-optimization.md#图片构建的原生依赖与排查). oxipng's `freestanding`/`system-libdeflate`/`zopfli` features are not pure-Rust replacements for the current complete optimizer.
 
 Use `target/debug/fileforge` for those builds. Default builds enable neither feature; missing features fail rather than fall back. Do not install tools or expand permissions merely to bypass refusal. Native WebP adds libwebp C dependencies, not hard process isolation or proven cross-platform support.
 

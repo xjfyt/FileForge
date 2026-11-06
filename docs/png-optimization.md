@@ -8,6 +8,27 @@ cargo run --features image-processing -p fileforge-cli -- --root ./inputs --json
 
 输出目录必须已存在；沿用现有显式输入格式、路径 Policy、单叶文件名与原子 no-replace 发布。不会覆盖源文件，也不会把二进制图片输出到 stdout。默认不编译图片处理。
 
+## 图片构建的原生依赖与排查
+
+当前 `image-processing` 的依赖链为 `oxipng 10.2.1 → libdeflater 1.26.1 → libdeflate-sys 1.26.1 → cc`。`libdeflate-sys` 构建脚本默认编译随 crate 提供的 libdeflate C 源码；即使关闭 oxipng 默认 features，这条非 optional 依赖仍存在。默认 WebP/JPEG 编解码器使用 Rust 不代表整个图片 feature 是纯 Rust。`native-webp` 还会通过 `libwebp-sys` 编译另一组 libwebp/sharpyuv C 源码。默认和 MCP-only 构建未启用图片 feature，因此不因图片功能引入这两组 C 编解码依赖。
+
+- Linux：需要目标架构可用的 C 编译器和归档工具，以及 Rust 最终链接所需的目标工具链。
+- macOS：需要 Xcode 命令行工具和目标 macOS SDK；目标架构须匹配。
+- Windows MSVC 目标：需要相应 x64/ARM64 C/C++ Build Tools、归档/链接工具和 Windows SDK，不能仅靠 Rust toolchain。
+- 交叉编译：`rustup target add` 只提供 Rust 目标组件，不提供目标 C 编译器、归档器、链接器或 SDK。依赖图可解析或某个主机编译通过，不等于其他目标已编译/运行通过。
+
+先在授权源码环境确认依赖来源，再查看实际失败的构建命令：
+
+```sh
+cargo tree --locked -p fileforge-cli --features image-processing -i libdeflate-sys
+cargo tree --locked -p fileforge-cli --features native-webp -i libwebp-sys
+cargo build --locked -p fileforge-cli --features image-processing -vv
+```
+
+错误涉及找不到 C compiler/archiver、头文件/SDK 或架构不匹配时，区分是 `libdeflate-sys` 还是 `libwebp-sys` 失败；核对 Rust `--target`、目标工具链及 `CC`/`AR` 等覆盖项，避免把主机编译器误当目标编译器。按需在同一构建命令中带入实际目标；不要把排查命令当作安装或改系统设置的授权。对外共享详细日志前移除私密路径/凭证。缓存命中可能不再显示 C 编译命令；需要重现时使用独立构建目录，不必删除现有产物或改依赖版本。
+
+官方 oxipng 10.2.1 没有可移除 libdeflate 的纯 Rust feature；下列名称是上游 crate feature，不是 FileForge CLI 选项：`freestanding` 仍编译 C，只改变 freestanding/分配配置；`system-libdeflate` 只是尝试链接系统 C 库，探测失败还可能回退到 bundled C；启用 Rust `zopfli` 也不移除 C 解压、CRC 和搜索预评估。项目中 `flate2` 的 `zlib-rs` 配置不会替换 oxipng 内部后端。不要通过删除 `optimize`、关闭格式校验、降级依赖或静默更换压缩策略来绕过工具链要求。彻底替换后端需要单独设计、完整契约验证及质量/体积/性能比较，不是现有 feature 切换。
+
 ## 契约
 
 - 仅静态、非交错 PNG：1/2/4/8-bit 灰度/索引与 8-bit 灰度alpha/RGB/RGBA，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA；现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，有 sRGB 时颜色伴随声明必须一致。其他块仍拒绝，不静默删除。详见 [metadata 兼容契约](png-metadata-compatibility.md)。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
