@@ -132,6 +132,27 @@ Full source decoding is still performed. A dimension-changing Lanczos3 resize ad
 
 ICC/metadata rules above are unchanged: supported JPEG ICC is converted, complex ICC and WebP input tags remain refused; default image transcode PNG admission still refuses ancillary metadata; only the explicit --png-common PNG→JPEG/WebP policy above permits its stated removal. JPEG-derived PNG/WebP outputs remain untagged sRGB. Existing no-overwrite receipts, unknown-outcome reconciliation and read-only MCP scope also remain unchanged. See [the cross-format resize contract](../../../docs/transcode-resize.md).
 
+## Target a JPEG or native lossy WebP byte size
+
+Check `jpeg_processing.available` or `webp_processing.available` and, for WebP, `webp_processing.native_webp_available`. Then check the actual `image transcode --help` for `--target-bytes`, `--min-quality`, `--max-attempts` and `--soft-timeout-ms`. There is currently no dedicated target-size capabilities field; an image-enabled older binary is not sufficient evidence of this feature.
+
+```sh
+# RGB, metadata-free PNG input. RGBA requires an explicit --background for JPEG.
+fileforge --root ./inputs --json image transcode photo.png --format png --to jpeg --quality 95 --sampling s444 --target-bytes 200000 --min-quality 40 --output-root ./outputs --output target.jpg
+# Explicit native lossy WebP only; not default pure-Rust or native lossless WebP.
+fileforge --root ./inputs --json image transcode photo.png --format png --to webp --webp-mode lossy --webp-quality 95 --webp-effort 4 --target-bytes 100000 --min-quality 40 --max-attempts 8 --soft-timeout-ms 5000 --output-root ./outputs --output target.webp
+```
+
+Targets are complete encoded file bytes, including headers and metadata, not implied KB/MB. `--min-quality` is mandatory: JPEG 1..100, native lossy WebP 0..100, no greater than the ceiling (`--quality` or `--webp-quality`; WebP ceiling defaults to 75). This lower bound is an encoder control, not a minimum perceptual-quality guarantee. Quality 100 is still lossy.
+
+`--max-attempts` is 1..8, default 8. The sampling plan contains distinct evenly spaced integer qualities in descending order, including both endpoints when the plan has at least two candidates; a one-attempt plan contains only the ceiling. Execution stops on the first fit or a soft-budget stop, so the minimum quality may never be tested. The first fit is the highest quality **among tested candidates**, not a global/perceptual optimum. Size need not be monotonic in quality. Failure proves only that no attempted candidate fit, not that the requested size is impossible.
+
+Dimensions after existing EXIF orientation, format, JPEG sampling, WebP effort and explicit background stay fixed. No resize, implicit alpha flattening or format fallback occurs. This first target mode rejects resize bounds, `--resize-algorithm` and `--png-common`; it does not broaden PNG admission. JPEG RGBA still requires background. Existing supported JPEG ICC conversion/EXIF removal and strict PNG metadata policy remain; lossless-alpha verification in native lossy WebP does not preserve RGB or hidden RGB. Target size is not privacy sanitization or metadata archiving.
+
+Read `conversion.target_size` for attempted qualities/sizes, smallest tested bytes, selected result, reason and elapsed time, alongside normal losses and publication receipts. No fit returns nonzero with `target_size_not_reached` or `target_size_soft_timeout` and publishes nothing; do not save an oversized fallback, lower the requested quality floor or change dimensions silently. Source/codec errors remain errors. Successful selection still uses ordinary no-overwrite publication; an uncertain receipt or interrupted report requires read-only reconciliation before another write.
+
+`--soft-timeout-ms` is 1..60000, default 5000, and measures elapsed wall time across source read and repeated decode/encode/readback, not CPU time. It is checked before each attempt and cannot interrupt a running codec call. A fit completed after the budget can still succeed with `soft_budget_exceeded=true`; no next attempt starts after the overrun. There is no hard time/RSS guarantee. Source bytes are read once, but every trial re-decodes; at most one encoded candidate is retained. Existing 8 MiB and format/resource caps still apply, and native allocation can precede output-size checks. See [the target-size contract](../../../docs/image-target-size.md). MCP remains unchanged and read-only.
+
 ## Exact route budgets and scope
 
 - All routes: 4096 maximum per side, 8 MiB compressed input and encoded output; input also obeys `--max-bytes`. Raising that option does not raise codec caps.

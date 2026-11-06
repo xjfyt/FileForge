@@ -99,3 +99,7 @@ These examples follow `crates/fileforge-cli/src/main.rs`, the binary help/capabi
 ## Common PNG transcode opt-in
 
 For supported grayscale/indexed/alpha or tagged PNG→JPEG/WebP, see [the explicit common PNG workflow](images.md#explicit-common-png-input-for-jpegwebp) before adding `--png-common`. It deliberately removes text/density and changes color declarations. Default strict admission stays unchanged, PNG→PNG does not accept the option, and capabilities must be combined with actual `image transcode --help` discovery.
+
+## Lossy image byte targets
+
+For JPEG or explicit native lossy WebP use the [target-size examples](images.md#target-a-jpeg-or-native-lossy-webp-byte-size). Both `--target-bytes` and `--min-quality` are required; ceiling quality and JPEG sampling remain explicit as documented. No resize or --png-common combination, no best-effort oversized output, and no automatic quality-floor reduction.
