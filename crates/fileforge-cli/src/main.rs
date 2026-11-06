@@ -104,7 +104,9 @@ enum ServeCommand {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Experimental PNG-only info, reencoding, clockwise rotation and crop. No JPEG or resizing.
+    /// Bounded PNG/JPEG/WebP info/transcode with resize/crop/rotate/flip; PNG-only editing.
+    ///
+    /// Requires image-processing; native WebP encoding additionally requires native-webp.
     #[cfg(feature = "image-processing")]
     Image {
         #[command(subcommand)]
