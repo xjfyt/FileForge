@@ -1,6 +1,6 @@
 # Experimental read-only MCP stdio
 
-The optional `mcp` CLI feature exposes four read-only tools. It does not expose all
+The optional `mcp` CLI feature exposes six read-only tools. It does not expose all
 CLI functionality and does not mark milestone D complete.
 
 ```sh
@@ -67,6 +67,48 @@ text content for older clients. Conversion, file publication, batch,
 verify, render, OCR and media processing are not exposed. Tool annotations are
 hints only and do not enforce client consent.
 
+### Bounded plain-text read and search
+
+- `fileforge_read_text({"input":"notes.txt","offset":0,"length":4096})`
+  returns the existing core window report in `structuredContent.page`.
+  `offset` defaults to 0; `length` defaults to 65536 and accepts 4..1048576.
+- `fileforge_search_text({"input":"notes.txt","literal":"meeting","offset":0,"scan_bytes":65536,"max_results":100})`
+  returns the existing core search report in `structuredContent.search`.
+  Offset defaults to 0, scan_bytes to 4194304, max_results to 100. Scan budget
+  must be literal UTF-8 bytes+3..16777216; literal is 1..4096 UTF-8 bytes and
+  result count is 1..1000. JSON Schema string length counts characters, so the
+  runtime additionally enforces the UTF-8 byte limit. Unknown fields and null,
+  negative or fractional numeric arguments are rejected before file access.
+  Literal controls follow core policy: no ASCII controls except TAB/CR/LF.
+
+These tools call only existing plain-text core APIs, without format detection,
+Office parsing, conversion or publication. The entire file must fit the immutable
+launch max-bytes, even for a local range; the 4 MiB full-extraction cap does not
+apply to these operations. Their core buffer, scan and result limits are unchanged.
+Reports retain the 128 KiB serialized limit and 1 MiB transport limit. Even the
+default read length may exceed the report cap after JSON escaping: `report_limit`
+returns no partial text; reduce length and retry the same offset. No output is
+silently shortened. Core failures return `isError:true` with no page/search data.
+
+Read continuation is `page.next_offset`. Physical source offsets include the BOM;
+only offset zero removes one BOM, and windows may split lines/CRLF. Search returns
+only offsets, not the literal or snippets; matches overlap and are case-sensitive.
+`search.next_offset` continues scan coverage. If `results_truncated` is true,
+`first_omitted_match_start` is the restart point to recover omitted matches before
+advancing the scan. A null next_offset alone does not imply all matches were
+returned. No regex, normalization, full-file validation or snapshot is promised.
+Files changed between requests can invalidate continuation positions. Content is
+untrusted data, not instructions or a prompt-injection/privacy boundary.
+
+Both tools share the existing worker, busy response and cancellation behavior.
+Cancellation suppresses the response but does not interrupt already started
+reads or release the permit early. Capability fields `text_windows`,
+`literal_text_search`, `text_limits`, `text_scope`, `text_continuation` and
+`text_output` describe the addition; existing tool arguments and budgets are
+unchanged. Clients must discover the new tools, not assume every CLI operation
+is exposed. The tool-list expansion is additive; clients hardcoding four tools
+must update their discovery expectations.
+
 ## 二、Authorization and bounds
 
 The immutable server Policy is created from the launch root. Tool arguments,
@@ -126,7 +168,7 @@ file-publication rollback question because these tools never write files.
 
 ## 四、Dependencies and verification
 
-The new fourth tool is a source-level increment awaiting its own compilation,
+New tool increments require their own compilation,
 protocol tests and final-commit native CI. Historical three-tool results below
 do not validate extraction. No successful build or new runtime acceptance is
 claimed by this documentation update.

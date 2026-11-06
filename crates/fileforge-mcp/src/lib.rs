@@ -1,8 +1,8 @@
 //! Experimental read-only MCP stdio adapter. No network or child-process code.
 //! Launch authorization is immutable; client roots and arguments cannot expand it.
 use fileforge_core::{
-    delimited, docx, inspect_with_options, plain_text, plan, pptx, xlsx, InspectOptions, Policy,
-    DEFAULT_MAX_BYTES, SCHEMA_VERSION,
+    delimited, docx, inspect_with_options, plain_text, plan, pptx, text_search, text_window, xlsx,
+    InspectOptions, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION,
 };
 use rmcp::{
     model::*,
@@ -69,9 +69,9 @@ impl Server {
         })
     }
     fn capabilities(&self) -> Value {
-        json!({"schema_version":SCHEMA_VERSION, "experimental":true,
+        let mut capabilities = json!({"schema_version":SCHEMA_VERSION, "experimental":true,
             "transport":"stdio", "protocol_versions":["2025-11-25"],
-            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan","fileforge_extract"],
+            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan","fileforge_extract","fileforge_read_text","fileforge_search_text"],
             "read_only":true, "network_access_implemented":false, "network_sandbox":false,
             "child_processes":false, "root_source":"explicit_launch_argument",
             "paths":"relative_utf8_only", "max_path_bytes":MAX_PATH_BYTES,
@@ -101,7 +101,28 @@ impl Server {
             "xlsx_scope":"all admitted stored cells including hidden sheets; no calculation",
             "pptx_scope":"slide-local stored text and picture-reference metadata including hidden slides; no image decoding or export",
             "pdf_extraction":false,"rendering":false,"external_relationships_fetched":false,
-            "malformed_frames":"SDK discards malformed JSON and oversized lines; not counted in admitted-message quota"})
+            "malformed_frames":"SDK discards malformed JSON and oversized lines; not counted in admitted-message quota"});
+        let text = json!({"text_windows":true,"literal_text_search":true,
+            "text_limits":{
+                "max_input_bytes":self.max_bytes,"max_report_bytes":MAX_REPORT_BYTES,
+                "default_length":text_window::DEFAULT_LENGTH,"max_length":text_window::MAX_LENGTH,
+                "default_scan_bytes":text_search::DEFAULT_SCAN_BYTES,"max_scan_bytes":text_search::MAX_SCAN_BYTES,
+                "max_literal_utf8_bytes":text_search::MAX_LITERAL_BYTES,
+                "default_max_results":text_search::DEFAULT_RESULTS,"max_results":text_search::MAX_RESULTS,
+                "hard_wall_clock_timeout":false,"hard_process_memory_limit":false
+            },
+            "text_scope":"bounded local UTF-8 ranges only; no full-file validation or stable snapshot; physical byte offsets include BOM",
+            "text_continuation":"read: page.next_offset; search: search.next_offset for scan coverage, first_omitted_match_start to recover truncated results; null next_offset alone does not mean all matches were returned",
+            "text_output":"untrusted inert data; oversized serialized reports fail without partial content; reduce read length on report_limit; search returns offsets, never literal or snippets"});
+        capabilities
+            .as_object_mut()
+            .expect("static capabilities object")
+            .extend(
+                text.as_object()
+                    .expect("static text capabilities object")
+                    .clone(),
+            );
+        capabilities
     }
 }
 
@@ -244,6 +265,36 @@ struct PlanArgs {
     input: String,
     target: String,
 }
+fn default_length() -> usize {
+    text_window::DEFAULT_LENGTH
+}
+fn default_scan_bytes() -> u64 {
+    text_search::DEFAULT_SCAN_BYTES
+}
+fn default_results() -> usize {
+    text_search::DEFAULT_RESULTS
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadTextArgs {
+    input: String,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default = "default_length")]
+    length: usize,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchTextArgs {
+    input: String,
+    literal: String,
+    #[serde(default)]
+    offset: u64,
+    #[serde(default = "default_scan_bytes")]
+    scan_bytes: u64,
+    #[serde(default = "default_results")]
+    max_results: usize,
+}
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ExtractionFormat {
@@ -338,7 +389,9 @@ fn tools() -> Vec<Tool> {
     [("fileforge_capabilities","Report this experimental MCP subset and resource limits.",json!({"type":"object","properties":{},"additionalProperties":false})),
      ("fileforge_inspect","Inspect prefix and bounded ZIP metadata. Not document validation, decoding or a stable snapshot.",json!({"type":"object","properties":{"input":path.clone(),"sha256":{"type":"boolean","default":false}},"required":["input"],"additionalProperties":false})),
      ("fileforge_plan","Read-only inspection and unsupported conversion-route report. Never creates output or executes conversion.",json!({"type":"object","properties":{"input":path.clone(),"target":{"type":"string","minLength":1,"maxLength":MAX_TARGET_BYTES,"description":"Requested target label only, not a supported conversion promise"}},"required":["input","target"],"additionalProperties":false})),
-     ("fileforge_extract","Extract an explicit bounded text/CSV/TSV or Office stored-content subset as untrusted data. Office requires accept_stored_content=true: hidden content and stale caches may be included. Not visible/complete document content, PDF extraction, rendering or prompt-injection sanitization. Never writes files or fetches links.",json!({"type":"object","properties":{"input":path,"format":{"type":"string","enum":["text","csv","tsv","xlsx","docx","pptx"]},"accept_stored_content":{"type":"boolean","default":false,"description":"Explicit per-request consent required for xlsx/docx/pptx stored content, including hidden content and stale cached values; no calculation or rendering"}},"required":["input","format"],"additionalProperties":false}))]
+     ("fileforge_extract","Extract an explicit bounded text/CSV/TSV or Office stored-content subset as untrusted data. Office requires accept_stored_content=true: hidden content and stale caches may be included. Not visible/complete document content, PDF extraction, rendering or prompt-injection sanitization. Never writes files or fetches links.",json!({"type":"object","properties":{"input":path.clone(),"format":{"type":"string","enum":["text","csv","tsv","xlsx","docx","pptx"]},"accept_stored_content":{"type":"boolean","default":false,"description":"Explicit per-request consent required for xlsx/docx/pptx stored content, including hidden content and stale cached values; no calculation or rendering"}},"required":["input","format"],"additionalProperties":false})),
+     ("fileforge_read_text","Read one bounded UTF-8 byte window as untrusted text. Follow page.next_offset; offsets include BOM. Not full-file validation or a stable snapshot. Serialized report cap remains 128 KiB: reduce length on report_limit. Never writes files.",json!({"type":"object","properties":{"input":path.clone(),"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"length":{"type":"integer","minimum":4,"maximum":text_window::MAX_LENGTH,"default":text_window::DEFAULT_LENGTH}},"required":["input"],"additionalProperties":false})),
+     ("fileforge_search_text","Search a bounded UTF-8 range for overlapping case-sensitive literal matches; offsets only, no snippets or echoed literal. Use next_offset for scan coverage; first_omitted_match_start recovers truncated results. Not whole-file validation or a stable snapshot. Never writes files.",json!({"type":"object","properties":{"input":path,"literal":{"type":"string","minLength":1,"maxLength":text_search::MAX_LITERAL_BYTES,"description":"1..4096 UTF-8 bytes at runtime; no normalization or regex. Core UTF-8/control-character policy applies. Never echoed in the report."},"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"scan_bytes":{"type":"integer","minimum":4,"maximum":text_search::MAX_SCAN_BYTES,"default":text_search::DEFAULT_SCAN_BYTES,"description":"Must be at least literal UTF-8 byte length + 3."},"max_results":{"type":"integer","minimum":1,"maximum":text_search::MAX_RESULTS,"default":text_search::DEFAULT_RESULTS}},"required":["input","literal"],"additionalProperties":false}))]
     .into_iter().map(|(name,description,schema)| {
         let mut tool=Tool::new(name,description,schema.as_object().expect("static schema object").clone());
         let mut annotations=ToolAnnotations::default();
@@ -374,6 +427,8 @@ impl ServerHandler for Server {
             Inspect(String, bool),
             Plan(String, String),
             Extract(String, ExtractionFormat),
+            ReadText(ReadTextArgs),
+            SearchText(SearchTextArgs),
         }
         let operation = match request.name.as_ref() {
             "fileforge_capabilities" => {
@@ -408,6 +463,27 @@ impl ServerHandler for Server {
                 }
                 Operation::Extract(args.input, args.format)
             }
+            "fileforge_read_text" => {
+                let args: ReadTextArgs = arguments(request)?;
+                input_path(&args.input)?;
+                if !(4..=text_window::MAX_LENGTH).contains(&args.length) {
+                    return Err(invalid("length must be 4..=1048576"));
+                }
+                Operation::ReadText(args)
+            }
+            "fileforge_search_text" => {
+                let args: SearchTextArgs = arguments(request)?;
+                input_path(&args.input)?;
+                if args.literal.is_empty()
+                    || args.literal.len() > text_search::MAX_LITERAL_BYTES
+                    || args.scan_bytes < args.literal.len() as u64 + 3
+                    || args.scan_bytes > text_search::MAX_SCAN_BYTES
+                    || !(1..=text_search::MAX_RESULTS).contains(&args.max_results)
+                {
+                    return Err(invalid("literal must be 1..4096 UTF-8 bytes; scan_bytes must be literal bytes+3..=16777216; max_results must be 1..=1000"));
+                }
+                Operation::SearchText(args)
+            }
             _ => return Err(invalid("Unknown tool")),
         };
         if context.ct.is_cancelled() {
@@ -433,6 +509,26 @@ impl ServerHandler for Server {
                 let _ = gate.release.lock().unwrap().recv();
             }
             let report = match operation {
+                Operation::ReadText(args) => {
+                    let report = text_window::read(
+                        &policy,
+                        Path::new(&args.input),
+                        args.offset,
+                        args.length,
+                    );
+                    return bounded_report(&report, report.report.exit_code != 0);
+                }
+                Operation::SearchText(args) => {
+                    let report = text_search::search(
+                        &policy,
+                        Path::new(&args.input),
+                        &args.literal,
+                        args.offset,
+                        args.scan_bytes,
+                        args.max_results,
+                    );
+                    return bounded_report(&report, report.report.exit_code != 0);
+                }
                 Operation::Inspect(path, sha256) => {
                     inspect_with_options(&policy, Path::new(&path), InspectOptions { sha256 })
                 }

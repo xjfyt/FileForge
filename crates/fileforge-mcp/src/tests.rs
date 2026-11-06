@@ -89,7 +89,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 6);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
@@ -525,6 +525,473 @@ fn extract_obeys_launch_input_limit_and_single_worker_limit() {
             value["result"]["structuredContent"]["document"],
             Value::Null
         );
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_tool_schemas_and_default_reports_match_core() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample"), "hello 雪 hello").unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await;
+        let list = client.response().await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let read = tools
+            .iter()
+            .find(|t| t["name"] == "fileforge_read_text")
+            .unwrap();
+        let search = tools
+            .iter()
+            .find(|t| t["name"] == "fileforge_search_text")
+            .unwrap();
+        assert_eq!(
+            read["inputSchema"]["properties"]["length"]["maximum"],
+            text_window::MAX_LENGTH
+        );
+        assert_eq!(
+            read["inputSchema"]["properties"]["length"]["default"],
+            text_window::DEFAULT_LENGTH
+        );
+        assert_eq!(
+            search["inputSchema"]["properties"]["max_results"]["maximum"],
+            text_search::MAX_RESULTS
+        );
+        assert_eq!(
+            search["inputSchema"]["properties"]["scan_bytes"]["default"],
+            text_search::DEFAULT_SCAN_BYTES
+        );
+        let caps = client.call("fileforge_capabilities", json!({})).await;
+        let caps = &caps["result"]["structuredContent"];
+        assert_eq!(caps["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(caps["text_windows"], true);
+        assert_eq!(caps["literal_text_search"], true);
+        assert_eq!(caps["text_limits"]["max_input_bytes"], DEFAULT_MAX_BYTES);
+        assert_eq!(caps["text_limits"]["max_report_bytes"], MAX_REPORT_BYTES);
+        for (name, args, field) in [
+            ("fileforge_read_text", json!({"input":"sample"}), "page"),
+            (
+                "fileforge_search_text",
+                json!({"input":"sample","literal":"hello"}),
+                "search",
+            ),
+        ] {
+            let value = client.call(name, args).await;
+            assert_eq!(value["result"]["isError"], false, "{value}");
+            let report = &value["result"]["structuredContent"];
+            assert_eq!(report[field]["entire_source_validated"], false);
+            assert_eq!(report["outputs"], json!([]));
+            assert_eq!(
+                serde_json::from_str::<Value>(
+                    value["result"]["content"][0]["text"].as_str().unwrap()
+                )
+                .unwrap(),
+                *report
+            );
+            let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+            let core = if field == "page" {
+                serde_json::to_value(text_window::read(
+                    &policy,
+                    Path::new("sample"),
+                    0,
+                    text_window::DEFAULT_LENGTH,
+                ))
+                .unwrap()
+            } else {
+                serde_json::to_value(text_search::search(
+                    &policy,
+                    Path::new("sample"),
+                    "hello",
+                    0,
+                    text_search::DEFAULT_SCAN_BYTES,
+                    text_search::DEFAULT_RESULTS,
+                ))
+                .unwrap()
+            };
+            assert_eq!(report[field], core[field]);
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_window_pagination_preserves_bom_unicode_and_eof() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let source = "\u{feff}雪😀\r\nhello雪";
+        std::fs::write(root.path().join("sample"), source).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let mut offset = 0;
+        let mut text = String::new();
+        let mut pages = 0;
+        loop {
+            let value = client
+                .call(
+                    "fileforge_read_text",
+                    json!({"input":"sample","offset":offset,"length":4}),
+                )
+                .await;
+            assert_eq!(value["result"]["isError"], false, "{value}");
+            let page = &value["result"]["structuredContent"]["page"];
+            assert_eq!(page["start_byte"], offset);
+            assert_eq!(page["initial_bom_removed"], offset == 0);
+            text.push_str(page["text"].as_str().unwrap());
+            pages += 1;
+            assert!(pages < 20);
+            match page["next_offset"].as_u64() {
+                Some(next) => {
+                    assert!(next > offset);
+                    offset = next;
+                }
+                None => {
+                    assert_eq!(page["end_of_file"], true);
+                    break;
+                }
+            }
+        }
+        assert_eq!(text, source.strip_prefix('\u{feff}').unwrap());
+        let eof = client
+            .call(
+                "fileforge_read_text",
+                json!({"input":"sample","offset":source.len(),"length":4}),
+            )
+            .await;
+        assert_eq!(eof["result"]["isError"], false);
+        assert_eq!(eof["result"]["structuredContent"]["page"]["text"], "");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("sample")).unwrap(),
+            source
+        );
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_search_scan_and_truncated_match_continuations_are_distinct() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let source = "\u{feff}雪aaa雪aaa雪aaa";
+        std::fs::write(root.path().join("sample"), source).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let mut offset = 0;
+        let mut found = Vec::new();
+        for _ in 0..30 {
+            let value = client
+                .call(
+                    "fileforge_search_text",
+                    json!({"input":"sample","literal":"aaa雪","offset":offset,"scan_bytes":9}),
+                )
+                .await;
+            assert_eq!(value["result"]["isError"], false, "{value}");
+            let search = &value["result"]["structuredContent"]["search"];
+            found.extend(
+                search["matches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["start_byte"].as_u64().unwrap()),
+            );
+            assert!(search.get("literal").is_none());
+            assert!(search.get("text").is_none());
+            match search["next_offset"].as_u64() {
+                Some(next) => {
+                    assert!(next > offset);
+                    offset = next;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(
+            found,
+            source
+                .match_indices("aaa雪")
+                .map(|(i, _)| i as u64)
+                .collect::<Vec<_>>()
+        );
+        std::fs::write(root.path().join("overlap"), "aaaaa").unwrap();
+        let first = client
+            .call(
+                "fileforge_search_text",
+                json!({"input":"overlap","literal":"aaa","max_results":1}),
+            )
+            .await;
+        let search = &first["result"]["structuredContent"]["search"];
+        assert_eq!(search["total_matches_in_scan"], 3);
+        assert_eq!(search["results_truncated"], true);
+        assert_eq!(search["first_omitted_match_start"], 1);
+        assert!(search["next_offset"].is_null());
+        let second = client
+            .call(
+                "fileforge_search_text",
+                json!({"input":"overlap","literal":"aaa","offset":1}),
+            )
+            .await;
+        assert_eq!(
+            second["result"]["structuredContent"]["search"]["matches"],
+            json!([{"start_byte":1,"end_byte":4},{"start_byte":2,"end_byte":5}])
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("sample")).unwrap(),
+            source
+        );
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_tools_reject_invalid_arguments_and_policy_overrides() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (name, base, invalids) in [
+            (
+                "fileforge_read_text",
+                json!({"input":"missing"}),
+                vec![
+                    json!({"length":3}),
+                    json!({"length":1048577}),
+                    json!({"length":null}),
+                    json!({"length":4.5}),
+                ],
+            ),
+            (
+                "fileforge_search_text",
+                json!({"input":"missing","literal":"雪"}),
+                vec![
+                    json!({"literal":""}),
+                    json!({"literal":"雪".repeat(1366)}),
+                    json!({"scan_bytes":5}),
+                    json!({"scan_bytes":16777217}),
+                    json!({"max_results":0}),
+                    json!({"max_results":1001}),
+                    json!({"max_results":null}),
+                ],
+            ),
+        ] {
+            for change in invalids.into_iter().chain([
+                json!({"root":"/"}),
+                json!({"output":"out"}),
+                json!({"max_bytes":999}),
+                json!({"accept_stored_content":true}),
+                json!({"offset":-1}),
+                json!({"offset":null}),
+                json!({"offset":1.5}),
+                json!({"input":"../escape"}),
+                json!({"input":"/absolute"}),
+                json!({"input":"a\\b"}),
+                json!({"input":"https://example.invalid"}),
+            ]) {
+                let mut args = base.clone();
+                args.as_object_mut()
+                    .unwrap()
+                    .extend(change.as_object().unwrap().clone());
+                let value = client.call(name, args).await;
+                assert_eq!(value["error"]["code"], -32602, "{value}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_tools_encoding_input_limits_and_report_limits_fail_without_content() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("bad"), b"aaa\xff").unwrap();
+        std::fs::write(root.path().join("unicode"), "雪hello").unwrap();
+        std::fs::write(root.path().join("large"), "x".repeat(20)).unwrap();
+        let mut client = Client::new(Server::new(root.path(), 10).unwrap());
+        client.initialize().await;
+        for (name, extra, field) in [
+            ("fileforge_read_text", json!({"length":4}), "page"),
+            (
+                "fileforge_search_text",
+                json!({"literal":"a","max_results":1}),
+                "search",
+            ),
+        ] {
+            for (input, offset) in [
+                ("bad", 0),
+                ("unicode", 1),
+                ("large", 0),
+                ("unicode", u64::MAX),
+                ("missing", 0),
+            ] {
+                let mut args = extra.clone();
+                args["input"] = json!(input);
+                args["offset"] = json!(offset);
+                let value = client.call(name, args).await;
+                assert_eq!(value["result"]["isError"], true, "{value}");
+                assert!(value["result"]["structuredContent"][field].is_null());
+            }
+        }
+        let control = client
+            .call(
+                "fileforge_search_text",
+                json!({"input":"unicode","literal":"\u{0000}"}),
+            )
+            .await;
+        assert_eq!(control["result"]["isError"], true);
+        assert!(control["result"]["structuredContent"]["search"].is_null());
+        client.finish().await;
+        // Valid text with heavy JSON escaping can exceed the unchanged report cap.
+        std::fs::write(
+            root.path().join("escaped"),
+            "\t".repeat(text_window::DEFAULT_LENGTH),
+        )
+        .unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let value = client
+            .call("fileforge_read_text", json!({"input":"escaped"}))
+            .await;
+        assert_eq!(value["result"]["structuredContent"]["code"], "report_limit");
+        assert!(value["result"]["structuredContent"].get("page").is_none());
+        let smaller = client
+            .call("fileforge_read_text", json!({"input":"escaped","length":4}))
+            .await;
+        assert_eq!(smaller["result"]["isError"], false);
+        assert_eq!(
+            smaller["result"]["structuredContent"]["page"]["next_offset"],
+            4
+        );
+        client.finish().await;
+    });
+}
+
+#[test]
+fn text_tools_busy_and_running_cancellation_keep_worker_permit() {
+    for (name, args) in [
+        ("fileforge_read_text", json!({"input":"sample","length":4})),
+        (
+            "fileforge_search_text",
+            json!({"input":"sample","literal":"hello"}),
+        ),
+    ] {
+        run(async {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::write(root.path().join("sample"), "hello").unwrap();
+            let mut server = server(root.path());
+            let (release, rx) = std::sync::mpsc::channel();
+            let gate = Arc::new(TestGate {
+                started: tokio::sync::Notify::new(),
+                release: std::sync::Mutex::new(rx),
+            });
+            server.gate = Some(gate.clone());
+            let worker = server.worker.clone();
+            let mut client = Client::new(server);
+            client.initialize().await;
+            client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":name,"arguments":args}})).await;
+            tokio::time::timeout(Duration::from_secs(3), gate.started.notified())
+                .await
+                .unwrap();
+            client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":50}})).await;
+            for (other, arguments) in [
+                ("fileforge_read_text", json!({"input":"sample"})),
+                (
+                    "fileforge_search_text",
+                    json!({"input":"sample","literal":"hello"}),
+                ),
+            ] {
+                let busy = client.call(other, arguments).await;
+                assert_eq!(busy["result"]["structuredContent"]["code"], "busy");
+            }
+            assert_eq!(worker.available_permits(), 0);
+            let caps = client.call("fileforge_capabilities", json!({})).await;
+            assert_eq!(caps["result"]["isError"], false);
+            release.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while worker.available_permits() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            client
+                .send(json!({"jsonrpc":"2.0","id":51,"method":"ping"}))
+                .await;
+            assert_eq!(client.response().await["id"], 51);
+            client.finish().await;
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("sample")).unwrap(),
+                "hello"
+            );
+        });
+    }
+}
+
+#[test]
+fn text_tools_empty_files_and_search_result_boundary() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("empty"), "").unwrap();
+        std::fs::write(root.path().join("matches"), "a".repeat(1001)).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (name, args, field) in [
+            ("fileforge_read_text", json!({"input":"empty"}), "page"),
+            (
+                "fileforge_search_text",
+                json!({"input":"empty","literal":"a"}),
+                "search",
+            ),
+        ] {
+            let value = client.call(name, args).await;
+            assert_eq!(value["result"]["isError"], false);
+            assert_eq!(
+                value["result"]["structuredContent"][field]["end_of_file"],
+                true
+            );
+            assert!(value["result"]["structuredContent"][field]["next_offset"].is_null());
+        }
+        let value = client
+            .call(
+                "fileforge_search_text",
+                json!({"input":"matches","literal":"a","max_results":1000}),
+            )
+            .await;
+        assert_eq!(value["result"]["isError"], false);
+        let search = &value["result"]["structuredContent"]["search"];
+        assert_eq!(search["matches"].as_array().unwrap().len(), 1000);
+        assert_eq!(search["first_omitted_match_start"], 1000);
+        assert_eq!(search["results_truncated"], true);
+        client.finish().await;
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn text_tools_reject_symlink_input_without_text_disclosure() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "not for this root").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("link"))
+            .unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for (name, args, field) in [
+            ("fileforge_read_text", json!({"input":"link"}), "page"),
+            (
+                "fileforge_search_text",
+                json!({"input":"link","literal":"not"}),
+                "search",
+            ),
+        ] {
+            let value = client.call(name, args).await;
+            assert_eq!(value["result"]["isError"], true);
+            assert!(value["result"]["structuredContent"][field].is_null());
+            assert!(!value.to_string().contains("not for this root"));
+        }
         client.finish().await;
     });
 }
