@@ -68,4 +68,4 @@ fileforge --root ./inputs --json verify table.csv --format csv --to md --against
 
 `plan table.csv --format csv --to tsv` 支持 CSV/TSV → CSV/TSV 四个显式组合，包括同方言重编码。它调用同一有界转换器，完整解析和生成后丢弃内容，仅输出报告，不写文件、不返回正文、产物哈希或发布回执。输入、字段、行列及生成内容预算不变，默认拒绝公式式文本（包括负数文本），不接受 `--value-policy preserve` 或输出参数。空表、参差行及格式规范化与默认 `convert` 相同。没有指定 `--format` 时仍不猜测路线，保留探测加 unsupported 的旧行为。
 
-这是 CLI 扩展；MCP plan/convert/verify 的六条 HTML/Markdown 路线不变。规划仍读取完整来源，不是隐私过滤、稳定快照，也不保证未来转换成功。
+MCP plan/convert/verify 也显式支持这四条重编码路线，合计十条路线；预算及响应边界见 [MCP 合同](mcp-stdio.md#delimited-re-encoding-compatibility)。规划仍读取完整来源，不是隐私过滤、稳定快照，也不保证未来转换成功。

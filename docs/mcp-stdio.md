@@ -79,7 +79,9 @@ closed enum. Existing calls without format do not change behavior. Unsupported
 format/target combinations do not enable new conversion routes. There are no
 output options, root overrides, value-policy overrides, Office or media routes.
 
-The six explicit routes use the same converters as CLI planning and return only
+Explicit routes are text/CSV/TSV → HTML/Markdown plus CSV/TSV → CSV/TSV (including same-dialect re-encoding). Text → CSV/TSV is unsupported for plan and a protocol error before input access for convert/verify.
+
+The ten explicit routes use the same converters as CLI planning and return only
 the core Report through `structuredContent` and matching JSON text content.
 Status, exit_code, engine, fidelity, warnings, losses and diagnostics are retained;
 job identifiers and durations naturally vary. `outputs` is empty, and source text,
@@ -88,10 +90,10 @@ are not included. Plan is not a privacy/redaction boundary: admitted source byte
 are fully read and the bounded artifact is generated internally before disposal.
 Success does not reserve output or guarantee a later operation or stable source.
 
-Input is limited to min(launch max-bytes, 4 MiB); generated HTML/Markdown is limited
+Input is limited to min(launch max-bytes, 4 MiB); generated artifacts is limited
 to 16 MiB. Table limits remain 10000 rows, 256 columns and 64 KiB per field;
-Markdown additionally limits the rectangular presentation to 100000 cells and
-always uses reject-formula-like (including negative numeric strings), without
+Markdown additionally limits the rectangular presentation to 100000 cells.
+CSV/TSV Markdown and re-encoding always use reject-formula-like (including negative numeric strings), without
 preserve. Existing UTF-8/control policies, escaped-output expansion checks and
 all core budgets apply. MCP retains its 128 KiB report, 1 MiB response, 64 KiB
 frame, 256-message session and single-worker limits; no request expands them.
@@ -99,7 +101,7 @@ Failures return diagnostics without partial artifacts. The same busy/cancellatio
 rules apply; cancellation does not interrupt conversion or release its permit
 early. These are algorithmic bounds, not hard RSS/CPU/time guarantees.
 
-Discover `planning_formats`, `planning_targets`, `planning_limits` and
+Discover `planning_routes`, `planning_formats`, `planning_targets`, `planning_limits` and
 `planning_format_required_for_validation` before relying on explicit routes.
 The existing plan interface and its metadata-only output are unchanged.
 `conversion:true` and `conversion_output:true` now describe the separately
@@ -110,24 +112,24 @@ requested conversion tool below. `publication:false` remains unchanged.
 `fileforge_convert({"input":"notes.txt","format":"text","target":"md"})`
 returns the generated artifact only when explicitly requested. All three fields
 are required. `format` is exactly `text`, `csv` or `tsv`; `target` is exactly
-`html` or `md`. Missing/null values, unknown routes and extra fields are protocol
+`html` or `md` for text, and `html`, `md`, `csv` or `tsv` for CSV/TSV. Missing/null values, unknown routes and extra fields are protocol
 errors before input access. There is no autodetection, selection, pagination,
 root/output option, value-policy override, Office/media route or publication.
 
-All six routes call the same core converters as the CLI and explicit plan.
+All ten routes call the same core converters as the CLI and explicit plan.
 `structuredContent` flattens the original core report: status, exit_code, engine,
 fidelity, warnings, losses and diagnostics are preserved. On success,
 `conversion.content` is the complete generated UTF-8 string, with `format` and
 `encoding`. Plain-text and delimited-Markdown routes also retain their existing
 core metadata (for example BOM/source counts or row widths/padding). Delimited
 HTML has only format/encoding/content in conversion; it does not invent table
-metadata. `outputs` stays empty; there is no publication receipt or output hash.
+metadata. Re-encoding retains source/target dialect, encoding, CRLF record ending, row/column counts and value policy; every field is quoted, ragged rows retained, no BOM, type inference or formula evaluation. Quoting is not spreadsheet-injection protection. `outputs` stays empty; there is no publication receipt or output hash.
 Core failures have `conversion:null` and `isError:true`. The same JSON appears
 in MCP text content for older clients; it is not a separately rendered resource.
 
 The existing launch/input limits and all parser/converter limits remain intact:
 input is min(launch max-bytes, 4 MiB); generated output at most 16 MiB; table and
-rectangular-cell limits are as for plan. CSV/TSV Markdown always uses
+rectangular-cell limits are as for plan. CSV/TSV Markdown and re-encoding always uses
 reject-formula-like (including negative numeric strings); HTML retains its
 existing inert-text behavior. The serialized report, including escaped artifact
 and metadata, must fit 128 KiB, so useful returned artifacts are much smaller
@@ -153,21 +155,21 @@ cancellation suppresses the response, but already-started synchronous conversion
 continues and retains its permit until completion. It does not guarantee zero
 internal processing, immediate erasure, a stable snapshot or hard CPU/RSS limits.
 
-Discover `fileforge_convert`, `conversion_formats`, `conversion_targets`,
+Discover `fileforge_convert`, `conversion_routes`, `conversion_formats`, `conversion_targets`,
 `conversion_limits`, `conversion_value_policy`, `conversion_scope` and
 `conversion_content` before using this optional API. The conversion tool was an additive extension:
-existing tool schemas, protocol version, plan privacy behavior and budgets are
-unchanged. Clients hardcoding six tools or conversion=false must refresh their
+existing valid requests, protocol version, plan privacy behavior and budgets are
+unchanged. The re-encoding extension updates only the affected route schemas as described below. Clients hardcoding six tools or conversion=false must refresh their
 discovery/capability expectations; clients reading only text content still receive
 the same JSON as structuredContent. A positive conversion flag promises only the
-six advertised routes, not all CLI conversion features.
+ten advertised routes, not all CLI conversion features.
 
 ### Explicit exact-byte verification
 
 `fileforge_verify({"input":"notes.txt","against":"notes.md","format":"text","target":"md"})`
 compares an existing artifact against the bytes regenerated by the existing core
 converter. All four fields are required. Exactly `text`, `csv`, `tsv` sources and
-`html`, `md` targets are accepted; no autodetection or additional route is exposed.
+`html`, `md` targets are accepted for text; CSV/TSV also accepts `csv`, `tsv` targets. No autodetection or other route is exposed.
 Both paths must independently satisfy the same relative-path schema and immutable
 launch Policy. The existing core rejects source/artifact identity aliases, including
 hard links. Nothing is created, replaced or deleted, including on mismatch.
@@ -191,7 +193,7 @@ or publication receipt. Status meanings retain CLI/core semantics:
 Source limit is min(launch max-bytes, 4 MiB); the existing artifact cap is
 min(launch max-bytes, 16 MiB). These are per-file limits, not a combined allocation
 budget. Generation remains at most 16 MiB, with existing table/field/rectangular
-budgets. CSV/TSV Markdown always rejects formula-like strings; HTML retains its
+budgets. CSV/TSV Markdown and re-encoding always rejects formula-like strings; HTML retains its
 existing inert-text contract. No preserve, root, output, selection or limit override
 is accepted. The 128 KiB serialized report cap, 1 MiB response and one-worker
 lifecycle are unchanged. Artifacts larger than 128 KiB can be compared within the
@@ -208,7 +210,7 @@ paths, lengths and content fingerprints can disclose information. Use only files
 within the authorized task; preserve the core scope warnings and do not treat a
 match as approval to publish or share either file.
 
-Discover `fileforge_verify`, `verification_formats`, `verification_targets`,
+Discover `fileforge_verify`, `verification_routes`, `verification_formats`, `verification_targets`,
 `verification_limits`, `verification_value_policy`, `verification_scope` and
 `verification_output`. Adding the eighth tool changes discovery expectations only;
 existing plan/convert/extract/read/search arguments and response contracts remain
@@ -377,3 +379,9 @@ Primary references:
 - [MCP stdio specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 - [MCP tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 - [MCP cancellation specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/cancellation)
+
+### Delimited re-encoding compatibility
+
+The four CSV/TSV → CSV/TSV routes are additive to the prior six routes, not a full Cartesian product of advertised formats and targets. Use `planning_routes`, `conversion_routes` and `verification_routes` for the exact mapping. Convert/verify schemas retain their properties and required fields, extend target enums and add an `anyOf` source/target restriction. Old valid requests and responses are unchanged; clients with hardcoded enums must refresh discovery. Tools remain eight, protocol version and limits unchanged. Explicit text → CSV/TSV convert/verify requests fail before file access; plan keeps its existing unsupported report behavior. Omitted plan format still never selects a route.
+
+Default rejection includes negative numeric strings. A core diagnostic may mention preserve as a CLI alternative, but no MCP value-policy override is accepted. No API may silently retry using preserve or HTML. The complete converted source is disclosed only by an explicit convert request; metadata-only plan/verify still read sources and may disclose paths, lengths or fingerprints, not source content. JSON escaping and table metadata count toward the same 128 KiB serialized report cap, and overflow returns no partial content. Artifacts above that size can still be verified within the original artifact cap because verify returns metadata only.

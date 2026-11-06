@@ -7,7 +7,7 @@ extensions nor prefix detection select this route. Other targets for explicit pl
 supports explicit CSV/TSV → HTML/Markdown and CSV/TSV → CSV/TSV; see
 [delimited Markdown planning](plan-delimited-markdown.md) and
 [delimited re-encoding planning](delimited-conversion.md#cli-只读重编码规划).
-MCP planning remains limited to its six text/CSV/TSV → HTML/Markdown routes.
+MCP planning supports the same ten explicit routes; text → CSV/TSV remains unsupported. See the [MCP contract](mcp-stdio.md#delimited-re-encoding-compatibility).
 
 Planning calls the same bounded plain-text converter as `convert`, validates
 its generated artifact, then discards it. JSON includes only the existing report

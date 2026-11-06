@@ -125,3 +125,160 @@ fn invalid_launch_root_fails_closed_on_stderr_only() {
     assert!(out.stdout.is_empty());
     assert!(String::from_utf8_lossy(&out.stderr).contains("mcp_error"));
 }
+
+#[cfg(all(feature = "mcp", any(unix, windows)))]
+#[test]
+fn delimited_mcp_plan_convert_verify_match_real_cli() {
+    use serde_json::{json, Value};
+    use std::io::{BufRead, BufReader, Write};
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_fileforge"))
+            .current_dir(dir.path())
+            .args(["--root", ".", "serve", "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut input = child.0.stdin.take().unwrap();
+    let mut output = BufReader::new(child.0.stdout.take().unwrap());
+    {
+        let mut exchange = |message: Value| -> Value {
+            writeln!(input, "{message}").unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0);
+            serde_json::from_str(&line).unwrap()
+        };
+        assert!(exchange(json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"delimited-cli-parity","version":"1"}}})).get("result").is_some());
+        // Notifications have no response; end the exchange borrow before sending one.
+    }
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    input.flush().unwrap();
+    let cli = |command: &str, format: &str, target: &str, against: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fileforge"));
+        c.current_dir(dir.path()).args([
+            "--root", ".", "--json", command, "sample", "--format", format, "--to", target,
+        ]);
+        if against {
+            c.args(["--against", "artifact"]);
+        }
+        let out = c.output().unwrap();
+        (
+            out.status.code().unwrap(),
+            serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        )
+    };
+    let mut id = 1;
+    for (format, sep) in [("csv", ','), ("tsv", '\t')] {
+        let source = format!("\u{feff}private-cell-marker{sep}雪😀\nshort\n");
+        std::fs::write(dir.path().join("sample"), &source).unwrap();
+        for target in ["csv", "tsv"] {
+            let (code, converted) = cli("convert", format, target, false);
+            assert_eq!(code, 0);
+            let artifact = converted["conversion"]["content"].as_str().unwrap();
+            for command in ["plan", "convert", "verify"] {
+                for mode in if command == "verify" {
+                    vec!["match", "mismatch", "missing"]
+                } else {
+                    vec!["match"]
+                } {
+                    if mode == "missing" {
+                        std::fs::remove_file(dir.path().join("artifact")).unwrap();
+                    } else {
+                        std::fs::write(
+                            dir.path().join("artifact"),
+                            if mode == "mismatch" {
+                                format!("{artifact}different")
+                            } else {
+                                artifact.into()
+                            },
+                        )
+                        .unwrap();
+                    }
+                    let (code, expected) = cli(command, format, target, command == "verify");
+                    let mut args = json!({"input":"sample","format":format,"target":target});
+                    if command == "verify" {
+                        args["against"] = json!("artifact");
+                    }
+                    writeln!(input,"{}",json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":format!("fileforge_{command}"),"arguments":args}})).unwrap();
+                    input.flush().unwrap();
+                    let mut line = String::new();
+                    assert!(output.read_line(&mut line).unwrap() > 0);
+                    let response: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(response["id"], id);
+                    id += 1;
+                    assert_eq!(response["result"]["isError"], code != 0);
+                    let actual = &response["result"]["structuredContent"];
+                    for key in [
+                        "status",
+                        "exit_code",
+                        "input",
+                        "engine",
+                        "fidelity",
+                        "warnings",
+                        "losses",
+                        "diagnostics",
+                        "requested_target",
+                        "conversion",
+                        "against",
+                        "verification",
+                    ] {
+                        assert_eq!(
+                            actual.get(key),
+                            expected.get(key),
+                            "{format}/{target}/{command}/{mode}/{key}"
+                        );
+                    }
+                    assert_eq!(actual["outputs"], json!([]));
+                    assert!(actual.get("publication").is_none());
+                    assert!(actual.get("output_sha256").is_none());
+                    if command != "convert" {
+                        assert!(!response.to_string().contains("private-cell-marker"));
+                    }
+                    assert_eq!(
+                        serde_json::from_str::<Value>(
+                            response["result"]["content"][0]["text"].as_str().unwrap()
+                        )
+                        .unwrap(),
+                        *actual
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(dir.path().join("sample")).unwrap(),
+                        source
+                    );
+                    assert_eq!(
+                        std::fs::read_dir(dir.path()).unwrap().count(),
+                        if mode == "missing" { 1 } else { 2 }
+                    );
+                    if mode != "missing" {
+                        assert_eq!(
+                            std::fs::read_to_string(dir.path().join("artifact")).unwrap(),
+                            if mode == "mismatch" {
+                                format!("{artifact}different")
+                            } else {
+                                artifact.into()
+                            }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    drop(input);
+    assert!(child.0.wait().unwrap().success());
+}
