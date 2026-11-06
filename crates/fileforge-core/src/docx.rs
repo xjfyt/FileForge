@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
 use xlsx::Node;
 pub mod fields;
 pub mod images;
+pub mod merged_cells;
 pub mod numbering;
 mod sections;
 pub mod stories;
@@ -34,6 +35,9 @@ pub struct Document {
     pub header_footer_stories: Option<Vec<stories::Story>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pictures: Option<Vec<images::Picture>>,
+    /// Present only in explicit merged-cell mode; indices are zero-based.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_cells: Option<Vec<merged_cells::MergedCell>>,
 }
 /// Offsets are UTF-8 byte offsets into the indexed paragraph's text.
 /// Paragraph indices include table-cell paragraphs in body encounter order.
@@ -723,22 +727,36 @@ fn validate_table_row(row: &Node) -> Result<(), Error> {
 }
 #[inline(always)]
 fn validate_table_cell(cell: &Node) -> Result<(), Error> {
+    validate_table_cell_mode(cell, false)
+}
+fn validate_table_cell_mode(cell: &Node, include_merges: bool) -> Result<(), Error> {
     only(cell, &["tcPr", "p"])?;
     if let Some(p) = unique(cell, "tcPr")? {
-        property(
-            p,
-            &[
-                "tcW",
-                "tcBorders",
-                "tcMar",
-                "shd",
-                "vAlign",
-                "noWrap",
-                "textDirection",
-                "tcFitText",
-                "hideMark",
-            ],
-        )?;
+        const BASIC: &[&str] = &[
+            "tcW",
+            "tcBorders",
+            "tcMar",
+            "shd",
+            "vAlign",
+            "noWrap",
+            "textDirection",
+            "tcFitText",
+            "hideMark",
+        ];
+        const MERGED: &[&str] = &[
+            "tcW",
+            "tcBorders",
+            "tcMar",
+            "shd",
+            "vAlign",
+            "noWrap",
+            "textDirection",
+            "tcFitText",
+            "hideMark",
+            "gridSpan",
+            "vMerge",
+        ];
+        property(p, if include_merges { MERGED } else { BASIC })?;
     }
     Ok(())
 }
@@ -1001,6 +1019,26 @@ fn parse_parts_selected(
     include_pictures: bool,
     representation: Option<Representation>,
 ) -> Result<Document, Error> {
+    parse_parts_mode(
+        parts,
+        include_stories,
+        include_pictures,
+        representation,
+        false,
+    )
+}
+fn parse_parts_mode(
+    parts: &BTreeMap<String, Vec<u8>>,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
+    include_merges: bool,
+) -> Result<Document, Error> {
+    if include_merges && (include_stories || include_pictures || representation.is_some()) {
+        return Err(unsupported(
+            "Merged cells require a standalone full body report",
+        ));
+    }
     if include_stories && include_pictures {
         return Err(unsupported(
             "Pictures and auxiliary stories cannot be combined",
@@ -1216,6 +1254,7 @@ fn parse_parts_selected(
             .map(|types| images::Context::new(&document_relations, types)),
     };
     let mut blocks = Vec::new();
+    let mut merged_cells = include_merges.then(Vec::new);
     let mut paragraphs = 0;
     let mut cells = 0;
     for n in &body.children {
@@ -1233,6 +1272,15 @@ fn parse_parts_selected(
             Block::Paragraph {
                 text: paragraph(n, paragraphs - 1, &mut links)?,
             }
+        } else if let Some(merges) = &mut merged_cells {
+            merged_cells::table(
+                n,
+                &mut cells,
+                &mut paragraphs,
+                &mut links,
+                blocks.len(),
+                merges,
+            )?
         } else {
             table(n, &mut cells, &mut paragraphs, &mut links, 0)?
         });
@@ -1275,6 +1323,7 @@ fn parse_parts_selected(
         numbering: links.numbering,
         header_footer_stories,
         pictures,
+        merged_cells,
     })
 }
 /// All-or-error extraction through the confined input handle. Does not write files.
@@ -1354,6 +1403,29 @@ fn extract_opened_selected(
     representation: Option<Representation>,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
+    extract_opened_mode(
+        policy,
+        path,
+        include_stories,
+        include_pictures,
+        representation,
+        false,
+        file,
+    )
+}
+/// Explicit gridSpan/vMerge support in a full body report, without visual rendering.
+pub fn extract_with_merged_cells(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_opened_mode(policy, path, false, false, None, true, policy.open(path))
+}
+fn extract_opened_mode(
+    policy: &Policy,
+    path: &Path,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
+    include_merges: bool,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-docx-subset";
@@ -1374,19 +1446,30 @@ fn extract_opened_selected(
             return Err(budget());
         }
         let parts = xlsx::decode_parts(&bytes).map_err(mapped)?;
-        parse_parts_selected(&parts, include_stories, include_pictures, representation)
+        parse_parts_mode(
+            &parts,
+            include_stories,
+            include_pictures,
+            representation,
+            include_merges,
+        )
     })();
     let document = match result {
         Ok(doc) => {
             report.input.detected_format = Some(Format::OoxmlWord);
             report.input.evidence = Some("bounded_transitional_docx_subset_parse");
-            report.fidelity = if include_pictures {
+            report.fidelity = if include_merges {
+                "stored_body_text_and_merge_geometry"
+            } else if include_pictures {
                 "stored_body_text_and_inline_picture_references"
             } else if include_stories {
                 "stored_body_and_separate_header_footer_stories"
             } else {
                 "body_text_only"
             };
+            if include_merges {
+                report.warnings.push(Diagnostic {code:"docx_merged_cells".into(),message:"Explicit body gridSpan/vMerge subset. Zero-based merged_cells metadata records anchor geometry; rows, text and Markdown use a rectangular grid with empty covered positions and anchor text only. Markdown does not render merged geometry. Vertical continuation paragraphs must be empty; paragraph indices still count them. Legacy hMerge, omitted grid positions, nested tables and nonempty continuation cells are unsupported. No visual layout, style inheritance or visibility is resolved; default extraction and conversions still reject merges.".into()});
+            }
             if include_pictures {
                 report.warnings.push(Diagnostic {code:"docx_inline_pictures".into(),message:"Explicit body-inline picture references and generated missing-image text markers only, in XML order; not visual reading order or rendering. Image payloads are not checked, decoded, exported or OCR-read by extraction. Source names/alt text are untrusted metadata, not body text. Layout, size, crop, rotation, effects and visibility are not applied; default extraction and conversion still reject pictures. Raw image export is a separate explicit file command and may expose otherwise invisible pixels and private metadata.".into()});
             }
@@ -1482,6 +1565,203 @@ mod tests {
     }
     fn body(s: &str) -> Result<Document, Error> {
         parse(&archive(&fixture(s), true))
+    }
+    // Ordinary hand-authored table examples, using the existing valid package fixture.
+    fn merged_body(source: &str) -> Document {
+        let parts = fixture(source)
+            .into_iter()
+            .map(|(name, xml)| (name, xml.into_bytes()))
+            .collect();
+        parse_parts_mode(&parts, false, false, None, true).unwrap()
+    }
+    #[test]
+    fn merged_cells_confined_public_api_reports_geometry() {
+        let source = r#"<w:tbl>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>中文 anchor</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+            </w:tbl>"#;
+        let dir = tempfile::tempdir().unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        // Both ordinary stored and deflated packages exercise the confined handle
+        // and complete extraction report, rather than only the XML entrypoint.
+        for deflated in [false, true] {
+            let bytes = archive(&fixture(source), deflated);
+            std::fs::write(dir.path().join("merged.docx"), &bytes).unwrap();
+            let report = extract_with_merged_cells(&policy, Path::new("merged.docx"));
+            assert_eq!(report.report.exit_code, 0);
+            assert_eq!(
+                report.report.fidelity,
+                "stored_body_text_and_merge_geometry"
+            );
+            assert_eq!(report.report.input.size_bytes, Some(bytes.len() as u64));
+            assert!(report
+                .report
+                .warnings
+                .iter()
+                .any(|w| w.code == "docx_merged_cells"));
+            let document = report.document.unwrap();
+            assert_eq!(document.text, "中文 anchor\nSecond\t\n\t");
+            assert_eq!(
+                serde_json::to_value(document.merged_cells).unwrap(),
+                serde_json::json!([
+                    {"block_index": 0, "row_index": 0, "column_index": 0, "row_span": 2, "column_span": 2}
+                ])
+            );
+            let default = extract(&policy, Path::new("merged.docx"));
+            assert_eq!(default.report.exit_code, 3);
+            assert!(default.document.is_none());
+            assert!(default
+                .report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "unsupported_docx"));
+        }
+    }
+    #[test]
+    fn merged_cells_opt_in_preserves_plain_table_serialization() {
+        let source = "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+        let default = body(source).unwrap();
+        let merged = merged_body(source);
+        let default_json = serde_json::to_value(&default).unwrap();
+        let mut merged_json = serde_json::to_value(&merged).unwrap();
+        assert!(default_json.get("merged_cells").is_none());
+        assert_eq!(merged_json["merged_cells"], serde_json::json!([]));
+        merged_json.as_object_mut().unwrap().remove("merged_cells");
+        assert_eq!(default_json, merged_json);
+    }
+    #[test]
+    fn merged_cells_opt_in_preserves_combined_anchor_and_blank_grid() {
+        let source = r#"<w:p><w:r><w:t>Intro</w:t></w:r></w:p>
+            <w:tbl><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A &amp; B</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p><w:r><w:t>D</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        // The same normal merged table remains unsupported without explicit opt-in.
+        assert_eq!(body(source).unwrap_err().code, "unsupported_docx");
+        let document = merged_body(source);
+        assert_eq!(document.text, "Intro\n\nA & B\t\tC\n\t\tD");
+        assert!(document
+            .markdown
+            .contains("<td><p>A &amp; B</p></td><td></td><td><p>C</p></td>"));
+        let merges = document.merged_cells.as_ref().unwrap();
+        assert_eq!(merges.len(), 1);
+        let anchor = &merges[0];
+        assert_eq!(
+            (anchor.block_index, anchor.row_index, anchor.column_index),
+            (1, 0, 0)
+        );
+        assert_eq!((anchor.row_span, anchor.column_span), (2, 2));
+        let Block::Table { rows } = &document.blocks[1] else {
+            panic!("table expected")
+        };
+        assert_eq!(rows[0][0], vec!["A & B"]);
+        assert!(rows[0][1].is_empty());
+        assert!(rows[1][0].is_empty());
+        assert!(rows[1][1].is_empty());
+    }
+    #[test]
+    fn merged_cells_separate_horizontal_and_vertical_tables() {
+        let source = r#"<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Tall</w:t></w:r></w:p></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p/></w:tc></w:tr>
+            <w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr>
+            <w:tr><w:tc><w:p><w:r><w:t>Next</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+        let document = merged_body(source);
+        let merges = document.merged_cells.unwrap();
+        assert_eq!(merges.len(), 2);
+        assert_eq!(
+            (
+                merges[0].block_index,
+                merges[0].row_span,
+                merges[0].column_span
+            ),
+            (0, 1, 2)
+        );
+        assert_eq!(
+            (
+                merges[1].block_index,
+                merges[1].row_span,
+                merges[1].column_span
+            ),
+            (1, 3, 1)
+        );
+        assert_eq!(document.text, "Wide\t\n\nTall\n\n\nNext");
+    }
+    #[test]
+    fn merged_cells_nonzero_parallel_anchors_keep_source_paragraph_indices() {
+        // Normal four-column table: the merge at column 1 ends before the
+        // independent merge at column 3. Covered grid slots are not paragraphs.
+        let source = r#"<w:p><w:r><w:t>Intro</w:t></w:r></w:p>
+            <w:tbl><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>L0</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Wide</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>Tall</w:t></w:r></w:p></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>L1</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>
+              <w:tc><w:tcPr><w:vMerge w:val="continue"/></w:tcPr><w:p/></w:tc>
+            </w:tr>
+            <w:tr>
+              <w:tc><w:p><w:r><w:t>L2</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc>
+              <w:tc><w:p><w:r><w:t>C</w:t></w:r></w:p></w:tc>
+              <w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>
+            </w:tr></w:tbl>
+            <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:hyperlink w:anchor="after"><w:r><w:t>After</w:t></w:r></w:hyperlink></w:p>"#;
+        let document = merged_body(source);
+        let merges = document.merged_cells.as_ref().unwrap();
+        assert_eq!(merges.len(), 2);
+        assert_eq!(
+            (
+                merges[0].block_index,
+                merges[0].row_index,
+                merges[0].column_index,
+                merges[0].row_span,
+                merges[0].column_span
+            ),
+            (1, 0, 1, 2, 2),
+        );
+        assert_eq!(
+            (
+                merges[1].block_index,
+                merges[1].row_index,
+                merges[1].column_index,
+                merges[1].row_span,
+                merges[1].column_span
+            ),
+            (1, 0, 3, 3, 1),
+        );
+        let Block::Table { rows } = &document.blocks[1] else {
+            panic!("table expected")
+        };
+        assert_eq!(rows.iter().map(Vec::len).collect::<Vec<_>>(), vec![4, 4, 4]);
+        assert_eq!(rows[0][1], vec!["Wide"]);
+        assert_eq!(rows[0][3], vec!["Tall"]);
+        assert!(rows[0][2].is_empty());
+        assert!(rows[1][1..].iter().all(Vec::is_empty));
+        assert_eq!(rows[2][1], vec!["B"]);
+        assert_eq!(rows[2][2], vec!["C"]);
+        assert!(rows[2][3].is_empty());
+        assert_eq!(
+            document.text,
+            "Intro\n\nL0\tWide\t\tTall\nL1\t\t\t\nL2\tB\tC\t\n\nAfter"
+        );
+        // One introductory paragraph plus ten actual table-cell paragraphs.
+        assert_eq!(document.hyperlinks.len(), 1);
+        let link = &document.hyperlinks[0];
+        assert_eq!(
+            (link.paragraph_index, link.start_byte, link.end_byte),
+            (11, 0, 5)
+        );
+        assert_eq!(link.anchor.as_deref(), Some("after"));
+        assert_eq!(document.numbering.paragraphs.len(), 1);
+        assert_eq!(document.numbering.paragraphs[0].paragraph_index, 11);
+        // numId=0 is a legal explicit cancellation, requiring no numbering part.
+        assert_eq!(
+            document.numbering.paragraphs[0].declaration.number_id,
+            Some(0)
+        );
     }
     #[test]
     fn body_paragraph_sections_preserve_text_and_ignore_only_layout() {

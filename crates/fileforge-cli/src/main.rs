@@ -167,6 +167,10 @@ enum Command {
         /// Does not infer pages, section application or visual order. Conflicts with --to.
         #[arg(long)]
         include_headers_footers: bool,
+        /// DOCX only: full body report with merge geometry and blank covered grid positions.
+        /// Cannot combine with --to, pictures or header/footer stories; not visual rendering.
+        #[arg(long)]
+        include_merged_cells: bool,
         /// DOCX only: explicit body-inline picture references and missing-image markers, full report only.
         /// Conflicts with --to and --include-headers-footers; no decoding or visual layout.
         #[arg(long)]
@@ -450,6 +454,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             value["delimited_xlsx"] = json!({"sheet_name":"Sheet1", "cell_type":"inlineStr", "formulas_generated":false, "type_inference":false, "value_policy":"not_applicable_explicit_text", "source_row_widths_preserved":true, "max_cells":fileforge_core::delimited_xlsx::MAX_CELLS, "max_cell_utf16_units":fileforge_core::delimited_xlsx::MAX_CELL_UTF16_UNITS,"max_xml_bytes":fileforge_core::delimited_xlsx::MAX_XML_BYTES,"max_output_bytes":fileforge_core::delimited_xlsx::MAX_OUTPUT_BYTES,"max_json_bytes":fileforge_core::delimited_xlsx::MAX_JSON_BYTES,"binary_stdout":false,"consumer_compatibility":"limited_not_all_excel_versions", "required_readback":"current_xlsx_parser_and_exact_text_coordinates", "reader_max_input_bytes":xlsx::MAX_INPUT_BYTES, "writer_limits_guaranteed_reachable":false});
             value["conversions"].as_array_mut().unwrap().push(json!({"from":["csv","tsv"],"to":["xlsx"],"explicit_format_required":true,"destination":"file_only","required_file_destination":"experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace","binary_stdout":false,"formulas_generated":false,"max_output_bytes":fileforge_core::delimited_xlsx::MAX_OUTPUT_BYTES,"max_json_bytes":fileforge_core::delimited_xlsx::MAX_JSON_BYTES}));
             value["verification"]["routes"].as_array_mut().unwrap().push(json!({"from":["csv","tsv"],"to":["xlsx"],"comparison":"deterministic_zip_bytes","value_policy":"not_applicable_explicit_text"}));
+            value["docx_merged_cells"] = json!({"option":"--include-merged-cells","command":"extract --format docx","default":false,"full_report_only":true,"conflicts_with":["--to","--include-pictures","--include-headers-footers"],"elements":["gridSpan","vMerge"],"metadata":"merged_cells","indices":"zero_based_block_row_column","covered_grid_positions":"empty_paragraph_vectors","text_and_markdown":"rectangular_grid_anchor_text_only","markdown_renders_spans":false,"vertical_continuations":"empty_and_same_span_only","cell_budget":"expanded_grid_positions","legacy_hMerge_supported":false,"mcp_available":false});
             value["docx_html_inline_pictures"] = json!({"option":"--include-pictures","command":"convert/verify --format docx --to html","default":false,"representation":"fixed_missing_image_text_markers","image_content_included":false,"source_alt_names_targets_in_html":false,"decoding_or_ocr":false,"scope":"supported_body_inline_drawingml_only","same_full_source_budgets":true});
             value["pptx_support"]["paragraph_spacing"] = json!({"elements":["lnSpc","spcBef","spcAft"],"contexts":"supported_slide_local_paragraph_properties_only","value_encoding":"unsigned_decimal_integer","spcPts_max":158400,"spcPct_max":13200000,"percentage_strings":"unsupported","rendered":false,"inherited":false,"source_budgets_unchanged":true});
             value["docx_support"]["body_paragraph_sections"] = json!({"context":"direct_top_level_body_paragraph_properties_without_story_mode","supported_children":["type","pgSz","pgMar","cols","titlePg","docGrid"],"references":"unsupported","layout_rendered":false,"break_characters_generated":false,"paragraph_order_and_text_preserved":true,"auxiliary_story_extraction_enabled":false,"source_budgets_unchanged":true,"older_final_section_and_explicit_story_validation_unchanged":true});
@@ -646,7 +651,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "text_search_command":"search-text --literal TEXT --offset N --scan-bytes N (bounded offsets only; not a snapshot)", "text_window_command":"read-text --offset N --length N (local UTF-8; full file size limited by max-bytes, not a snapshot)", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_header_footer_stories": "--include-headers-footers (full report only)", "docx_inline_pictures":"extract --include-pictures (full report only, body-inline subset)", "image_export_source_formats":["pptx","docx"], "xlsx_all_sheets_html":"convert/verify --format xlsx --to html --all-sheets (includes hidden/veryHidden)", "conversion_input": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "delimited_conversion_output":["csv","tsv","html","md","xlsx"], "xlsx_binary_output":"CSV/TSV only; mandatory output-root/output, metadata-only receipt", "xlsx_conversion_output":["csv","tsv","html","md"], "pptx_conversion_output": ["html", "md"], "docx_conversion_output": ["html"], "docx_html_inline_picture_option":"--include-pictures (fixed missing-image markers only)", "conversion_output": ["csv", "tsv", "html", "md", "xlsx"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
+            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "text_search_command":"search-text --literal TEXT --offset N --scan-bytes N (bounded offsets only; not a snapshot)", "text_window_command":"read-text --offset N --length N (local UTF-8; full file size limited by max-bytes, not a snapshot)", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_merged_cells":"--include-merged-cells (full report only, blank covered grid positions)", "docx_header_footer_stories": "--include-headers-footers (full report only)", "docx_inline_pictures":"extract --include-pictures (full report only, body-inline subset)", "image_export_source_formats":["pptx","docx"], "xlsx_all_sheets_html":"convert/verify --format xlsx --to html --all-sheets (includes hidden/veryHidden)", "conversion_input": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "delimited_conversion_output":["csv","tsv","html","md","xlsx"], "xlsx_binary_output":"CSV/TSV only; mandatory output-root/output, metadata-only receipt", "xlsx_conversion_output":["csv","tsv","html","md"], "pptx_conversion_output": ["html", "md"], "docx_conversion_output": ["html"], "docx_html_inline_picture_option":"--include-pictures (fixed missing-image markers only)", "conversion_output": ["csv", "tsv", "html", "md", "xlsx"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
@@ -668,9 +673,24 @@ fn run(cli: Cli) -> io::Result<u8> {
         slides,
         include_headers_footers,
         include_pictures,
+        include_merged_cells,
         ..
     } = &cli.command
     {
+        if *include_merged_cells
+            && (!matches!(format, ExtractionFormat::Docx)
+                || to.is_some()
+                || *include_pictures
+                || *include_headers_footers)
+        {
+            let message = "--include-merged-cells requires --format docx and a full report without --to, --include-pictures or --include-headers-footers";
+            if cli.json {
+                emit(&error_value("invalid_arguments", message, 2), true, "")?;
+            } else {
+                eprintln!("invalid_arguments: {message}");
+            }
+            return Ok(2);
+        }
         if *include_pictures
             && (!matches!(format, ExtractionFormat::Docx)
                 || to.is_some()
@@ -2038,9 +2058,12 @@ fn run(cli: Cli) -> io::Result<u8> {
             format: ExtractionFormat::Docx,
             include_headers_footers,
             include_pictures,
+            include_merged_cells,
             ..
         } => {
-            let report = if include_pictures {
+            let report = if include_merged_cells {
+                docx::extract_with_merged_cells(&policy, &input)
+            } else if include_pictures {
                 docx::extract_with_pictures(&policy, &input)
             } else {
                 docx::extract_with_stories(&policy, &input, include_headers_footers)
@@ -2048,6 +2071,8 @@ fn run(cli: Cli) -> io::Result<u8> {
             // Serialize the complete report before touching stdout, including disclosures.
             let preamble = if cli.json {
                 ""
+            } else if include_merged_cells {
+                "DOCX body merge geometry with zero-based anchors and spans. Rows, text and Markdown use blank covered grid positions; Markdown does not render merged geometry. Not visual layout or visible-text reconstruction. See warnings.\n"
             } else if include_pictures {
                 "DOCX stored body text plus explicit inline picture references and generated missing-image markers in XML order, not visual order or rendering. Images are not decoded; names and alt text remain untrusted metadata. Layout/crop/visibility are not applied. Unsupported content fails entirely.\n"
             } else if include_headers_footers {

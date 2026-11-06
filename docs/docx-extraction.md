@@ -15,7 +15,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 - 使用常规主部件 `word/document.xml`、Transitional WordprocessingML 命名空间和普通 DOCX 主部件 content type；支持受限 ZIP stored/deflated 包。
 - 正文段落按顺序连接 run 中的 `w:t`；XML 实体被解码。保留解析后的空格、空段落、TAB、换行、不换行连字符 U+2011 和软连字符 U+00AD。XML 本身的规范化仍会发生，不承诺原始 XML 字节往返。
 - 段落中的有限 `w:hyperlink` 可以包含普通受支持 run：链接显示文字按原顺序并入段落，目标仅保存为不执行的元数据，不生成可点击链接。
-- 表格每行必须有相同数量的单元格，每格至少含一个段落。保留行、格和格内段落顺序，不凭第一行推断表头。
+- 默认表格每行必须有相同数量的单元格，每格至少含一个段落。保留行、格和格内段落顺序，不凭第一行推断表头。合并格仍默认拒绝；仅完整正文报告可显式启用下述[合并单元格子集](#显式合并单元格子集)。
 - 允许有限的格式声明、书签和校对标记，但不在结果中重现。字体、强调、标题级别、分页、样式继承和视觉阅读顺序均未解析。
 - 辅助 styles、settings、webSettings、fontTable、theme、numbering、customXml、customXmlProps 和 stylesWithEffects 关系可被接受。主 styles/numbering 的选定声明作为独立元数据保留，其余辅助内容不作为正文输出；均不用于计算有效格式。
 
@@ -29,7 +29,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 - 图片、绘图、嵌入对象、文本框、公式对象、altChunk 和内容控件。
 - 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注；默认也拒绝页眉/页脚，显式可选子集见下节。
-- 直接隐藏属性、超出子集的编号/编号修订、未知换行类型、嵌套表格、合并单元格和不规则行。
+- 直接隐藏属性、超出子集的编号/编号修订、未知换行类型、嵌套表格和不规则行；合并单元格默认拒绝，只有下述显式正文子集例外。
 - 不在有限允许列表中的格式树、Strict OOXML、宏启用主部件和 VBA 项目、正文超链接以外的外部关系。
 - 加密、ZIP64、不支持的压缩/ZIP 特性、非 UTF-8/XML 1.0、DTD 和处理指令。
 
@@ -82,7 +82,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 ## 五、报告与输出
 
-成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。未选择 `--to` 时 `outputs` 为空，不创建输出文件，`document` 包含：
+默认成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。未选择 `--to` 时 `outputs` 为空，不创建输出文件，`document` 包含：
 
 - `format`：`docx`。
 - `blocks`：顺序数组，段落为 `{"kind":"paragraph","text":"..."}`；表格为 `{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
@@ -189,7 +189,7 @@ cargo test --locked -p fileforge-cli --test docx
 - 可选 w:sz 接纳 0–96 整数、w:space 接纳 0–31 整数；这是安全提取的字面值接纳范围，不保证线框宽度符合 OOXML 有效值或消费软件的解释（例如 0/1 不据此认定为有效线框宽度），不计算钳制、默认值或显示粗细；w:color 为 auto 或六位十六进制；shadow/frame 为常用 OOXML 布尔值。允许有限 themeColor 名称（dark/light 1–2、accent1–6、hyperlink、followedHyperlink、background/text 1–2、none）及两位十六进制 themeTint/themeShade，但不求解主题或绘制效果。
 - 内边距必须显式 w:type=dxa、w:w 为 0–31680 非负十进制整数；百分比、负数、缺失属性和其他单位不支持。以上是实现支持范围，不是所有合法 OOXML 格式的完整清单。
 
-未知节点/属性、重复容器/边、非空内容、越界数值和无效字面值整体失败。全篇既有 ZIP/XML 深度/节点/输入预算、块/段落/单元格预算及输出预算不变，格式节点也计入 XML 限额。其他格式属性沿用原子集，不构成全 schema 验证；合并单元格、嵌套表格、修订、内容控件等原有拒绝策略不变。成功不表示还原了 Word 表格的视觉样式。
+未知节点/属性、重复容器/边、非空内容、越界数值和无效字面值整体失败。全篇既有 ZIP/XML 深度/节点/输入预算、块/段落/单元格预算及输出预算不变，格式节点也计入 XML 限额。其他格式属性沿用原子集，不构成全 schema 验证；此格式兼容功能本身不启用合并单元格，合并格仍须单独显式选择下述子集。嵌套表格、修订、内容控件等原有拒绝策略不变。成功不表示还原了 Word 表格的视觉样式。
 
 ## 直接段落自定义制表位声明
 
@@ -282,7 +282,7 @@ fileforge --root /path/to/files --json extract document.docx --format docx --inc
 
 ## 显式正文 inline 图片引用与原图导出
 
-`extract INPUT --format docx --include-pictures` 显式扩展完整报告的正文子集：支持正文及简单表格段落中的有限 DrawingML inline 图片，返回 `document.pictures`，并按 XML 存储顺序插入固定 `[Picture N: image content not extracted]` 文本标记。**默认提取、未启用选项的DOCX→HTML和既有text/md路线仍拒绝图片**。在extract命令中，此选项与 `--to`、`--include-headers-footers` 冲突，不做组合故事或页面索引推断。
+`extract INPUT --format docx --include-pictures` 显式扩展完整报告的正文子集：支持正文及简单表格段落中的有限 DrawingML inline 图片，返回 `document.pictures`，并按 XML 存储顺序插入固定 `[Picture N: image content not extracted]` 文本标记。**默认提取、未启用选项的DOCX→HTML和既有text/md路线仍拒绝图片**。在extract命令中，此选项与 `--to`、`--include-headers-footers`、`--include-merged-cells` 冲突，不做组合故事或页面索引推断。
 
 ### 接纳范围与来源
 
@@ -323,6 +323,26 @@ fileforge --root ./inputs --json verify report.docx --format docx --to html --in
 verify须使用该模式才能接纳带图片的同一来源；只比较**生成HTML字节**，不核对省略的像素或元数据。仅改变图像负载/alt/name且结构仍受支持时，HTML可能完全相同且verify匹配；不能据此推断图片内容相同。无图片的兼容文档在两模式下也可能生成相同HTML。仍不锁定源快照。
 
 测试覆盖重复引用/正文与表格顺序、Unicode与恶意正文转义、源图片元数据缺省、默认拒绝、无效像素不冒称验证、外链/路径/未知结构/全篇XML失败、HTML扩张预算、参数冲突、明确文件回执/不覆盖以及同模式verify。独立评审检查原DOCX HTML字节兼容；没有运行图片解码器或Office渲染器。
+
+
+<a id="显式合并单元格子集"></a>
+
+## 显式合并单元格子集
+
+```sh
+fileforge --root /path/to/files --json extract sample.docx --format docx --include-merged-cells
+```
+
+**默认仍拒绝合并单元格。** `--include-merged-cells` 仅扩展 DOCX 完整正文报告；与 `--to`、`--include-pictures`、`--include-headers-footers` 冲突，不能用于其他格式、convert、verify 或 MCP 提取。既有 HTML、选定 text/md 和辅助故事路线不因此接纳合并格。Rust 对应入口为 `docx::extract_with_merged_cells`。
+
+- 只支持单元格直接 `tcPr/gridSpan` 和 `tcPr/vMerge`：`gridSpan` 为正十进制整数；`vMerge` 接受 `restart`、`continue` 或无值（延续）。不支持旧式 `hMerge`、省略网格位置、嵌套表格或不完整矩形网格。
+- 每行按跨度展开后必须等宽；若有 `tblGrid`，展开宽度必须与其中列数一致。纵向延续必须匹配紧邻上一行、同起始列及同列跨度的活动锚点。延续单元格仍须含段落，且所有解析后段落文字必须为空；有文字时整个提取失败，不静默丢弃。
+- `document.blocks` 保持原 `kind=table` 与 `rows` 形状。锚点保留源段落文字，横向覆盖位置及纵向延续位置填空段落数组 `[]`，不复制锚点文字。`text` 与 `markdown` 都按此矩形网格输出；Markdown 不生成 `rowspan`/`colspan`，不渲染合并外观。
+- 仅启用本选项时增加 `document.merged_cells`（没有合并时为 `[]`）；默认报告省略该字段。每项包含零基 `block_index`（正文块索引）、`row_index`、`column_index`，以及正整数 `row_span`、`column_span`。记录横向跨度大于 1 或显式纵向 restart 的锚点；没有后续延续的 restart 也可保留为一行跨度，不等于视觉上存在多行合并。
+- 超链接、编号等 `paragraph_index` 仍按实际源段落计数，包括纵向延续格中的空段落；为覆盖位置补出的空数组不增加段落索引。不要把展开后的格数当作段落数。
+- 全正文累计表格预算按**展开网格位置**计量，上限仍为 10000；输入、段落、块数、关系及输出等已有预算不放宽。成功报告的 `fidelity=stored_body_text_and_merge_geometry`，附 `docx_merged_cells` 警告。默认 JSON 字段保持省略，但新增公开 Rust 结构字段会影响直接构造 `Document` 字面量的调用方。
+
+这只是源合并几何和存储文字，不恢复 Word 布局、样式继承、可见性、分页或表头语义。复杂 Word/WPS/LibreOffice 文件兼容性未认证。新增普通样本回归已编写但尚未运行 Rust 测试；当前验证状态及有限测试命令见[测试指南](testing.md#docx-合并单元格普通样本回归)。
 
 ## 直接 run 拼写提示 noProof
 

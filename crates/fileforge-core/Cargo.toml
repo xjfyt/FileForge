@@ -15,6 +15,7 @@ crc32fast = "=1.5.4"
 zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile = "3.14"
 
 [target.'cfg(windows)'.dependencies]
