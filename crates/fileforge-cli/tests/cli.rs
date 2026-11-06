@@ -25,7 +25,10 @@ fn truthful_capabilities() {
     assert!(result.status.success());
     assert!(result.stderr.is_empty());
     assert_eq!(json(&result)["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(json(&result)["schema_version"], fileforge_core::SCHEMA_VERSION);
+    assert_eq!(
+        json(&result)["schema_version"],
+        fileforge_core::SCHEMA_VERSION
+    );
     assert_eq!(json(&result)["conversions"][0]["to"], "html");
     assert_eq!(
         json(&result)["inspection_available"],
