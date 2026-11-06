@@ -2,6 +2,9 @@
     feature = "image-processing",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+
+#[path = "support/image_publication.rs"]
+mod image_publication;
 use std::{
     path::Path,
     process::{Command, Output},
@@ -56,7 +59,7 @@ fn target_jpeg_success_unreachable_and_no_replace() {
     let mut args = JPEG.to_vec();
     args.extend(["--target-bytes", "10000", "--min-quality", "40"]);
     let p = run(root, "out.jpg", "jpeg", &args);
-    assert!(p.status.success(), "{p:?}");
+    image_publication::assert_json(&p);
     let v = value(&p);
     let s = &v["conversion"]["target_size"];
     assert_eq!(s["target_met"], true);
@@ -69,12 +72,12 @@ fn target_jpeg_success_unreachable_and_no_replace() {
     let bytes = std::fs::read(root.join("out.jpg")).unwrap();
     assert!(bytes.len() <= 10000);
     let p = run(root, "out.jpg", "jpeg", &args);
-    assert!(!p.status.success());
+    image_publication::assert_rejected(&p);
     assert_eq!(std::fs::read(root.join("out.jpg")).unwrap(), bytes);
     let mut args = JPEG.to_vec();
     args.extend(["--target-bytes", "1", "--min-quality", "40"]);
     let p = run(root, "miss.jpg", "jpeg", &args);
-    assert!(!p.status.success());
+    image_publication::assert_rejected(&p);
     let v = value(&p);
     let s = &v["conversion"]["target_size"];
     assert_eq!(s["target_met"], false);
@@ -85,7 +88,7 @@ fn target_jpeg_success_unreachable_and_no_replace() {
     assert_eq!(std::fs::read(root.join("source.png")).unwrap(), source);
     // Legacy invocation remains a single transcode without new JSON fields.
     let p = run(root, "old.jpg", "jpeg", JPEG);
-    assert!(p.status.success(), "{p:?}");
+    image_publication::assert_json(&p);
     assert!(value(&p)["conversion"].get("target_size").is_none());
 }
 #[test]
@@ -135,7 +138,7 @@ fn target_rejects_ranges_resize_and_missing_consent() {
         let mut args = JPEG.to_vec();
         args.extend(extra);
         let p = run(root, "bad.jpg", "jpeg", &args);
-        assert!(!p.status.success(), "{p:?}");
+        image_publication::assert_rejected(&p);
         assert!(!root.join("bad.jpg").exists());
     }
     let p = run(
@@ -153,7 +156,7 @@ fn target_rejects_ranges_resize_and_missing_consent() {
             "40",
         ],
     );
-    assert!(!p.status.success());
+    image_publication::assert_rejected(&p);
     assert!(!root.join("alpha.jpg").exists());
     for (name, format, args) in [
         (
@@ -180,7 +183,7 @@ fn target_rejects_ranges_resize_and_missing_consent() {
         ),
     ] {
         let p = run(root, name, format, &args);
-        assert!(!p.status.success(), "{p:?}");
+        image_publication::assert_rejected(&p);
         assert!(!root.join(name).exists());
     }
 }
@@ -204,7 +207,7 @@ fn target_native_webp_zero_quality_and_alpha() {
             "0",
         ],
     );
-    assert!(p.status.success(), "{p:?}");
+    image_publication::assert_json(&p);
     let v = value(&p);
     assert_eq!(v["conversion"]["target_size"]["selected_quality"], 0);
     assert_eq!(v["conversion"]["image"]["alpha_composited"], false);
@@ -227,7 +230,7 @@ fn target_native_webp_zero_quality_and_alpha() {
             "2",
         ],
     );
-    assert!(!p.status.success());
+    image_publication::assert_rejected(&p);
     let v = value(&p);
     assert_eq!(
         v["conversion"]["target_size"]["attempts"]
@@ -255,7 +258,7 @@ fn target_native_feature_is_required() {
             "40",
         ],
     );
-    assert!(!p.status.success());
+    image_publication::assert_rejected(&p);
     assert_eq!(
         value(&p)["diagnostics"][0]["code"],
         "native_webp_unavailable"

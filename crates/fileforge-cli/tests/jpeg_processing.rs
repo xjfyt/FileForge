@@ -2,6 +2,9 @@
     feature = "image-processing",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+
+#[path = "support/image_publication.rs"]
+mod image_publication;
 // Ordinary trusted fixtures: require successful publication on the native
 // supported filesystem. Never skip unsupported output or treat refusal as pass.
 use std::{
@@ -43,7 +46,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
         "out.jpg",
     ];
     let out = run(dir.path(), &args);
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["conversion"]["image"]["lossy"], true);
     let losses = report["losses"].as_array().unwrap();
@@ -57,7 +60,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
 
     assert_eq!(report["conversion"]["image"]["alpha_composited"], true);
     let original = std::fs::read(dir.path().join("out.jpg")).unwrap();
-    assert!(!run(dir.path(), &args).status.success());
+    image_publication::assert_rejected(&run(dir.path(), &args));
     assert_eq!(std::fs::read(dir.path().join("out.jpg")).unwrap(), original);
     let info = run(
         dir.path(),
@@ -84,7 +87,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
             "back.png",
         ],
     );
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     let out = run(
         dir.path(),
         &[
@@ -106,7 +109,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
             "missing-bg.jpg",
         ],
     );
-    assert!(!out.status.success());
+    image_publication::assert_rejected(&out);
     assert!(!dir.path().join("missing-bg.jpg").exists());
     let out = run(
         dir.path(),
@@ -123,7 +126,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
             "wrong.png",
         ],
     );
-    assert!(!out.status.success());
+    image_publication::assert_rejected(&out);
     assert!(!dir.path().join("wrong.png").exists());
     assert_eq!(
         std::fs::read(dir.path().join("source.png")).unwrap(),
@@ -192,7 +195,7 @@ fn transcode_reports_only_actual_jpeg_exif_and_comment_removal() {
                 args.extend(["--quality", "90", "--sampling", "s444"]);
             }
             let out = run(dir.path(), &args);
-            assert!(out.status.success(), "{out:?}");
+            image_publication::assert_json(&out);
             assert!(
                 out.stdout.len() <= 64 * 1024,
                 "existing report budget must hold"
@@ -257,7 +260,7 @@ fn transcode_reports_only_actual_jpeg_exif_and_comment_removal() {
             "target.jpg",
         ],
     );
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for code in ["jpeg_exif_removed", "jpeg_comments_removed"] {
         assert!(value["losses"]

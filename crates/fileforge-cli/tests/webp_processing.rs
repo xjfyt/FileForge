@@ -2,6 +2,9 @@
     feature = "image-processing",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+
+#[path = "support/image_publication.rs"]
+mod image_publication;
 // Ordinary trusted fixtures: require successful publication on the native
 // supported filesystem. Never skip unsupported output or treat refusal as pass.
 use std::{
@@ -37,7 +40,7 @@ fn webp_transcode_info_parameters_and_no_replace() {
         "out.webp",
     ];
     let out = run(dir.path(), &args);
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["conversion"]["image"]["lossy"], false);
     assert_eq!(
@@ -45,7 +48,7 @@ fn webp_transcode_info_parameters_and_no_replace() {
         "lossless_webp"
     );
     let original = std::fs::read(dir.path().join("out.webp")).unwrap();
-    assert!(!run(dir.path(), &args).status.success());
+    image_publication::assert_rejected(&run(dir.path(), &args));
     assert_eq!(
         std::fs::read(dir.path().join("out.webp")).unwrap(),
         original
@@ -73,7 +76,7 @@ fn webp_transcode_info_parameters_and_no_replace() {
             "roundtrip.png",
         ],
     );
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     for extras in [
         vec!["--quality", "80"],
         vec!["--sampling", "s444"],
@@ -82,7 +85,7 @@ fn webp_transcode_info_parameters_and_no_replace() {
         let mut invalid = args.to_vec();
         invalid.extend(extras);
         let out = run(dir.path(), &invalid);
-        assert!(!out.status.success(), "{out:?}");
+        image_publication::assert_rejected(&out);
         let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(value["diagnostics"][0]["code"], "invalid_image_options");
     }
@@ -142,7 +145,7 @@ fn webp_ordinary_input_low_budget_keeps_security_exit_code() {
             "out.webp",
         ],
     );
-    assert!(out.status.success(), "{out:?}");
+    image_publication::assert_json(&out);
     for tail in [
         vec!["info", "out.webp", "--format", "webp"],
         vec![
@@ -204,7 +207,7 @@ fn native_webp_modes_receipts_and_no_replace() {
             &name,
         ];
         let out = run(dir.path(), &args);
-        assert!(out.status.success(), "{out:?}");
+        image_publication::assert_json(&out);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["conversion"]["image"]["lossy"], mode == "lossy");
         assert_eq!(v["conversion"]["image"]["options"]["webp"]["effort"], 4);
@@ -218,7 +221,7 @@ fn native_webp_modes_receipts_and_no_replace() {
         }
 
         let bytes = std::fs::read(dir.path().join(&name)).unwrap();
-        assert!(!run(dir.path(), &args).status.success());
+        image_publication::assert_rejected(&run(dir.path(), &args));
         assert_eq!(std::fs::read(dir.path().join(&name)).unwrap(), bytes);
     }
 }
@@ -251,7 +254,7 @@ fn native_mode_is_never_silently_downgraded() {
             "out.webp",
         ],
     );
-    assert!(!out.status.success());
+    image_publication::assert_rejected(&out);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["diagnostics"][0]["code"], "native_webp_unavailable");
     assert!(!dir.path().join("out.webp").exists());
@@ -290,7 +293,7 @@ fn jpeg_options_are_rejected_for_both_native_webp_modes() {
             ];
             args.extend(extra);
             let out = run(dir.path(), &args);
-            assert!(!out.status.success());
+            image_publication::assert_rejected(&out);
             let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(v["diagnostics"][0]["code"], "invalid_image_options");
             assert_eq!(v["diagnostics"][0]["message"], "JPEG quality, sampling and background options cannot be used for PNG or WebP output");

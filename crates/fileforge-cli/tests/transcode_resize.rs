@@ -2,6 +2,9 @@
     feature = "image-processing",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+
+#[path = "support/image_publication.rs"]
+mod image_publication;
 use std::process::Command;
 #[test]
 fn ordinary_transcode_resize_cli_and_no_replace() {
@@ -30,11 +33,7 @@ fn ordinary_transcode_resize_cli_and_no_replace() {
         "--output",
         "source.webp",
     ]);
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stdout)
-    );
+    image_publication::assert_json(&first);
     let args = [
         "source.webp",
         "--format",
@@ -51,18 +50,14 @@ fn ordinary_transcode_resize_cli_and_no_replace() {
         "small.png",
     ];
     let resized = run(&args);
-    assert!(
-        resized.status.success(),
-        "{}",
-        String::from_utf8_lossy(&resized.stdout)
-    );
+    image_publication::assert_json(&resized);
     let v: serde_json::Value = serde_json::from_slice(&resized.stdout).unwrap();
     assert_eq!(v["conversion"]["image"]["width"], 1);
     assert_eq!(v["conversion"]["image"]["height"], 1);
     assert_eq!(v["conversion"]["image"]["resize"]["applied"], true);
     assert_eq!(v["conversion"]["image"]["lossy"], false);
     let saved = std::fs::read(dir.path().join("small.png")).unwrap();
-    assert!(!run(&args).status.success());
+    image_publication::assert_rejected(&run(&args));
     assert_eq!(std::fs::read(dir.path().join("small.png")).unwrap(), saved);
     for tail in [
         vec!["--max-width", "1"],
@@ -83,7 +78,7 @@ fn ordinary_transcode_resize_cli_and_no_replace() {
             "invalid.png",
         ];
         args.extend(tail);
-        assert!(!run(&args).status.success());
+        image_publication::assert_rejected(&run(&args));
         assert!(!dir.path().join("invalid.png").exists());
     }
 }
@@ -117,12 +112,7 @@ fn geometry_run(
         .unwrap()
 }
 fn geometry_success(output: std::process::Output) -> serde_json::Value {
-    assert!(
-        output.status.success(),
-        "stdout={} stderr={}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    image_publication::assert_json(&output);
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -193,9 +183,9 @@ fn ordinary_geometry_cli_exact_crop_rotate_flip_alpha_and_noop() {
                 .iter()
                 .any(|v| v["code"] == "crop_discarded_pixels"));
             let saved = std::fs::read(root.join(&out)).unwrap();
-            assert!(!geometry_run(root, &input, format, "png", &out, &extra)
-                .status
-                .success());
+            image_publication::assert_rejected(&geometry_run(
+                root, &input, format, "png", &out, &extra,
+            ));
             assert_eq!(std::fs::read(root.join(&out)).unwrap(), saved);
         }
     }
@@ -284,16 +274,14 @@ fn ordinary_geometry_cli_visual_jpeg_coordinates_and_error_boundaries() {
     assert_eq!(geometry["output_width"], 4);
     assert_eq!(geometry["output_height"], 3);
     // The rectangle fits stored dimensions but not EXIF-oriented visual dimensions.
-    assert!(!geometry_run(
+    image_publication::assert_rejected(&geometry_run(
         root,
         "source.jpg",
         "jpeg",
         "png",
         "invalid.png",
-        &["--crop", "0,0,4,3"]
-    )
-    .status
-    .success());
+        &["--crop", "0,0,4,3"],
+    ));
     for extra in [
         vec!["--crop", "0,0,0,1"],
         vec!["--crop", "4294967295,0,2,2"],
@@ -309,23 +297,24 @@ fn ordinary_geometry_cli_visual_jpeg_coordinates_and_error_boundaries() {
             "10",
         ],
     ] {
-        assert!(
-            !geometry_run(root, "source.png", "png", "png", "invalid.png", &extra)
-                .status
-                .success()
-        );
+        image_publication::assert_rejected(&geometry_run(
+            root,
+            "source.png",
+            "png",
+            "png",
+            "invalid.png",
+            &extra,
+        ));
         assert!(!root.join("invalid.png").exists());
     }
-    assert!(!geometry_run(
+    image_publication::assert_rejected(&geometry_run(
         root,
         "source.png",
         "png",
         "jpeg",
         "invalid.jpg",
-        &["--rotate", "90", "--quality", "90", "--sampling", "s444"]
-    )
-    .status
-    .success());
+        &["--rotate", "90", "--quality", "90", "--sampling", "s444"],
+    ));
     assert!(!root.join("invalid.jpg").exists());
     let report = geometry_success(geometry_run(
         root,
@@ -397,7 +386,7 @@ fn ordinary_image_human_summary_reports_final_size_without_changing_pixels() {
             .unwrap()
     };
     let human = run();
-    assert!(human.status.success(), "{human:?}");
+    image_publication::assert_human(&human, &root.join("human.png"));
     let text = String::from_utf8(human.stdout).unwrap();
     let image = &report["conversion"]["image"];
     assert!(text.contains("Image: 1x1 pixels; lossless PNG"), "{text}");
@@ -411,7 +400,7 @@ fn ordinary_image_human_summary_reports_final_size_without_changing_pixels() {
     let saved = std::fs::read(root.join("human.png")).unwrap();
     assert_eq!(saved, std::fs::read(root.join("json.png")).unwrap());
     let collision = run();
-    assert!(!collision.status.success());
+    image_publication::assert_rejected(&collision);
     let text = String::from_utf8(collision.stdout).unwrap();
     assert!(!text.contains("Image: "));
     assert!(text.contains("not_published"));

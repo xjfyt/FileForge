@@ -2,6 +2,9 @@
     feature = "image-processing",
     any(target_os = "linux", target_os = "macos", target_os = "windows")
 ))]
+
+#[path = "support/image_publication.rs"]
+mod image_publication;
 // Ordinary trusted fixtures: require successful publication on the native
 // supported filesystem. Never skip unsupported output or treat refusal as pass.
 
@@ -126,7 +129,7 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
         ];
         args.extend(params);
         let out = run(dir.path(), &args);
-        assert!(out.status.success(), "{:?}", out);
+        image_publication::assert_json(&out);
         assert!(out.stderr.is_empty());
         assert_eq!(json(&out)["input"]["detected_format"], "png");
         let receipt = json(&out);
@@ -154,7 +157,7 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
             expected.metadata.output_sha256
         );
         let again = run(dir.path(), &args);
-        assert!(!again.status.success());
+        image_publication::assert_rejected(&again);
         assert_eq!(
             std::fs::read(dir.path().join(&filename)).unwrap(),
             expected.bytes
@@ -226,7 +229,7 @@ fn explicit_format_limits_arguments_and_existing_source_are_preserved() {
         ],
     ] {
         let out = run(dir.path(), &args);
-        assert!(!out.status.success(), "{:?}", out);
+        image_publication::assert_rejected(&out);
         assert_ne!(json(&out)["exit_code"], 0);
         assert_eq!(std::fs::read(dir.path().join("input.png")).unwrap(), SAMPLE);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -267,7 +270,7 @@ fn ordinary_crop_reports_losses_in_human_and_json_modes() {
         "2",
     ];
     let human = run(dir.path(), &args);
-    assert!(human.status.success(), "{:?}", human);
+    image_publication::assert_human(&human, &dir.path().join("crop-human.png"));
     let summary = String::from_utf8(human.stdout).unwrap();
     assert!(
         summary.contains("crop_discarded_pixels: Crop discarded 4 stored pixels"),
@@ -281,7 +284,7 @@ fn ordinary_crop_reports_losses_in_human_and_json_modes() {
         .unwrap();
     json_args[output_index] = "crop-json.png";
     let output = run(dir.path(), &json_args);
-    assert!(output.status.success(), "{:?}", output);
+    image_publication::assert_json(&output);
     let value = json(&output);
     assert_eq!(value["input"]["detected_format"], "png");
     assert_eq!(value["losses"][0]["code"], "crop_discarded_pixels");
@@ -314,7 +317,7 @@ fn optimize_receipt_and_argument_contract() {
         "optimized.png",
     ];
     let output = run(dir.path(), &args);
-    assert!(output.status.success(), "{output:?}");
+    image_publication::assert_json(&output);
     let value = json(&output);
     let image = &value["conversion"]["image"];
     assert_eq!(value["conversion"]["operation"], "optimize");
@@ -341,7 +344,7 @@ fn optimize_receipt_and_argument_contract() {
         let mut invalid = args.to_vec();
         invalid.extend(flag);
         let rejected = run(dir.path(), &invalid);
-        assert!(!rejected.status.success());
+        image_publication::assert_rejected(&rejected);
     }
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
@@ -365,7 +368,7 @@ fn ordinary_resize_contract_and_noop() {
     let mut args = base.to_vec();
     args.extend(["--max-width", "20", "--max-height", "20"]);
     let output = run(dir.path(), &args);
-    assert!(output.status.success());
+    image_publication::assert_json(&output);
     let v = json(&output);
     assert_eq!(v["conversion"]["image"]["resize"]["algorithm"], "lanczos3");
     assert_eq!(v["conversion"]["image"]["resize"]["applied"], false);
@@ -399,7 +402,7 @@ fn ordinary_resize_contract_and_noop() {
     ] {
         let mut args = base.to_vec();
         args.extend(params);
-        assert!(!run(dir.path(), &args).status.success());
+        image_publication::assert_rejected(&run(dir.path(), &args));
     }
     let output = run(
         dir.path(),
@@ -458,7 +461,7 @@ fn ordinary_png_human_output_discloses_retained_text_policy() {
             &target,
         ]);
         let output = run(dir.path(), &command);
-        assert!(output.status.success(), "{:?}", output);
+        image_publication::assert_human(&output, &dir.path().join(&target));
         assert!(
             String::from_utf8_lossy(&output.stdout)
                 .contains("tEXt metadata is retained and may contain private information"),
