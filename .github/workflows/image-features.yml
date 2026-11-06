@@ -105,7 +105,51 @@ jobs:
           # The CLI and all its tests share one explicit feature selection.
           cargo test -p fileforge-cli --locked --target "$TARGET" "${feature_args[@]}" \
             --test png_discovery --test jpeg_discovery --test webp_discovery \
-            --test png_processing --test jpeg_processing --test webp_processing --test mcp
+            --test png_processing --test jpeg_processing --test webp_processing --test mcp \
+            --test transcode_resize --test image_target_size
           if [[ "$FEATURES" == *fileforge-cli/mcp* ]]; then
             cargo test -p fileforge-mcp -p fileforge-cli --lib --locked --target "$TARGET" "${feature_args[@]}"
+          fi
+          # Native WebP implies image-processing. Keep core feature boundaries
+          # aligned with the CLI; do not run unrelated document/archive suites.
+          if [[ "$FEATURES" == *fileforge-cli/image-processing* || "$FEATURES" == *fileforge-cli/native-webp* ]]; then
+            core_features=image-processing
+            common_png_min=2
+            if [[ "$FEATURES" == *fileforge-cli/native-webp* ]]; then
+              core_features=native-webp
+              common_png_min=3
+            fi
+            # Check successful executions, not just Cargo's exit code: a
+            # renamed filter or newly ignored test must not silently pass.
+            core_log=$(mktemp)
+            trap 'rm -f "$core_log"' EXIT
+            test_core_filter() {
+              local minimum=$1 filter=$2
+              shift 2
+              # pipefail preserves Cargo/test failure; tee keeps the full log.
+              cargo test -p fileforge-core --lib --locked --color never --target "$TARGET" \
+                --features "$core_features" "$filter" -- "$@" | tee "$core_log"
+              if ! awk -v minimum="$minimum" '
+                /^test result: ok[.] [0-9]+ passed;/ { passed += $4; summaries++ }
+                END { exit !(summaries == 1 && passed >= minimum) }
+              ' "$core_log"; then
+                echo "Expected at least $minimum passing tests for $filter" >&2
+                exit 1
+              fi
+            }
+            png_cases=(
+              grayscale_palette_and_transparency_expand_without_losing_hidden_samples
+              optimizer_preserves_trailing_opaque_transparency_and_duplicate_indices
+              expanded_models_retain_tags_and_use_existing_resize_policy
+              ordinary_metadata_is_retained_with_reentry_and_density_rotation
+              gamma_only_refuses_actual_lanczos_but_not_noop_or_nearest
+              srgb_companion_tags_are_canonical_and_warnings_disclose_retained_text
+            )
+            for case in "${png_cases[@]}"; do
+              test_core_filter 1 "image_processing::tests::$case" --exact
+            done
+            # Ordinary PNG transcode metadata/alpha policy, including the
+            # native-only test, plus bounded target-size search contracts.
+            test_core_filter "$common_png_min" jpeg_processing::tests::common_png_
+            test_core_filter 4 image_target_size::tests::
           fi
