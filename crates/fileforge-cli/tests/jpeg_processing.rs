@@ -41,6 +41,15 @@ fn ordinary_transcode_info_no_replace_and_errors() {
     assert!(out.status.success(), "{out:?}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["conversion"]["image"]["lossy"], true);
+    let losses = report["losses"].as_array().unwrap();
+    assert_eq!(losses.len(), 2);
+    assert_eq!(losses[0]["code"], "lossy_jpeg_encoding");
+    assert_eq!(
+        losses[0]["message"],
+        "JPEG quantization and color conversion change samples even at quality 100"
+    );
+    assert_eq!(losses[1]["code"], "alpha_composited");
+
     assert_eq!(report["conversion"]["image"]["alpha_composited"], true);
     let original = std::fs::read(dir.path().join("out.jpg")).unwrap();
     assert!(!run(dir.path(), &args).status.success());

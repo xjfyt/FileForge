@@ -498,12 +498,15 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                 code: "image_transcode_limits".into(),
                 message: p.metadata.warning.into(),
             });
-            if p.metadata.lossy {
+            let encoding_loss = match (p.metadata.options.target, p.metadata.lossy) {
+                (Format::Jpeg, true) => Some(("lossy_jpeg_encoding", "JPEG quantization and color conversion change samples even at quality 100")),
+                (Format::Webp, true) => Some(("lossy_webp_encoding", "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved")),
+                _ => None,
+            };
+            if let Some((code, message)) = encoding_loss {
                 r.losses.push(crate::Diagnostic {
-                    code: "lossy_jpeg_encoding".into(),
-                    message:
-                        "JPEG quantization and color conversion change samples even at quality 100"
-                            .into(),
+                    code: code.into(),
+                    message: message.into(),
                 });
             }
             if p.metadata.alpha_composited {

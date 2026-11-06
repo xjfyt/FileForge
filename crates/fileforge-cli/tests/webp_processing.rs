@@ -203,6 +203,15 @@ fn native_webp_modes_receipts_and_no_replace() {
         let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["conversion"]["image"]["lossy"], mode == "lossy");
         assert_eq!(v["conversion"]["image"]["options"]["webp"]["effort"], 4);
+        let losses = v["losses"].as_array().unwrap();
+        if mode == "lossy" {
+            assert_eq!(losses.len(), 1);
+            assert_eq!(losses[0]["code"], "lossy_webp_encoding");
+            assert_eq!(losses[0]["message"], "Lossy WebP encoding can change RGB samples, including hidden RGB, even at quality 100; alpha is preserved");
+        } else {
+            assert!(losses.is_empty());
+        }
+
         let bytes = std::fs::read(dir.path().join(&name)).unwrap();
         assert!(!run(dir.path(), &args).status.success());
         assert_eq!(std::fs::read(dir.path().join(&name)).unwrap(), bytes);
