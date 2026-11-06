@@ -24,6 +24,8 @@ pub mod html;
 #[cfg(feature = "image-processing")]
 pub mod image_processing;
 #[cfg(feature = "image-processing")]
+pub mod image_target_size;
+#[cfg(feature = "image-processing")]
 pub mod jpeg_processing;
 pub mod output;
 pub mod pdf;

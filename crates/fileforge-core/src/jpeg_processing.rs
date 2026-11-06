@@ -378,7 +378,7 @@ pub fn transcode_resized(
 ) -> Result<Processed, Error> {
     process_bytes_resized(&png::read_png(policy, path)?, options, Some(resize))
 }
-fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
+pub(crate) fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
     process_bytes_resized(input, options, None)
 }
 /// Opt-in common PNG input: expand samples and remove text/density metadata.

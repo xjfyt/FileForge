@@ -1,6 +1,7 @@
 use clap::{Args, Subcommand, ValueEnum};
 use fileforge_core::{
-    image_processing as png, jpeg_processing as jpeg, webp_processing as webp, Policy,
+    image_processing as png, image_target_size as target_size, jpeg_processing as jpeg,
+    webp_processing as webp, Policy,
 };
 use serde_json::json;
 use std::{io, path::PathBuf, time::Instant};
@@ -84,6 +85,20 @@ pub(super) enum Command {
         /// Native WebP method 0..6: computation/size tradeoff, not quality.
         #[arg(long, requires="webp_mode", value_parser=clap::value_parser!(u8).range(0..=6))]
         webp_effort: Option<u8>,
+        /// Optional complete-file byte target for JPEG/native lossy WebP. No implicit resize.
+        /// Existing metadata removal/ICC/orientation and explicit background policies still apply.
+        #[arg(long, requires="min_quality", conflicts_with_all=["max_width", "max_height", "resize_algorithm", "png_common"], value_parser=clap::value_parser!(u64).range(1..))]
+        target_bytes: Option<u64>,
+        /// Lowest encoder quality to sample; not a perceptual guarantee. Ceiling is --quality/--webp-quality.
+        #[arg(long, requires="target_bytes", value_parser=clap::value_parser!(u8).range(0..=100))]
+        min_quality: Option<u8>,
+        /// Target mode only: at most 8 distinct samples (default 8); 1 tests only the ceiling.
+        #[arg(long, requires="target_bytes", value_parser=clap::value_parser!(u8).range(1..=8))]
+        max_attempts: Option<u8>,
+        /// Target mode only: soft elapsed-time budget, default 5000 ms. NOT CPU or a hard timeout.
+        /// Checked between calls; one decode/encode/verification can exceed it and still return a fit.
+        #[arg(long, requires="target_bytes", value_parser=clap::value_parser!(u64).range(1..=60000))]
+        soft_timeout_ms: Option<u64>,
         /// Required for JPEG output; never inferred from the source.
         #[arg(long, value_parser=clap::value_parser!(u8).range(1..=100))]
         quality: Option<u8>,
@@ -185,6 +200,10 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             quality,
             sampling,
             background,
+            target_bytes,
+            min_quality,
+            max_attempts,
+            soft_timeout_ms,
         } => {
             let ext = output
                 .output
@@ -234,17 +253,51 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                             png::ResizeAlgorithm::Lanczos3
                         },
                     });
-            let result = if png_common {
-                jpeg::transcode_png_common(policy, &input.input, options, resize)
-            } else if let Some(resize) = resize {
-                jpeg::transcode_resized(policy, &input.input, options, resize)
+            let (result, target_report) = if let Some(target_bytes) = target_bytes {
+                match target_size::transcode_to_size(
+                    policy,
+                    &input.input,
+                    options,
+                    target_size::Options {
+                        target_bytes,
+                        min_quality: min_quality.expect("clap requires min_quality"),
+                        max_attempts: max_attempts.unwrap_or(8),
+                        soft_timeout_ms: soft_timeout_ms.unwrap_or(5000),
+                    },
+                ) {
+                    Ok(outcome) => {
+                        let result = outcome.output.ok_or_else(|| fileforge_core::Error {
+                            code: if outcome.search.stop_reason == "soft_timeout" { "target_size_soft_timeout" } else { "target_size_not_reached" },
+                            message: format!("No tested candidate met {} bytes; smallest tested: {}; stop: {}. No output produced. Untested qualities may differ; this does not prove the target impossible.", target_bytes, outcome.search.smallest_tested_bytes.map(|bytes| format!("{bytes} bytes")).unwrap_or_else(|| "none".into()), outcome.search.stop_reason),
+                            exit_code: 1,
+                        });
+                        (result, Some(outcome.search))
+                    }
+                    Err(e) => (Err(e), None),
+                }
             } else {
-                jpeg::transcode(policy, &input.input, options)
+                (
+                    if png_common {
+                        jpeg::transcode_png_common(policy, &input.input, options, resize)
+                    } else if let Some(resize) = resize {
+                        jpeg::transcode_resized(policy, &input.input, options, resize)
+                    } else {
+                        jpeg::transcode(policy, &input.input, options)
+                    },
+                    None,
+                )
             };
             let mut report = jpeg::processing_report(&input.input, &result);
             report.duration_ms = start.elapsed().as_millis();
-            let metadata =
+            let mut metadata =
                 json!({"operation":"transcode","image":result.as_ref().ok().map(|p|&p.metadata)});
+            if let Some(search) = target_report {
+                report.warnings.push(fileforge_core::Diagnostic {
+                    code: "target_size_limits".into(),
+                    message: target_size::WARNING.into(),
+                });
+                metadata["target_size"] = json!(search);
+            }
             return super::file_output::bytes_to_file(
                 report,
                 result.as_ref().ok().map(|p| p.bytes.as_slice()),

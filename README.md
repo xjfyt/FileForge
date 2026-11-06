@@ -247,3 +247,5 @@ resizes after supported ICC conversion/EXIF orientation, before target encoding.
 No enlargement; first-batch resize output is limited to 4MP even for admitted
 12MP JPEG/WebP input. Lossless output encoding does not make resizing lossless.
 See [cross-format resize contract](docs/transcode-resize.md).
+
+Optional lossy image byte targets: see [target-size search and its limits](docs/image-target-size.md). Existing transcode behavior is unchanged unless `--target-bytes` is supplied.
