@@ -10,12 +10,12 @@ cargo run --features image-processing -p fileforge-cli -- --root ./inputs --json
 
 ## 契约
 
-- 仅静态、非交错 8-bit RGB/RGBA PNG；现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，有 sRGB 时颜色伴随声明必须一致。其他块仍拒绝，不静默删除。详见 [metadata 兼容契约](png-metadata-compatibility.md)。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
+- 仅静态、非交错 PNG：1/2/4/8-bit 灰度/索引与 8-bit 灰度alpha/RGB/RGBA，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA；现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，有 sRGB 时颜色伴随声明必须一致。其他块仍拒绝，不静默删除。详见 [metadata 兼容契约](png-metadata-compatibility.md)。输入/输出 8 MiB，最大边长 4096、最大像素 4M，Policy 输入限制另行生效。
 - `reencode` 保留像素但可能增大；`optimize` 尝试减少字节，候选通过验证后只有严格更小时才使用，否则返回原始字节，因此成功输出不大于输入。不保证一定节省、固定压缩率或全局最优。
 - `--effort 0..6` 默认 2，是计算投入，不是质量。无 `--quality`；不量化、不改尺寸、不缩位深、不转调色板/灰度、不去 alpha，也不改 alpha=0 下的 RGB。
 - 优化候选重新通过结构准入、解码及颜色类型和完整像素逐字节比较，包括隐藏 RGB。优化后 PNG 仍能被同一严格处理流程接受。
 - 回执提供 `optimization` 后端/版本/effort/软超时与不增大声明，以及 `changed`、`output_matches_expected_pixels`、`expected_pixels_source`、`color_type_preserved`、`metadata_policy`、bytes_saved、输出 SHA256。其他操作不附带 `optimization`。
-- 像素验证字段的对比对象必须结合 `expected_pixels_source` 阅读：reencode/optimize 为 `input_stored_samples`，表示与输入原始存储像素相等；rotate/crop 为 `transformed_stored_samples`，仅表示与旋转/裁剪后的预期像素相等，**不表示输出与原图逐像素相同**。裁剪仍丢弃选区外像素，旋转仍改变像素位置；`output_matches_expected_pixels=true` 是输出编码/解码验证，不是“操作未改变原图”的声明。
+- 像素验证字段的对比对象必须结合 `expected_pixels_source` 阅读：reencode/optimize 为 `input_stored_samples`，表示与输入解码后的像素相等，不能单凭此字段推断原位深/索引表示保留；rotate/crop 为 `transformed_stored_samples`，仅表示与旋转/裁剪后的预期像素相等，**不表示输出与原图逐像素相同**。裁剪仍丢弃选区外像素，旋转仍改变像素位置；`output_matches_expected_pixels=true` 是输出编码/解码验证，不是“操作未改变原图”的声明。
 - `sanitized=false`。保留的 tEXt、像素或透明 RGB 中仍可能含私密信息；没有隐私擦除、ICC 色彩管理、OCR 或安全扫描。保留受支持 metadata、拒绝其他 metadata 均不等于隐私清理。
 
 ## 资源边界
@@ -32,3 +32,5 @@ cargo test -p fileforge-cli --features image-processing --test png_processing --
 ```
 
 依赖记录：oxipng 10.2.1（MIT），锁定 Cargo.lock；选择直接后端是为了重用现有安全入口并避免额外 codec/像素转换，不以许可证限制用户功能。rimage 包装仍可作为未来多格式路线单独评估。
+
+当前灰度/索引/透明键子集的 optimize 同时核对展开像素和原始 packed 样本（含重复颜色的索引身份），保留 IHDR 位深/类型、PLTE/tRNS 原字节及受支持 metadata。候选若改变 IHDR 位深/类型或 PLTE/tRNS 字节（包括裁掉末尾不透明 tRNS 值），即使像素看起来相同也丢弃并返回原字节；没有体积收益同样回退。metadata、解码像素或 packed 样本不一致则报错，不是回退条件。与此不同，reencode/rotate/crop/resize 会先展开 RGB/RGBA8，不能把其像素回读相等字段解释为保留原存储表示。

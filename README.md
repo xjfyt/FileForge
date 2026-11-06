@@ -224,7 +224,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ## 可选 PNG CLI 候选（默认关闭）
 
-独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。静态、非交错 PNG（1/2/4/8-bit 灰度与调色板，8-bit 灰度+alpha/RGB/RGBA，含 tRNS）的 info/reencode/optimize/rotate/crop/resize 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt；文本可能含私密信息，不是清理工具。ICC/EXIF、动画及未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 仍要求无附属 metadata。详见 [PNG metadata 兼容契约](docs/png-metadata-compatibility.md)。格式必须显式指定，输出仍不覆盖；另支持下述 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
+独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。静态、非交错 PNG（1/2/4/8-bit 灰度与调色板，8-bit 灰度+alpha/RGB/RGBA，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA）的 info/reencode/optimize/rotate/crop/resize 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt；文本可能含私密信息，不是清理工具。ICC/EXIF、动画及未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 仍要求无附属 metadata 的 RGB/RGBA8，不接受上述灰度/索引/灰度alpha 或 tRNS。详见 [PNG metadata 兼容契约](docs/png-metadata-compatibility.md)。格式必须显式指定，输出仍不覆盖；另支持下述 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
 
 ### PNG 无损体积优化候选
 

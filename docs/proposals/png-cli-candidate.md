@@ -21,7 +21,7 @@ info 同样完整读取并解码受限 PNG，但不重编码、不产生输出�
 
 ## 准入与限额
 
-最初候选仅接受静态、非交错、8 位 RGB/RGBA 的 IHDR/IDAT/IEND。当前 PNG-only 操作另支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，文本可能含私密信息；ICC/EXIF、动画和未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 仍使用原严格子集。颜色一致性、Lanczos3 限制和密度处理见 [当前兼容契约](../png-metadata-compatibility.md)。这是明确的窄子集，不是损坏文件鉴定或隐私清理。
+最初候选仅接受静态、非交错、8 位 RGB/RGBA 的 IHDR/IDAT/IEND。当前 PNG-only 操作还接受 1/2/4/8-bit 灰度/索引与 8-bit 灰度alpha，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA，并支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt，文本可能含私密信息；ICC/EXIF、动画和未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 仍使用原严格子集。颜色一致性、Lanczos3 限制和密度处理见 [当前兼容契约](../png-metadata-compatibility.md)。这是明确的窄子集，不是损坏文件鉴定或隐私清理。
 
 输入受 `min(--max-bytes, 8 MiB)` 限制，输出最多 8 MiB；单边最多 4096，总像素最多 4,194,304。
 PNG decoder 的 64 MiB allocation limit 是 best-effort，不是总进程 RSS 上限；没有硬 CPU/时间限制。
