@@ -51,7 +51,7 @@ JPEG targets require explicit quality 1..100 and sampling s444/s420. Every JPEG 
 
 JPEG input is bounded 8-bit baseline single-scan or progressive grayscale/YCbCr with JFIF, explicit EXIF sRGB or a supported RGB ICC profile, at most 16 scans. Not arbitrary phone/camera JPEG: CMYK, restart-coded images, complex ICC profiles, Adobe APP14/unknown APP metadata and unsupported scan patterns are refused. Transcode applies EXIF orientation 1–8 once, then drops the entire EXIF segment (including GPS, author/device fields and thumbnails) and comments. `info` is read-only and does not clean the source. Pixels may still contain private data. JFIF density/aspect is preserved on JPEG→JPEG; nontrivial density/aspect that PNG/WebP cannot retain is refused, not discarded.
 
-JPEG output readback checks dimensions/decodability, not source-pixel equality or perceptual quality. JPEG→PNG preserves post-color-conversion, oriented decoded samples, not necessarily the original source samples or information lost in earlier JPEG compression.
+JPEG output readback checks dimensions/decodability, not source-pixel equality or perceptual quality. Without resize bounds, JPEG→PNG preserves post-color-conversion, oriented decoded samples, not necessarily the original source samples or information lost in earlier JPEG compression.
 
 ### Bounded JPEG ICC to sRGB
 
@@ -61,7 +61,7 @@ The supported profile takes precedence over EXIF sRGB. EXIF ColorSpace Uncalibra
 
 After ICC conversion, JPEG output embeds a new canonical sRGB ICC profile, not the original private profile. PNG/WebP output is untagged sRGB to retain the existing metadata-free subset: downstream consumers must interpret it as sRGB. If explicit color tags are required, use JPEG or a full color-managed editor. This does not add PNG/WebP input ICC support; those profiles are still refused, not discarded.
 
-Read `icc_converted_to_srgb`, `output_color_space` and the color-conversion loss diagnostic. `lossy` describes encoding only: PNG or lossless WebP may report false even though gamut clipping/rounding changed samples. Their lossless readback preserves post-conversion samples. Original ICC, EXIF/private fields and comments are removed as specified, but private pixels can remain; neither conversion nor metadata removal is sanitization.
+Read `icc_converted_to_srgb`, `output_color_space` and the color-conversion loss diagnostic. `lossy` describes encoding only: PNG or lossless WebP may report false even though gamut clipping/rounding changed samples. Their lossless readback preserves post-conversion samples (and post-resampling samples when resize is requested). Original ICC, EXIF/private fields and comments are removed as specified, but private pixels can remain; neither conversion nor metadata removal is sanitization.
 
 ## WebP and optional native encoding
 
@@ -82,7 +82,29 @@ WebP inputs may be static lossy or lossless. Animation, ICC, EXIF, XMP and unkno
 
 Without WebP options the encoder is pure Rust lossless, including in a native-enabled build. Explicit native mode selects lossless or lossy; quality 0..100 defaults to 75 and effort 0..6 defaults to 4. In lossless mode quality controls compression search, not permission to lose samples. Native lossy quality 100 is still lossy. WebP options require WebP output; JPEG-only quality/sampling/background are rejected for WebP output. Do not silently change mode, quality or effort to make a refused conversion pass.
 
-Lossless readback compares post-conversion RGB/alpha including hidden RGB; native may omit redundant opaque alpha. Native lossy checks dimensions and alpha, not RGB equality, and does not composite onto a background. Reports distinguish source loss, new encoding loss, backend/parameters and signed bytes saved. Lossless conversion cannot restore preexisting JPEG/WebP loss, and no WebP mode guarantees smaller output.
+Lossless readback compares post-conversion/resampling RGB/alpha, including hidden RGB remaining after the selected transform; native may omit redundant opaque alpha. Native lossy checks dimensions and alpha, not RGB equality, and does not composite onto a background. Reports distinguish source loss, new encoding loss, backend/parameters and signed bytes saved. Lossless conversion cannot restore preexisting JPEG/WebP loss, and no WebP mode guarantees smaller output.
+
+## Resize while transcoding JPEG, WebP or PNG
+
+First check `image_transcode_resize.available` in the actual binary's capabilities and its `image transcode --help`; older image-enabled binaries may not support this route. It uses `--resize-algorithm`, unlike PNG-only `image resize --algorithm`. Both positive bounds are required, and an algorithm without bounds is rejected.
+
+```sh
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to webp --max-width 1280 --max-height 1280 --output-root ./outputs --output photo-small.webp
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to jpeg --max-width 1280 --max-height 720 --quality 85 --sampling s420 --output-root ./outputs --output photo-small.jpg
+fileforge --root ./inputs --json image transcode picture.webp --format webp --to png --max-width 640 --max-height 640 --resize-algorithm nearest --output-root ./outputs --output webp-small.png
+# RGBA WebP input: JPEG still requires an explicit background, even if alpha is opaque.
+fileforge --root ./inputs --json image transcode transparent.webp --format webp --to jpeg --max-width 640 --max-height 640 --background ffffff --quality 85 --sampling s444 --output-root ./outputs --output webp-flattened.jpg
+```
+
+Order is source admission/full decode → supported JPEG ICC→sRGB → JPEG EXIF orientation → fit/resample → explicit JPEG alpha compositing if needed → target encoding/readback. Bounds apply to the oriented/displayed axes. Fit preserves aspect approximately with integer floor and minimum one pixel; it never crops, pads or enlarges. There is no transcode `--allow-upscale`. Omitting both bounds preserves the existing non-resizing transcode route. Existing JPEG quality/sampling/background and feature-gated native WebP options still apply; resizing supplies no implicit quality setting.
+
+Default Lanczos3 filters in linear light with premultiplied assumed-sRGB alpha. It can change RGB and alpha, and zero hidden RGB when output alpha rounds to zero. Explicit nearest uses pixel-center selection, can alias and discards unselected samples; do not silently substitute it to hide memory cost. A no-op fit preserves samples only at the resampling stage: ICC conversion, JPEG encoding or lossy WebP encoding can still change them. Check `resize.applied`, policy text and `resize_resampled_pixels` losses alongside ICC/compositing/source/encoder losses. Encoding `lossy=false` never makes changed-size resampling lossless. Lossless output readback compares the post-conversion/resampling samples, not the original image.
+
+With resize bounds present, the actual output must be ≤4,194,304 pixels and ≤4096 per side, including a no-op fit. A larger requested box does not grant 12MP output. Source admission stays PNG≤4MP, JPEG/WebP≤12,582,912 pixels, sides≤4096, encoded input/output≤8 MiB and the input policy budget. Shrinking cannot rescue an inadmissible source. WebP encode work limits apply to the resized target. Without bounds the existing format-specific transcode limits below remain unchanged.
+
+Full source decoding is still performed. A dimension-changing Lanczos3 resize additionally needs floating-point filter buffers; nearest and no-op fits do not need those buffers. Published Linux synthetic release measurements for a 4096×3072 JPEG→1280×960 were about 276 MiB peak RSS with Lanczos3 versus 44 MiB with nearest; these are historical observations, not measurements of this invocation, a universal quality/speed comparison or a memory ceiling. The 12MP float RGBA source alone is 192 MiB, with intermediate filters and other buffers in addition. Source-admission estimates are not full-pipeline hard limits. Budget concurrency accordingly; no hard RSS/time isolation is provided.
+
+ICC/metadata rules above are unchanged: supported JPEG ICC is converted, complex ICC and PNG/WebP input tags remain refused, and transformed PNG/WebP outputs remain untagged sRGB. Existing no-overwrite receipts, unknown-outcome reconciliation and read-only MCP scope also remain unchanged. See [the cross-format resize contract](../../../docs/transcode-resize.md).
 
 ## Exact route budgets and scope
 
