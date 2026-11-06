@@ -100,8 +100,17 @@ pub struct Info {
     pub icc_profile: &'static str,
     pub sanitized: bool,
 }
+/// Actual admitted JPEG metadata discarded by a successful transcode.
+/// Presence/counts only: never retain original EXIF or comment payloads.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+pub struct JpegMetadataRemoved {
+    pub exif_removed: bool,
+    pub comment_segments_removed: usize,
+}
 #[derive(Debug, Serialize)]
 pub struct Metadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jpeg_metadata_removed: Option<JpegMetadataRemoved>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub png_common: Option<png::TranscodePngMetadata>,
     pub options: Options,
@@ -258,15 +267,23 @@ fn orient(p: png::Pixels, orientation: u8) -> Result<png::Pixels, Error> {
 }
 // Processing-specific all-scan envelope; baseline also retains the original validator.
 fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
-    let (w, h, j, o, _) = admit_color(input)?;
+    let (w, h, j, o, _, _) = admit_color(input)?;
     Ok((w, h, j, o))
 }
-type ColorAdmission = (u32, u32, [u8; 14], u8, Option<moxcms::ColorProfile>);
+type ColorAdmission = (
+    u32,
+    u32,
+    [u8; 14],
+    u8,
+    Option<moxcms::ColorProfile>,
+    JpegMetadataRemoved,
+);
 fn admit_color(input: &[u8]) -> Result<ColorAdmission, Error> {
     let evidence = structure::check(input)?;
     let (w, h) = (evidence.width, evidence.height);
     let mut jfif = None;
     let mut exif = None;
+    let mut comment_segments = 0;
     let mut icc = color::Chunks::new();
     let mut source_components = None;
     for (marker, range) in evidence.segments {
@@ -280,7 +297,7 @@ fn admit_color(input: &[u8]) -> Result<ColorAdmission, Error> {
                 }
             0xe1 if exif.is_none() && data.starts_with(b"Exif\0\0") => exif = Some(exif_semantics(data)?),
             0xe2 if data.starts_with(b"ICC_PROFILE\0") => icc.push(data)?,
-            0xfe => {}, // Privacy default: comments are not copied.
+            0xfe => { comment_segments += 1; }, // Count admitted segments only; payloads are never copied.
             0xe0..=0xef => return Err(unsupported("Unsupported ICC envelope, Adobe, duplicate EXIF, thumbnails or unknown APP metadata; color profiles are never silently discarded")),
             0xc0 | 0xc2 => {
                 source_components = Some(data[5]);
@@ -311,7 +328,17 @@ fn admit_color(input: &[u8]) -> Result<ColorAdmission, Error> {
     }
     let j = jfif.unwrap_or(*b"JFIF\0\x01\x02\x00\x00\x01\x00\x01\x00\x00");
     let orientation = exif.map_or(1, |e| e.0);
-    Ok((w, h, j, orientation, profile))
+    Ok((
+        w,
+        h,
+        j,
+        orientation,
+        profile,
+        JpegMetadataRemoved {
+            exif_removed: exif.is_some(),
+            comment_segments_removed: comment_segments,
+        },
+    ))
 }
 fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
     let options = DecoderOptions::default()
@@ -351,7 +378,7 @@ fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
 }
 pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
-    let (w, h, jfif, orientation, profile) = admit_color(&input)?;
+    let (w, h, jfif, orientation, profile, _) = admit_color(&input)?;
     decode(&input, w, h)?;
     let evidence = structure::check(&input)?;
     Ok(Info {
@@ -500,6 +527,7 @@ fn process_bytes_geometry(
     }
     let mut icc_converted_to_srgb = false;
     let mut png_common = None;
+    let mut jpeg_metadata_removed = None;
     let (mut pixels, mut jfif) = match options.source {
         Format::Png => {
             let d = if common_png {
@@ -522,7 +550,10 @@ fn process_bytes_geometry(
             (crate::webp_processing::decode(input)?, None)
         }
         Format::Jpeg => {
-            let (w, h, mut j, orientation, profile) = admit_color(input)?;
+            let (w, h, mut j, orientation, profile, removed) = admit_color(input)?;
+            if removed.exif_removed || removed.comment_segments_removed > 0 {
+                jpeg_metadata_removed = Some(removed);
+            }
             if resize.is_none() && geometry.is_none() && options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
@@ -743,7 +774,7 @@ fn process_bytes_geometry(
         }
     }
     let explicit_png_srgb = png_common.as_ref().is_some_and(|m| m.explicit_srgb);
-    Ok(Processed {metadata:Metadata {png_common,options,geometry:geometry_metadata,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if (icc_converted_to_srgb || explicit_png_srgb) && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb || explicit_png_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
+    Ok(Processed {metadata:Metadata {jpeg_metadata_removed,png_common,options,geometry:geometry_metadata,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if (icc_converted_to_srgb || explicit_png_srgb) && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb || explicit_png_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
         warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. RGB matrix/TRC ICC converted to sRGB (relative colorimetric, gamut clipping, no black-point compensation); original profile replaced with canonical sRGB ICC for JPEG; PNG/WebP untagged, consumers must assume sRGB. Complex ICC/Adobe/unknown APP metadata rejected. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
@@ -781,6 +812,20 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                     code: code.into(),
                     message: message.into(),
                 });
+            }
+            if let Some(removed) = &p.metadata.jpeg_metadata_removed {
+                if removed.exif_removed {
+                    r.losses.push(crate::Diagnostic {
+                        code: "jpeg_exif_removed".into(),
+                        message: "Removed the admitted JPEG EXIF container after applying its supported orientation; original EXIF fields are not retained or copied into reports. This does not claim that private fields were present or that the output is sanitized.".into(),
+                    });
+                }
+                if removed.comment_segments_removed > 0 {
+                    r.losses.push(crate::Diagnostic {
+                        code: "jpeg_comments_removed".into(),
+                        message: format!("Removed {} admitted JPEG comment segments; original comment text is not copied into reports", removed.comment_segments_removed),
+                    });
+                }
             }
             if let Some(g) = &p.metadata.geometry {
                 r.warnings.push(crate::Diagnostic {
@@ -1662,5 +1707,130 @@ mod tests {
             .0
             .iter()
             .all(|p| p[0] == p[1] && p[1] == p[2]));
+    }
+    #[test]
+    fn jpeg_metadata_losses_require_actual_admitted_segments_and_preserve_bytes() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        let exif = app_segment(&source, 0xe1, &camera_exif(1, true));
+        let comments = app_segment(
+            &app_segment(&source, 0xfe, b"private-comment-marker"),
+            0xfe,
+            b"",
+        );
+        let both = app_segment(&comments, 0xe1, &camera_exif(1, false));
+        for target in [Format::Png, Format::Jpeg, Format::Webp] {
+            let baseline = process_bytes(&source, options(Format::Jpeg, target, 90)).unwrap();
+            for (input, exif_removed, count) in [
+                (&source, false, 0),
+                (&exif, true, 0),
+                (&comments, false, 2),
+                (&both, true, 2),
+            ] {
+                let result = process_bytes(input, options(Format::Jpeg, target, 90));
+                let report = processing_report(Path::new("source.jpg"), &result);
+                let processed = result.unwrap();
+                assert_eq!(
+                    processed.bytes, baseline.bytes,
+                    "identity EXIF/comments must not change conversion bytes"
+                );
+                assert_eq!(processed.metadata.warning, baseline.metadata.warning);
+                assert!(!processed.metadata.sanitized);
+                assert_eq!(
+                    report
+                        .losses
+                        .iter()
+                        .filter(|l| l.code == "jpeg_exif_removed")
+                        .count(),
+                    usize::from(exif_removed)
+                );
+                assert_eq!(
+                    report
+                        .losses
+                        .iter()
+                        .filter(|l| l.code == "jpeg_comments_removed")
+                        .count(),
+                    usize::from(count > 0)
+                );
+                let metadata = serde_json::to_value(&processed.metadata).unwrap();
+                if exif_removed || count > 0 {
+                    assert_eq!(
+                        metadata["jpeg_metadata_removed"]["exif_removed"],
+                        exif_removed
+                    );
+                    assert_eq!(
+                        metadata["jpeg_metadata_removed"]["comment_segments_removed"],
+                        count
+                    );
+                } else {
+                    assert!(metadata.get("jpeg_metadata_removed").is_none());
+                    if target != Format::Jpeg {
+                        assert!(report.losses.is_empty());
+                    }
+                }
+                let serialized = serde_json::to_string(&report).unwrap() + &metadata.to_string();
+                assert!(!serialized.contains("private-comment-marker"));
+                assert!(!processed
+                    .bytes
+                    .windows(22)
+                    .any(|w| w == b"private-comment-marker"));
+                if target == Format::Jpeg {
+                    let evidence = structure::check(&processed.bytes).unwrap();
+                    assert!(!evidence
+                        .segments
+                        .iter()
+                        .any(|(marker, _)| matches!(marker, 0xe1 | 0xfe)));
+                }
+            }
+        }
+        // PNG input must not acquire a JPEG-source metadata claim.
+        let result = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90));
+        assert!(result
+            .as_ref()
+            .unwrap()
+            .metadata
+            .jpeg_metadata_removed
+            .is_none());
+        assert!(!processing_report(Path::new("source.png"), &result)
+            .losses
+            .iter()
+            .any(|l| l.code == "jpeg_exif_removed" || l.code == "jpeg_comments_removed"));
+    }
+
+    #[test]
+    fn jpeg_metadata_losses_include_identity_exif_and_do_not_claim_failed_conversion() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        for orientation in [1, 6] {
+            let input = app_segment(&source, 0xe1, &camera_exif(orientation, true));
+            let result = process_bytes(&input, options(Format::Jpeg, Format::Png, 90));
+            let report = processing_report(Path::new("source.jpg"), &result);
+            assert_eq!(
+                report
+                    .losses
+                    .iter()
+                    .filter(|l| l.code == "jpeg_exif_removed")
+                    .count(),
+                1
+            );
+            let output = result.unwrap();
+            assert_eq!(
+                (output.metadata.width, output.metadata.height),
+                if orientation == 6 { (64, 96) } else { (96, 64) }
+            );
+            // An invalid requested operation never successfully removes metadata.
+            let failed = process_bytes(
+                &input,
+                Options {
+                    quality: None,
+                    ..options(Format::Jpeg, Format::Jpeg, 90)
+                },
+            );
+            assert!(failed.is_err());
+            let report = processing_report(Path::new("source.jpg"), &failed);
+            assert!(report.losses.is_empty());
+        }
     }
 }

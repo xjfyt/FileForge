@@ -157,6 +157,7 @@ jobs:
             test_core_filter 4 image_target_size::tests::
             test_core_filter 1 jpeg_processing::tests::geometry_density_and_checked_visual_crop --exact
             test_core_filter 1 jpeg_processing::tests::exif6_crop_error_names_visual_bounds_without_changing_error_contract --exact
+            test_core_filter 2 jpeg_processing::tests::jpeg_metadata_losses_
           fi
       - uses: actions/setup-python@v5
         if: matrix.flavor == 'native-webp-mcp'

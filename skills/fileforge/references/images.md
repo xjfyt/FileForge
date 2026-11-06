@@ -192,3 +192,20 @@ The ordinary `verify` command verifies supported document/table routes, not arbi
 MCP is separately feature-gated and read-only: `fileforge_capabilities`, `fileforge_inspect`, `fileforge_plan`, `fileforge_extract`. It exposes no image info/transcode/transform or publication tools. Enabling native/image features does not extend its tool set. See [MCP usage](examples.md#optional-experimental-mcp-server).
 
 Source-checkout contracts: [PNG resize](../../../docs/png-resize.md), [JPEG](../../../docs/jpeg-processing.md), [native WebP](../../../docs/native-webp.md), [large WebP](../../../docs/large-webp.md). Historical benchmark figures are not quality, size, memory or platform guarantees.
+
+
+### Actual JPEG metadata removal in reports
+
+For successful JPEG-source transcodes, inspect `losses` for `jpeg_exif_removed`
+and `jpeg_comments_removed`. These are emitted only when the admitted JPEG really
+contains the corresponding EXIF container or COM segments, not for every JPEG.
+An identity-orientation EXIF container still counts as removed. Metadata includes
+`conversion.image.jpeg_metadata_removed` only when such removal occurred, with
+`exif_removed` and `comment_segments_removed`; it contains no original fields or
+comment text. A comment-only JPEG does not claim EXIF removal. Supported source
+orientation is still applied before conversion; all encoding/privacy behavior,
+existing warnings, ICC loss reporting and report limits remain unchanged.
+A failed conversion does not claim these removals. Publication failure is separate:
+a successful in-memory conversion's losses do not certify a file was published.
+Always inspect the publication receipt. Neither the metadata loss list nor the
+absence of these codes proves privacy sanitization or lossless source restoration.
