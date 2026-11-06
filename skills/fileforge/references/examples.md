@@ -14,6 +14,10 @@ fileforge --root ./inputs --json batch first.csv second.xlsx --jobs 2
 
 Batch allows 1–1024 explicit inputs and 1–32 requested threads. Inspect per-item exit codes even if the overall batch partially succeeds.
 
+## Process standalone images
+
+Read [image workflows](images.md) for PNG resize/optimize/rotate/crop/reencode, JPEG recompression and PNG/JPEG/WebP transcode commands, including optional native WebP. These use `image`, not `convert`, `extract-image`, or MCP.
+
 ## Extract stored data
 
 ```sh

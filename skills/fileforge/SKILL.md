@@ -1,6 +1,6 @@
 ---
 name: fileforge
-description: Use the FileForge CLI for bounded file inspection, stored Office text or cell extraction, explicit CSV/TSV re-encoding or HTML conversion and XLSX table conversion, and exact artifact verification. Not for PDF conversion, rendering, OCR, or general Office editing.
+description: Use the FileForge CLI for bounded file inspection, stored Office text or cell extraction, explicit CSV/TSV re-encoding or HTML conversion and XLSX table conversion, bounded optional PNG/JPEG/WebP processing, and exact artifact verification. Not for PDF conversion, rendering, OCR, or general Office editing.
 ---
 
 # FileForge
@@ -11,6 +11,7 @@ Use the installed `fileforge` executable, or the repository's built binary. In a
 
 Run `fileforge --json capabilities` and the relevant subcommand's `--help` against the actual binary when support is uncertain. `formats` lists prefix detections and OOXML family candidates, not arbitrary conversion pairs. Inspection success does not validate a file or confirm its precise Office subtype.
 
+- `image` provides optional bounded PNG transforms and PNG/JPEG/WebP transcoding. Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available` and `webp_processing.native_webp_available`; read [image workflows](references/images.md) before decoding or writing. This is separate from Office original-image export and is not an MCP tool.
 - `inspect` probes a regular file; `--sha256` optionally hashes its full bytes.
 - `batch` inspects explicit paths only, preserving their order.
 - DOCX `extract --include-pictures` explicitly admits a strict body-inline picture subset in full reports only, with generated markers and source metadata; conflicts with `--to` and `--include-headers-footers`. `extract-image --format docx` exports one admitted original image using the same PNG/JPEG checks and publication limits. Default DOCX extraction/conversion still rejects pictures; image-export source defaults to PPTX.
@@ -88,12 +89,8 @@ For a supported DOCX with body-inline pictures, explicitly use `convert --format
 
 Default DOCX conversion still rejects pictures. This option does not allow floating anchors, VML, external images, unknown content or headers/footers. All existing full-source picture/XML/metadata/output budgets apply before publication. Read losses/warnings and the [contract](../../docs/docx-extraction.md#html-显式缺图兼容模式); exact HTML verify can match despite changes solely to omitted image pixels/metadata. Original-image export remains a separate command.
 
-PNG 可选等比缩放：`image resize INPUT --format png --max-width W --max-height H --output-root DIR --output LEAF.png`；默认 Lanczos3、默认不放大，`--algorithm nearest` 显式快速采样。尺寸变化有损，alpha 先预乘，未标记输入假定 sRGB，透明像素隐藏 RGB 可清零。先查询 capabilities；MCP 不暴露写入。参见 docs/png-resize.md。
+## Optional PNG, JPEG and WebP processing
 
-## 静态 WebP 候选
+Use [image workflows](references/images.md) for feature discovery, runnable commands, format-specific limits and privacy/loss decisions. `image-processing` enables bounded decoding and transforms; `native-webp` additionally enables explicit native lossy/lossless WebP encoding. Neither is enabled by the default build. Detection alone never proves decoding support.
 
-先查 `capabilities.webp_processing.available`。`image-processing` 提供 `image info INPUT --format webp`，以及 `image transcode INPUT --format png|jpeg|webp --to webp --output-root DIR --output LEAF.webp`。可以解码静态有损或无损 WebP，但 **WebP 输出仅无损**；不是完整有损压缩能力，不保证更小。WebP 输出拒绝 quality/sampling/background 参数；无损相对于已解码样本，不恢复源图已有有损信息。报告区分 source_lossy、lossy（本次编码）和 output_encoding。
-
-WebP 的动画、ICC、EXIF、XMP、未知块明确拒绝，不截首帧，不静默丢 metadata。WebP 不是隐私净化器或颜色管理器。JPEG 源仍按已有策略应用 EXIF 方向、移除 EXIF/私有 metadata/comments，不回退旧功能。RGBA/隐藏 RGB 在无损 WebP 输出中回读验证；WebP→JPEG 必须显式指定 quality 和 sampling；RGBA 输入另需显式 background，RGB 输入禁止 background。PNG resize/optimize/rotate/crop 保持 PNG-only。
-
-输入/输出 8 MiB、边长 4096、4194304 像素和 Policy 输入预算、现有路径安全与不覆盖发布保持；没有硬进程内存或时间限制。MCP 不新增写入。普通照片实测 PNG 462356B→纯 Rust WebP 368628B，而 libwebp 无损为 293496B、有损 Q75 为 36164B；不泛化为质量保证。详细用法、限制、验证及可选 libwebp 后续方向见 [WebP 契约](../../docs/webp-processing.md)。
+PNG input/transforms and WebP→PNG stay at 4,194,304 pixels; JPEG and WebP admit up to 12,582,912 pixels, with JPEG→PNG also supporting that larger output. All image routes retain 4096 per side, 8 MiB encoded input/output and the input Policy budget. Large native WebP (>4,194,304 pixels) requires effort ≤4. These are admission bounds, not hard memory or time limits. Keep no-overwrite and uncertain-publication handling from [limits and output safety](references/limits-and-output.md); MCP remains a separate read-only subset.

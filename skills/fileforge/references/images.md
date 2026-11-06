@@ -1,0 +1,91 @@
+# Bounded image workflows
+
+## Discover the actual build
+
+```sh
+fileforge --json capabilities
+fileforge image --help
+fileforge image transcode --help
+```
+
+Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available`, and `webp_processing.native_webp_available`. Command help, MIME type, filename extension or a detected file prefix alone does not prove availability or successful decoding. In an authorized source-build workflow:
+
+```sh
+cargo build -p fileforge-cli --features image-processing --locked
+# Optional native encoder; implies image-processing and needs a C toolchain/archiver:
+cargo build -p fileforge-cli --features native-webp --locked
+```
+
+Use `target/debug/fileforge` for those builds. Default builds enable neither feature; missing features fail rather than fall back. Do not install tools or expand permissions merely to bypass refusal. Native WebP adds libwebp C dependencies, not hard process isolation or proven cross-platform support.
+
+Use explicit formats, relative input paths under an authorized `--root`, an existing trusted output directory on a supported filesystem, and a fresh single-leaf output name with the target extension. Never overwrite the source. Capture JSON stdout and stderr separately. Inspect diagnostics, losses and the publication receipt even on failure; unknown publication or interrupted stdout requires read-only reconciliation before any retry. See [publication rules](limits-and-output.md#publication-and-retries). Binary image output is file-only, never raw stdout or inline JSON.
+
+## PNG transforms
+
+These commands accept only static, non-interlaced, metadata-free 8-bit RGB/RGBA PNG (IHDR/IDAT/IEND). They refuse palette/grayscale/16-bit, animation and ancillary metadata, including ICC, gamma and sRGB markers; they do not silently strip it.
+
+```sh
+fileforge --root ./inputs --json image info graphic.png --format png
+fileforge --root ./inputs --json image reencode graphic.png --format png --output-root ./outputs --output reencoded.png
+fileforge --root ./inputs --json image optimize graphic.png --format png --effort 2 --output-root ./outputs --output optimized.png
+fileforge --root ./inputs --json image resize graphic.png --format png --max-width 1280 --max-height 720 --output-root ./outputs --output resized.png
+fileforge --root ./inputs --json image rotate graphic.png --format png --degrees 90 --output-root ./outputs --output rotated.png
+fileforge --root ./inputs --json image crop graphic.png --format png --x 0 --y 0 --width 16 --height 16 --output-root ./outputs --output cropped.png
+```
+
+The crop rectangle must fit the actual input. Rotation is clockwise 90/180/270 degrees. Reencode/rotate/crop preserve the selected stored samples including hidden RGB; crop discards outside pixels. Only optimize promises output no larger than input, using original bytes if no saving is found; effort is 0..6, not image quality. Other output can grow.
+
+Resize fits inside both required positive bounds, defaults to no upscaling and Lanczos3; choose `--allow-upscale` or `--algorithm nearest` explicitly. Changed-size Lanczos3 assumes untagged sRGB, uses linear-light premultiplied alpha and can clear hidden RGB where alpha quantizes to zero. Nearest copies selected stored samples. No-op resize preserves every sample but reencodes bytes. Resampling is lossy, not a privacy cleanup, color-profile validation or visual-quality guarantee. These transforms do not accept JPEG/WebP, even if a shared help enum lists those formats.
+
+## JPEG processing
+
+```sh
+fileforge --root ./inputs --json image info photo.jpg --format jpeg
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to jpeg --quality 85 --sampling s420 --output-root ./outputs --output recompressed.jpg
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to png --output-root ./outputs --output decoded.png
+# RGBA PNG input; omit background for RGB input:
+fileforge --root ./inputs --json image transcode graphic.png --format png --to jpeg --quality 95 --sampling s444 --background ffffff --output-root ./outputs --output flattened.jpg
+```
+
+JPEG targets require explicit quality 1..100 and sampling s444/s420. Every JPEG output is lossy, even quality 100; repeated encoding adds loss and can increase size. RGBA→JPEG requires `--background RRGGBB` even for fully opaque alpha; RGB inputs reject background. Compositing uses stored samples, not linear light, and discards alpha/hidden RGB. PNG targets reject JPEG-only quality/sampling/background.
+
+JPEG input is bounded 8-bit baseline single-scan or progressive grayscale/YCbCr with JFIF or explicit EXIF sRGB, at most 16 scans. Not arbitrary phone/camera JPEG: CMYK, restart-coded images, ICC/Adobe/unknown APP metadata and unsupported scan patterns are refused. Transcode applies EXIF orientation 1–8 once, then drops the entire EXIF segment (including GPS, author/device fields and thumbnails) and comments. `info` is read-only and does not clean the source. Pixels may still contain private data. JFIF density/aspect is preserved on JPEG→JPEG; nontrivial density/aspect that PNG/WebP cannot retain is refused, not discarded.
+
+JPEG output readback checks dimensions/decodability, not source-pixel equality or perceptual quality. JPEG→PNG preserves decoded oriented samples, not information lost in earlier JPEG compression.
+
+## WebP and optional native encoding
+
+```sh
+fileforge --root ./inputs --json image info picture.webp --format webp
+fileforge --root ./inputs --json image transcode graphic.png --format png --to webp --output-root ./outputs --output portable.webp
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to webp --output-root ./outputs --output photo.webp
+fileforge --root ./inputs --json image transcode picture.webp --format webp --to webp --output-root ./outputs --output recoded.webp
+fileforge --root ./inputs --json image transcode picture.webp --format webp --to png --output-root ./outputs --output decoded-webp.png
+# RGB WebP input; add an explicit background only for RGBA:
+fileforge --root ./inputs --json image transcode picture.webp --format webp --to jpeg --quality 85 --sampling s444 --output-root ./outputs --output from-webp.jpg
+# Requires native-webp; omit all three WebP options for the pure Rust default:
+fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to webp --webp-mode lossy --webp-quality 80 --webp-effort 4 --output-root ./outputs --output native-lossy.webp
+fileforge --root ./inputs --json image transcode graphic.png --format png --to webp --webp-mode lossless --webp-quality 75 --webp-effort 4 --output-root ./outputs --output native-lossless.webp
+```
+
+WebP inputs may be static lossy or lossless. Animation, ICC, EXIF, XMP and unknown chunks are rejected; no first-frame shortcut or silent metadata removal. JPEG sources retain the EXIF orientation/removal policy above.
+
+Without WebP options the encoder is pure Rust lossless, including in a native-enabled build. Explicit native mode selects lossless or lossy; quality 0..100 defaults to 75 and effort 0..6 defaults to 4. In lossless mode quality controls compression search, not permission to lose samples. Native lossy quality 100 is still lossy. WebP options require WebP output; JPEG-only quality/sampling/background are rejected for WebP output. Do not silently change mode, quality or effort to make a refused conversion pass.
+
+Lossless readback compares RGB/alpha including hidden RGB; native may omit redundant opaque alpha. Native lossy checks dimensions and alpha, not RGB equality, and does not composite onto a background. Reports distinguish source loss, new encoding loss, backend/parameters and signed bytes saved. Lossless conversion cannot restore preexisting JPEG/WebP loss, and no WebP mode guarantees smaller output.
+
+## Exact route budgets and scope
+
+- All routes: 4096 maximum per side, 8 MiB compressed input and encoded output; input also obeys `--max-bytes`. Raising that option does not raise codec caps.
+- PNG inputs/transforms: 4,194,304 pixels. PNG→JPEG/WebP still uses that PNG input cap.
+- JPEG inputs and JPEG→PNG/WebP: 12,582,912 pixels. A larger generated PNG may subsequently be refused by PNG info/transforms; output success does not imply all downstream routes accept it.
+- WebP info, WebP→WebP and WebP→JPEG: 12,582,912 pixels. WebP→PNG remains 4,194,304 pixels.
+- Native WebP above 4,194,304 pixels: effort at most 4. Separate encode-work and estimated-working-memory admission apply; there is one encoder call and one verification decode, without automatic retries/fallback.
+
+JPEG scan/coefficient estimates and WebP memory/work estimates are not allocator enforcement, a hard RSS bound, timeout or OS sandbox. A detailed image can exceed the 8 MiB encoded-output cap even when dimensions fit. Do not claim successful 12MP admission guarantees every 12MP conversion.
+
+The ordinary `verify` command verifies supported document/table routes, not arbitrary image transformations. Image readback claims are only the operation-specific checks above. Office `extract-image` exports original bytes after structural checks and never automatically decodes or previews them. Neither route sanitizes private pixels or untrusted instructions.
+
+MCP is separately feature-gated and read-only: `fileforge_capabilities`, `fileforge_inspect`, `fileforge_plan`, `fileforge_extract`. It exposes no image info/transcode/transform or publication tools. Enabling native/image features does not extend its tool set. See [MCP usage](examples.md#optional-experimental-mcp-server).
+
+Source-checkout contracts: [PNG resize](../../../docs/png-resize.md), [JPEG](../../../docs/jpeg-processing.md), [native WebP](../../../docs/native-webp.md), [large WebP](../../../docs/large-webp.md). Historical benchmark figures are not quality, size, memory or platform guarantees.
