@@ -305,7 +305,8 @@ enum Command {
         #[arg(long)]
         sha256: bool,
     },
-    /// Check a conversion route; explicit CSV/TSV to HTML validates the whole output.
+    /// Validate explicit CSV/TSV to HTML or Markdown without emitting content or files.
+    /// Markdown uses the default reject-formula-like policy; other routes remain unsupported.
     Plan {
         input: PathBuf,
         #[arg(long)]
@@ -2296,6 +2297,17 @@ fn run(cli: Cli) -> io::Result<u8> {
         Command::Plan { input, to, format } => {
             let report = match (to.as_str(), format) {
                 ("html", Some(format)) => html::convert(&policy, &input, format.delimiter()).0,
+                ("md", Some(format)) => {
+                    // Validate the same bounded default route as convert, then
+                    // discard its content. Planning never publishes an artifact.
+                    delimited_markdown::convert(
+                        &policy,
+                        &input,
+                        format.delimiter(),
+                        delimited_markdown::ValuePolicy::RejectFormulaLike,
+                    )
+                    .report
+                }
                 _ => plan(&policy, &input, &to),
             };
             emit(
