@@ -229,3 +229,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 ### PNG 无损体积优化候选
 
 可选 `image-processing` 的 `image optimize` 使用 oxipng，在保持全部 RGB/RGBA 样本和颜色类型的前提下尝试减小 PNG；成功输出保证不增大，未节省时原样返回。`--effort 0..6` 控制计算投入，不是画质。沿用严格 PNG 子集、显式路径和不覆盖发布；只有软超时，没有硬内存/时间隔离。详见 [PNG 优化契约](docs/png-optimization.md)。
+
+### 可选 JPEG 转码候选
+
+同一 `image-processing` feature 新增 `image info --format jpeg` 与 `image transcode`：显式质量、4:4:4/4:2:0 的 PNG→JPEG、JPEG→JPEG，以及 JPEG→PNG。仅限 baseline 单扫描 JFIF；EXIF 方向、ICC、Adobe、未知 metadata 明确拒绝，不是完整相机 JPEG 支持。RGBA 转 JPEG 必须明确背景，任何 JPEG 输出均有损且可能变大；现有 PNG optimize 保持不变。详见 [JPEG 子集、损失与验证](docs/jpeg-processing.md)。

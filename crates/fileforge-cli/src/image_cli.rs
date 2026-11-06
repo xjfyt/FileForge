@@ -1,16 +1,41 @@
 use clap::{Args, Subcommand, ValueEnum};
-use fileforge_core::{image_processing as png, Policy};
+use fileforge_core::{image_processing as png, jpeg_processing as jpeg, Policy};
 use serde_json::json;
 use std::{io, path::PathBuf, time::Instant};
 
 #[derive(Clone, Copy, ValueEnum)]
 pub(super) enum Format {
     Png,
+    Jpeg,
+}
+impl Format {
+    fn core(self) -> jpeg::Format {
+        match self {
+            Self::Png => jpeg::Format::Png,
+            Self::Jpeg => jpeg::Format::Jpeg,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Sampling {
+    S444,
+    S420,
+}
+fn background(s: &str) -> Result<[u8; 3], String> {
+    if s.len() != 6 || !s.is_ascii() {
+        return Err("Expected six hexadecimal RGB digits, e.g. ffffff".into());
+    }
+    let mut rgb = [0; 3];
+    for (i, c) in rgb.iter_mut().enumerate() {
+        *c = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+            .map_err(|_| "Expected six hexadecimal RGB digits")?;
+    }
+    Ok(rgb)
 }
 #[derive(Args)]
 pub(super) struct Input {
     input: PathBuf,
-    /// Required; only static non-interlaced metadata-free 8-bit RGB/RGBA PNG.
+    /// Required source format; PNG metadata-free RGB/RGBA or narrow baseline JFIF subset.
     #[arg(long, value_enum)]
     format: Format,
 }
@@ -19,12 +44,30 @@ pub(super) struct Output {
     /// Existing trusted output directory; never overwrites. Platform restrictions apply.
     #[arg(long)]
     output_root: PathBuf,
-    /// Single leaf filename ending in .png. Binary output is never written to stdout.
+    /// Single leaf filename matching the target format. Binary output is never written to stdout.
     #[arg(long)]
     output: PathBuf,
 }
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// Explicit PNG/JPEG transcoding. JPEG always lossy, even quality 100; metadata rejected.
+    Transcode {
+        #[command(flatten)]
+        input: Input,
+        #[command(flatten)]
+        output: Output,
+        #[arg(long, value_enum)]
+        to: Format,
+        /// Required for JPEG output; never inferred from the source.
+        #[arg(long, value_parser=clap::value_parser!(u8).range(1..=100))]
+        quality: Option<u8>,
+        /// JPEG-only: s444 retains chroma resolution; s420 trades resolution for size.
+        #[arg(long, value_enum)]
+        sampling: Option<Sampling>,
+        /// Six hex RGB digits; required for RGBA -> JPEG, blended in stored sample space.
+        #[arg(long, value_parser=background)]
+        background: Option<[u8; 3]>,
+    },
     /// Decode and report stored dimensions/channels; no output file or reencoding.
     Info {
         #[command(flatten)]
@@ -85,6 +128,77 @@ fn error(error: fileforge_core::Error, as_json: bool) -> io::Result<u8> {
 }
 pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Result<u8> {
     let (input, output, operation, name) = match command {
+        Command::Transcode {
+            input,
+            output,
+            to,
+            quality,
+            sampling,
+            background,
+        } => {
+            let ext = output
+                .output
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            let valid = match to {
+                Format::Png => ext.eq_ignore_ascii_case("png"),
+                Format::Jpeg => ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg"),
+            };
+            if !valid {
+                return error(
+                    fileforge_core::Error {
+                        code: "invalid_arguments",
+                        message: "Output extension must match target format".into(),
+                        exit_code: 2,
+                    },
+                    as_json,
+                );
+            }
+            let options = jpeg::Options {
+                source: input.format.core(),
+                target: to.core(),
+                quality,
+                sampling: sampling.map(|s| match s {
+                    Sampling::S444 => jpeg::Sampling::S444,
+                    Sampling::S420 => jpeg::Sampling::S420,
+                }),
+                background,
+            };
+            let start = Instant::now();
+            let result = jpeg::transcode(policy, &input.input, options);
+            let mut report = jpeg::processing_report(&input.input, &result);
+            report.duration_ms = start.elapsed().as_millis();
+            let metadata =
+                json!({"operation":"transcode","image":result.as_ref().ok().map(|p|&p.metadata)});
+            return super::file_output::bytes_to_file(
+                report,
+                result.as_ref().ok().map(|p| p.bytes.as_slice()),
+                metadata,
+                &output.output_root,
+                &output.output,
+                png::MAX_OUTPUT_BYTES,
+                64 * 1024,
+            )?
+            .emit(as_json);
+        }
+        Command::Info { input } if matches!(input.format, Format::Jpeg) => {
+            return match jpeg::info_jpeg(policy, &input.input) {
+                Ok(info) => {
+                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Baseline JFIF subset only; EXIF/ICC/unknown metadata rejected; no color management, sanitization or hard process-memory/time bound."});
+                    super::emit(
+                        &value,
+                        as_json,
+                        &format!(
+                            "JPEG {}x{}, decoded RGB channels: {}; {} input bytes; not sanitized",
+                            info.width, info.height, info.channels, info.input_bytes
+                        ),
+                    )?;
+                    Ok(0)
+                }
+                Err(e) => error(e, as_json),
+            }
+        }
         Command::Info { input } => {
             return match png::info_png(policy, &input.input) {
                 Ok(info) => {
@@ -147,6 +261,9 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             "crop",
         ),
     };
+    if matches!(input.format, Format::Jpeg) {
+        return error(fileforge_core::Error {code:"unsupported_jpeg_operation",message:"JPEG supports info and transcode only; use transcode --to jpeg with explicit quality and sampling for lossy recompression".into(),exit_code:3},as_json);
+    }
     if !output
         .output
         .extension()

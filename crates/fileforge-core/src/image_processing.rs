@@ -103,13 +103,13 @@ fn codec(error: image::ImageError) -> Error {
         ),
     }
 }
-fn allocate(size: usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn allocate(size: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(|_| budget())?;
     bytes.resize(size, 0);
     Ok(bytes)
 }
-fn dimensions(width: u32, height: u32) -> Result<(), Error> {
+pub(crate) fn dimensions(width: u32, height: u32) -> Result<(), Error> {
     if width == 0
         || height == 0
         || width > MAX_SIDE
@@ -120,7 +120,7 @@ fn dimensions(width: u32, height: u32) -> Result<(), Error> {
     }
     Ok(())
 }
-fn admit(bytes: &[u8]) -> Result<(u32, u32), Error> {
+pub(crate) fn admit(bytes: &[u8]) -> Result<(u32, u32), Error> {
     // Full existing structural/CRC pass precedes the narrower chunk walk.
     let e = embedded_image::check_png(bytes)?;
     dimensions(e.width, e.height)?;
@@ -143,14 +143,14 @@ fn admit(bytes: &[u8]) -> Result<(u32, u32), Error> {
     }
     Ok((e.width, e.height))
 }
-struct Pixels {
-    width: u32,
-    height: u32,
-    channels: usize,
-    color: ColorType,
-    bytes: Vec<u8>,
+pub(crate) struct Pixels {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) channels: usize,
+    pub(crate) color: ColorType,
+    pub(crate) bytes: Vec<u8>,
 }
-fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error> {
+pub(crate) fn decode(bytes: &[u8], expected: (u32, u32)) -> Result<Pixels, Error> {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
@@ -234,10 +234,10 @@ fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
         bytes,
     })
 }
-struct BoundedWriter {
-    bytes: Vec<u8>,
-    limit: usize,
-    exceeded: bool,
+pub(crate) struct BoundedWriter {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) limit: usize,
+    pub(crate) exceeded: bool,
 }
 impl Write for BoundedWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
@@ -410,7 +410,7 @@ fn process_bytes(input: &[u8], operation: Operation) -> Result<Processed, Error>
 }
 /// Explicit PNG-only route. Opens once under Policy and never publishes files.
 /// The optional CLI publishes separately through the existing no-replace publisher.
-fn read_png(policy: &Policy, path: &Path) -> Result<Vec<u8>, Error> {
+pub(crate) fn read_png(policy: &Policy, path: &Path) -> Result<Vec<u8>, Error> {
     let file = policy.open(path)?;
     let limit = policy.max_bytes.min(embedded_image::MAX_IMAGE_BYTES as u64);
     if file.metadata().map_err(Error::io)?.len() > limit {
