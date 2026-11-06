@@ -20,7 +20,7 @@
 - 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；也可显式 `--all-sheets` 生成包含 hidden/veryHidden 表的单个离线 HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
 - 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；macOS 要求启用所有权检查、当前有效用户拥有且不可组/全局写入、无扩展 ACL 的输出根，[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项、macOS workspace/corpus 作业已通过（该提交整次 Rust CI 已成功，不代表后续修改已验证）；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；Windows/macOS 确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
-- 接受转换规划请求；显式 CSV/TSV → HTML 会完整验证，其他路线返回 `unsupported`，不创建输出文件。
+- 显式 `plan --format text|csv|tsv --to html|md` 复用已有有界转换器完整验证后丢弃产物；只返回报告，不输出正文、产物或文件。CSV/TSV Markdown 固定使用默认公式式文本拒绝策略；未指定格式不猜测路线，其他路线仍返回 `unsupported`。
 - 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
@@ -38,7 +38,7 @@ CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Sk
 
 [![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
 
-> **读图重点**：图中 MCP 为早期三工具示意；当前另提供受限只读 extract，共四个工具，仍不开放转换、verify 或文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
+> **读图重点**：图中 MCP 为早期三工具示意；当前提供 capabilities、inspect、plan、extract、read_text、search_text 共六个只读工具，仍不开放转换产物输出、verify 或文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
 
 代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
 
@@ -66,6 +66,19 @@ cargo run --locked -p fileforge-cli -- --json capabilities
 cargo run --locked -p fileforge-cli -- --json formats
 ```
 
+默认 CLI 不启用 `image-processing`、`native-webp` 或 `mcp`。按需选择本地构建（后一次构建会替换同一 debug 路径的二进制）：
+
+```sh
+# PNG/JPEG/WebP 图片子集，WebP 默认纯 Rust 无损编码
+cargo build -p fileforge-cli --features image-processing --locked
+# 只读 MCP，不自动启用图片处理
+cargo build -p fileforge-cli --features mcp --locked
+# 图片 + 原生 WebP 编码 + MCP；native-webp 隐含 image-processing
+cargo build -p fileforge-cli --features native-webp,mcp --locked
+```
+
+原生 WebP 编码还需要目标平台的 C 工具链；运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。现有六目标流程只定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。当前流程不归档或上传二进制，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
+
 以下示例适用于 Linux/macOS shell：
 
 ```sh
@@ -73,12 +86,13 @@ mkdir -p /tmp/fileforge-demo
 printf 'hello FileForge\n' > /tmp/fileforge-demo/example.txt
 cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json inspect example.txt
 cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json batch example.txt missing.txt --jobs 2
-cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan example.txt --to pdf
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan example.txt --format text --to html
 printf 'name,value\nexample,001\n' > /tmp/fileforge-demo/table.csv
 cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract table.csv --format csv
+cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan table.csv --format csv --to md
 ```
 
-第二个文件命令故意包含不存在的文件，预期退出码为 `5`；`plan` 预期为 `3`。这不是转换成功的示例。需要直接调用时，二进制为 `target/debug/fileforge`。
+`batch` 示例故意包含不存在的文件，预期退出码为 `5`。两个显式 `plan` 示例预期为 `0`，仅验证并返回报告，不生成产物；省略 `--format` 的规划不会自动选择路线。上述 `cargo run` 未传 feature，运行的是默认 CLI，不继承前一次可选特性构建。
 
 <a id="cli-契约"></a>
 
@@ -102,7 +116,7 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json extract
 | `convert <input> --format csv\|tsv --to md` | 全文件转义 GFM 表格，支持同策略 `verify` | 参差行补空格有损，原 row_widths 仅在元数据；默认拒绝负数等公式式文本；[契约](docs/delimited-conversion.md#csvtsv--保守-markdown) |
 | `extract <input> --format pptx [--slides 1,3-5] [--to text]` | 幻灯片本地已存储文本 | 空白/隐藏页保留；母版/版式文字不合并；不是完整或可见文本；[契约](docs/pptx-extraction.md) |
 | `inspect <input> [--sha256]` | 探测一个普通文件，可选完整输入哈希 | 路径位于根目录内，不允许输入路径含 `..` 或符号链接组件 |
-| `plan <input> --to <format> [--format csv\|tsv]` | 显式 CSV/TSV → HTML 完整校验但不输出 HTML；其他路线 unsupported | 不根据扩展名猜测方言 |
+| `plan <input> --to html\|md --format text\|csv\|tsv` | 完整有界验证后丢弃产物；只返回报告、不写文件 | 不猜格式；CSV/TSV Markdown 不开放 preserve；[文本计划](docs/plan-plain-text.md)、[表格计划](docs/plan-delimited-markdown.md) |
 | `convert <input> --format csv\|tsv --to csv\|tsv` | 显式分隔符转换或同方言规范化 | UTF-8 无 BOM、全字段引用、CRLF 记录；默认拒绝公式样文本（包括负数文本），不静默改值；[合同](docs/delimited-conversion.md) |
 | `convert <input> --format csv\|tsv --to html` | 转换为独立 UTF-8 HTML 表格 | 默认 stdout；`--json` 返回报告和 html 字段；可选受限 Linux/Windows/macOS 实验性文件保存；[完整边界](docs/html-conversion.md) |
 | `extract <docx> --format docx --include-pictures` | 显式正文 inline 图片引用、固定缺失占位；`extract-image --format docx` 可导出单图 | 仅严格内部 DrawingML 子集，默认与HTML路线不变；[契约](docs/docx-extraction.md#显式正文-inline-图片引用与原图导出) |
@@ -202,9 +216,17 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ## 十一、实验性只读 MCP stdio
 
-可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，用 `fileforge --root /absolute/trusted/directory serve mcp` 启动；必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
+可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，Linux/macOS 用 `target/debug/fileforge --root /absolute/trusted/directory serve mcp` 启动；Windows 用 `target\debug\fileforge.exe --root C:\trusted\directory serve mcp`。必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-提供 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract 四个只读工具，不暴露转换、文件发布或 verify；plan 只报告未支持路线，不执行转换。运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 报告、1 MiB 消息和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取，配额直到 worker 完成才释放。extract 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。输入至多 `min(启动 max-bytes, 4 MiB)`，核心解压/结构预算继续生效，序列化报告限 128 KiB，超限不返回部分正文；无硬超时、进程内存限制或 OS 隔离。完整边界见[MCP 契约](docs/mcp-stdio.md)。新增 extract 尚待独立编译、协议测试及最终原生 CI 验证。`7fa6a23` 的默认/MCP 六目标 CI 已通过；该结果仅属于对应 SHA，不覆盖后续工作区修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。
+提供 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_read_text`、`fileforge_search_text` 六个只读工具。不开放产物输出、文件发布、verify 或图片处理。`fileforge_plan` 显式 `format:text|csv|tsv` 配合 `target:html|md` 时复用 CLI 的有界转换器，内部生成后丢弃产物，仅返回报告；省略 format 仍为探测加未支持路线报告。CSV/TSV Markdown 固定拒绝公式式文本，不能指定 preserve。完整源会被读取，规划不是隐私边界或稳定快照，也不保证后续转换成功。
+
+运行时不联网、不写文件或启动子进程，但不是 OS 沙箱。单文件 worker、64 KiB 输入行、128 KiB 序列化报告、1 MiB 响应和每会话 256 条已接纳消息上限；取消抑制响应但不停止已开始的核心读取或规划计算，配额直到 worker 完成才释放。无硬超时或进程内存限制。
+
+`fileforge_extract` 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。extract 仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。extract 和显式 text/csv/tsv → HTML/Markdown 转换校验路线的输入至多 `min(启动 max-bytes, 4 MiB)`；各自核心预算继续生效，超报告上限不返回部分正文。
+
+`fileforge_read_text` 返回有界 UTF-8 窗口，可按 `page.next_offset` 续读；`fileforge_search_text` 做大小写敏感、可重叠的字面搜索，只返回偏移，不回显搜索词或片段。两者的完整文件仍须满足启动 max-bytes，但不套用完整 extract 的 4 MiB 上限；各自窗口、扫描和报告预算不变，不验证整个文件或提供快照。read 的 JSON 转义可能触发 `report_limit`，应缩小 length 并保持同一 offset；search 的截断续查规则见[MCP 契约](docs/mcp-stdio.md)。
+
+当前能力以实际 `fileforge_capabilities` 和对应提交的协议/原生 CI 结果为准。`7fa6a23` 的默认/MCP 六目标 CI 已通过这一历史记录只属于该 SHA，不覆盖后续修改或最低系统实机验收，见[验收记录](docs/milestone-acceptance.md)。
 
 ### CSV/TSV 生成文本 XLSX
 
@@ -224,7 +246,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ## 可选 PNG CLI 候选（默认关闭）
 
-独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 `image info/reencode/rotate/crop`。静态、非交错 PNG（1/2/4/8-bit 灰度与调色板，8-bit 灰度+alpha/RGB/RGBA，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA）的 info/reencode/optimize/rotate/crop/resize 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt；文本可能含私密信息，不是清理工具。ICC/EXIF、动画及未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 默认仍要求无附属 metadata 的 RGB/RGBA8，不接受上述灰度/索引/灰度alpha 或 tRNS；PNG→JPEG/WebP 可显式使用 `--png-common` 接受上述扩展色型、合法 tRNS 及明确 sRGB 或无颜色声明输入，丢弃并报告 tEXt、pHYs（包括打印尺寸/非方形像素纵横比）及原颜色声明，详见 [common PNG 转码](docs/png-common-transcode.md)。详见 [PNG metadata 兼容契约](docs/png-metadata-compatibility.md)。格式必须显式指定，输出仍不覆盖；另支持下述 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
+独立候选可通过 `cargo build -p fileforge-cli --features image-processing --locked` 启用 PNG/JPEG/WebP 的 `image info/transcode` 与 PNG 专用 `reencode/optimize/rotate/crop/resize`。静态、非交错 PNG（1/2/4/8-bit 灰度与调色板，8-bit 灰度+alpha/RGB/RGBA，tRNS 仅限合法灰度/RGB/索引组合，不适用于灰度alpha/RGBA）的 info/reencode/optimize/rotate/crop/resize 现支持保留受限 sRGB/gAMA/cHRM、pHYs、tEXt；文本可能含私密信息，不是清理工具。ICC/EXIF、动画及未知块仍拒绝，image transcode PNG→PNG/JPEG/WebP 默认仍要求无附属 metadata 的 RGB/RGBA8，不接受上述灰度/索引/灰度alpha 或 tRNS；PNG→JPEG/WebP 可显式使用 `--png-common` 接受上述扩展色型、合法 tRNS 及明确 sRGB 或无颜色声明输入，丢弃并报告 tEXt、pHYs（包括打印尺寸/非方形像素纵横比）及原颜色声明，详见 [common PNG 转码](docs/png-common-transcode.md)。详见 [PNG metadata 兼容契约](docs/png-metadata-compatibility.md)。格式必须显式指定，输出仍不覆盖；另支持下述 JPEG/WebP 转码，不保证重编码后变小。原始契约见 [PNG CLI 候选](docs/proposals/png-cli-candidate.md)，当前命令与选型见 [Agent 图片工作流](skills/fileforge/references/images.md)。
 
 ### PNG 无损体积优化候选
 
@@ -238,7 +260,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 ## 静态 WebP 候选（无损输出）
 
-`image-processing` 增加静态 WebP 读取及 PNG/JPEG/WebP 无损 WebP 转码，可读有损源但不恢复已有损失。动画/ICC/EXIF/XMP 的 WebP 输入明确拒绝，透明与隐藏 RGB 回读核对，输出不覆盖且不保证变小。JPEG EXIF 方向/隐私行为、PNG resize/optimize 保持原有契约；默认构建保持无损；可选 `native-webp` feature 新增显式 `--webp-mode lossy|lossless`、`--webp-quality 0..100` 与 `--webp-effort 0..6`，依赖 libwebp C 工具链；native 无损保留隐藏 RGB，有损仅验证 alpha 不变，不保证更小。见 [原生 WebP 候选](docs/native-webp.md)。见 [WebP 契约与实测](docs/webp-processing.md)。
+`image-processing` 增加静态 WebP 读取及 PNG/JPEG/WebP 无损 WebP 转码，可读有损源但不恢复已有损失。动画/ICC/EXIF/XMP 的 WebP 输入明确拒绝，透明与隐藏 RGB 回读核对，输出不覆盖且不保证变小。JPEG EXIF 方向/隐私行为、PNG resize/optimize 保持原有契约；启用图片特性后，未显式选择原生模式的 WebP 输出使用纯 Rust 无损编码（默认 CLI 构建不含图片功能）；可选 `native-webp` feature 新增显式 `--webp-mode lossy|lossless`、`--webp-quality 0..100` 与 `--webp-effort 0..6`，依赖 libwebp C 工具链；native 无损保留隐藏 RGB，有损仅验证 alpha 不变，不保证更小。见 [原生 WebP 候选](docs/native-webp.md)。见 [WebP 契约与实测](docs/webp-processing.md)。
 
 12MP JPEG→WebP 使用独立 WebP 准入预算；大于4MP的 native effort 最多4，字节上限仍8MiB，不是硬内存/时间限制。见[大图 WebP 边界](docs/large-webp.md)。
 
