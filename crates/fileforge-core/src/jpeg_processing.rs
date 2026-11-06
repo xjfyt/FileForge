@@ -755,8 +755,10 @@ mod tests {
             assert_eq!(decoded.channels, 4);
             for (a, b) in decoded
                 .bytes
-                .chunks_exact(4)
-                .zip(expected.bytes.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected.bytes.as_chunks::<4>().0.iter())
             {
                 assert_eq!(a[3], b[3]);
             }
