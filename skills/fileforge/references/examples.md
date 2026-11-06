@@ -95,3 +95,7 @@ Use the client’s tested initialize/initialized lifecycle (protocol `2025-11-25
 ## Provenance and maintenance
 
 These examples follow `crates/fileforge-cli/src/main.rs`, the binary help/capabilities, and the repository extraction/conversion contracts. They target the current implemented CLI, not roadmap proposals. Recheck the actual binary when upgrading; do not infer support from filename extensions or combine advertised input/output formats into unsupported pairs.
+
+## Common PNG transcode opt-in
+
+For supported grayscale/indexed/alpha or tagged PNG→JPEG/WebP, see [the explicit common PNG workflow](images.md#explicit-common-png-input-for-jpegwebp) before adding `--png-common`. It deliberately removes text/density and changes color declarations. Default strict admission stays unchanged, PNG→PNG does not accept the option, and capabilities must be combined with actual `image transcode --help` discovery.
