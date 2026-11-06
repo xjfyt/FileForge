@@ -995,3 +995,368 @@ fn text_tools_reject_symlink_input_without_text_disclosure() {
         client.finish().await;
     });
 }
+
+fn assert_plan_metadata_only(value: &Value) {
+    let report = &value["result"]["structuredContent"];
+    assert_eq!(report["outputs"], json!([]));
+    for key in [
+        "conversion",
+        "content",
+        "document",
+        "text",
+        "html",
+        "markdown",
+        "output_sha256",
+        "publication",
+    ] {
+        assert!(report.get(key).is_none(), "unexpected {key}: {report}");
+    }
+    assert!(!value.to_string().contains("private-plan-marker"));
+    let text = value["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), *report);
+}
+
+#[test]
+fn plan_explicit_six_routes_match_converter_metadata_without_content_or_writes() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let policy = Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap();
+        for (format, source) in [
+            (
+                "text",
+                "\u{feff}private-plan-marker 雪\r\n<ordinary>\t```\n",
+            ),
+            ("csv", "\u{feff}private-plan-marker,雪\r\nplain,last\n"),
+            ("tsv", "\u{feff}private-plan-marker\t雪\r\nplain\tlast\n"),
+        ] {
+            for source in [source, ""] {
+                std::fs::write(root.path().join("sample"), source).unwrap();
+                for target in ["html", "md"] {
+                    let value = client
+                        .call(
+                            "fileforge_plan",
+                            json!({"input":"sample","format":format,"target":target}),
+                        )
+                        .await;
+                    assert_eq!(value["result"]["isError"], false, "{value}");
+                    assert_plan_metadata_only(&value);
+                    let expected = match (format, target) {
+                        ("text", _) => {
+                            plain_text::convert(
+                                &policy,
+                                Path::new("sample"),
+                                if target == "html" {
+                                    plain_text::Target::Html
+                                } else {
+                                    plain_text::Target::Md
+                                },
+                            )
+                            .report
+                        }
+                        (_, "html") => {
+                            html::convert(
+                                &policy,
+                                Path::new("sample"),
+                                if format == "csv" {
+                                    delimited::Delimiter::Csv
+                                } else {
+                                    delimited::Delimiter::Tsv
+                                },
+                            )
+                            .0
+                        }
+                        _ => {
+                            delimited_markdown::convert(
+                                &policy,
+                                Path::new("sample"),
+                                if format == "csv" {
+                                    delimited::Delimiter::Csv
+                                } else {
+                                    delimited::Delimiter::Tsv
+                                },
+                                delimited_markdown::ValuePolicy::RejectFormulaLike,
+                            )
+                            .report
+                        }
+                    };
+                    let expected = serde_json::to_value(expected).unwrap();
+                    let report = &value["result"]["structuredContent"];
+                    for key in [
+                        "status",
+                        "exit_code",
+                        "engine",
+                        "fidelity",
+                        "warnings",
+                        "losses",
+                        "diagnostics",
+                        "input",
+                        "requested_target",
+                    ] {
+                        assert_eq!(report[key], expected[key], "{format}/{target}/{key}");
+                    }
+                }
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("sample")).unwrap(),
+                    source
+                );
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            }
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn plan_schema_capabilities_and_missing_format_remain_compatible() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("sample"), "ordinary text").unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .await;
+        let list = client.response().await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 6);
+        let schema = &tools
+            .iter()
+            .find(|t| t["name"] == "fileforge_plan")
+            .unwrap()["inputSchema"];
+        assert_eq!(schema["required"], json!(["input", "target"]));
+        assert_eq!(
+            schema["properties"]["format"]["enum"],
+            json!(["text", "csv", "tsv"])
+        );
+        assert!(schema["properties"]["target"].get("enum").is_none());
+        assert_eq!(schema["additionalProperties"], false);
+        let caps = client.call("fileforge_capabilities", json!({})).await;
+        let caps = &caps["result"]["structuredContent"];
+        assert_eq!(caps["planning_formats"], json!(["text", "csv", "tsv"]));
+        assert_eq!(caps["planning_targets"], json!(["html", "md"]));
+        assert_eq!(caps["planning_limits"]["max_input_bytes"], 4 * 1024 * 1024);
+        assert_eq!(
+            caps["planning_limits"]["max_generated_bytes"],
+            16 * 1024 * 1024
+        );
+        assert_eq!(caps["max_report_bytes"], MAX_REPORT_BYTES);
+        assert_eq!(caps["max_response_bytes"], MAX_RESPONSE_BYTES);
+        assert_eq!(caps["conversion"], false);
+        assert_eq!(caps["conversion_output"], false);
+        assert_eq!(caps["publication"], false);
+        for args in [
+            json!({"input":"sample","target":"html"}),
+            json!({"input":"sample","target":"md"}),
+            json!({"input":"sample","target":"custom-label"}),
+            json!({"input":"sample","format":"text","target":"custom-label"}),
+        ] {
+            let value = client.call("fileforge_plan", args.clone()).await;
+            let expected = serde_json::to_value(plan(
+                &Policy::new(root.path(), DEFAULT_MAX_BYTES).unwrap(),
+                Path::new("sample"),
+                args["target"].as_str().unwrap(),
+            ))
+            .unwrap();
+            let report = &value["result"]["structuredContent"];
+            assert_eq!(value["result"]["isError"], true);
+            for key in [
+                "status",
+                "exit_code",
+                "engine",
+                "fidelity",
+                "warnings",
+                "losses",
+                "diagnostics",
+                "requested_target",
+            ] {
+                assert_eq!(report[key], expected[key]);
+            }
+            assert_plan_metadata_only(&value);
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn plan_rejects_invalid_formats_and_overrides_before_file_access() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for extra in [
+            json!({"format":null}),
+            json!({"format":"xlsx"}),
+            json!({"format":"Text"}),
+            json!({"format":false}),
+            json!({"value_policy":"preserve"}),
+            json!({"output":"out"}),
+            json!({"output_root":"/tmp"}),
+            json!({"root":"/"}),
+            json!({"max_bytes":999}),
+            json!({"accept_stored_content":true}),
+            json!({"target":""}),
+            json!({"target":"x".repeat(129)}),
+            json!({"target":"a\nb"}),
+            json!({"input":"../escape"}),
+        ] {
+            let mut args = json!({"input":"missing","format":"text","target":"md"});
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let value = client.call("fileforge_plan", args).await;
+            assert_eq!(value["error"]["code"], -32602, "{value}");
+        }
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        client.finish().await;
+    });
+}
+
+#[test]
+fn plan_input_encoding_formula_and_generated_budgets_fail_without_content() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let rectangular = (vec!["ordinary"; 250].join(",") + "\n").repeat(401);
+        let cases: Vec<(&str, &str, Vec<u8>, u8)> = vec![
+            ("text", "html", b"private-plan-marker\xff".to_vec(), 3),
+            ("text", "md", b"private-plan-marker\0".to_vec(), 3),
+            ("csv", "md", b"private-plan-marker,=1+1\n".to_vec(), 3),
+            ("tsv", "md", b"private-plan-marker\t-1\n".to_vec(), 3),
+            (
+                "csv",
+                "html",
+                b"private-plan-marker,\"unfinished".to_vec(),
+                2,
+            ),
+            ("text", "html", vec![b'&'; 3_400_000], 4),
+            ("csv", "md", rectangular.into_bytes(), 4),
+            ("text", "md", vec![b'x'; 4 * 1024 * 1024 + 1], 4),
+            ("csv", "html", vec![b'x'; 4 * 1024 * 1024 + 1], 4),
+            ("tsv", "html", vec![b'x'; delimited::MAX_FIELD_BYTES + 1], 4),
+        ];
+        for (format, target, source, code) in cases {
+            std::fs::write(root.path().join("sample"), &source).unwrap();
+            let value = client
+                .call(
+                    "fileforge_plan",
+                    json!({"input":"sample","format":format,"target":target}),
+                )
+                .await;
+            assert_eq!(value["result"]["isError"], true, "{value}");
+            assert_eq!(
+                value["result"]["structuredContent"]["exit_code"], code,
+                "{value}"
+            );
+            assert_plan_metadata_only(&value);
+            assert_eq!(std::fs::read(root.path().join("sample")).unwrap(), source);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        }
+        client.finish().await;
+        std::fs::write(root.path().join("sample"), "private-plan-marker").unwrap();
+        let mut client = Client::new(Server::new(root.path(), 1).unwrap());
+        client.initialize().await;
+        let caps = client.call("fileforge_capabilities", json!({})).await;
+        assert_eq!(
+            caps["result"]["structuredContent"]["planning_limits"]["max_input_bytes"],
+            1
+        );
+        for format in ["text", "csv", "tsv"] {
+            for target in ["html", "md"] {
+                let value = client
+                    .call(
+                        "fileforge_plan",
+                        json!({"input":"sample","format":format,"target":target}),
+                    )
+                    .await;
+                assert_eq!(value["result"]["structuredContent"]["exit_code"], 4);
+                assert_plan_metadata_only(&value);
+            }
+        }
+        client.finish().await;
+    });
+}
+
+#[test]
+fn plan_all_explicit_routes_share_busy_and_running_cancellation() {
+    for format in ["text", "csv", "tsv"] {
+        for target in ["html", "md"] {
+            run(async {
+                let root = tempfile::tempdir().unwrap();
+                std::fs::write(root.path().join("sample"), "private-plan-marker").unwrap();
+                let mut server = server(root.path());
+                let (release, rx) = std::sync::mpsc::channel();
+                let gate = Arc::new(TestGate {
+                    started: tokio::sync::Notify::new(),
+                    release: std::sync::Mutex::new(rx),
+                });
+                server.gate = Some(gate.clone());
+                let worker = server.worker.clone();
+                let mut client = Client::new(server);
+                client.initialize().await;
+                client.send(json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"fileforge_plan","arguments":{"input":"sample","format":format,"target":target}}})).await;
+                tokio::time::timeout(Duration::from_secs(3), gate.started.notified())
+                    .await
+                    .unwrap();
+                client.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":50}})).await;
+                let busy = client
+                    .call(
+                        "fileforge_plan",
+                        json!({"input":"sample","format":format,"target":target}),
+                    )
+                    .await;
+                assert_eq!(busy["result"]["structuredContent"]["code"], "busy");
+                assert_eq!(worker.available_permits(), 0);
+                let caps = client.call("fileforge_capabilities", json!({})).await;
+                assert_eq!(caps["result"]["isError"], false);
+                release.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    while worker.available_permits() == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                client
+                    .send(json!({"jsonrpc":"2.0","id":51,"method":"ping"}))
+                    .await;
+                assert_eq!(client.response().await["id"], 51);
+                client.finish().await;
+                assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+                assert_eq!(
+                    std::fs::read_to_string(root.path().join("sample")).unwrap(),
+                    "private-plan-marker"
+                );
+            });
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn plan_explicit_routes_keep_symlink_rejection() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "private-plan-marker").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret"), root.path().join("sample"))
+            .unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        for format in ["text", "csv", "tsv"] {
+            for target in ["html", "md"] {
+                let value = client
+                    .call(
+                        "fileforge_plan",
+                        json!({"input":"sample","format":format,"target":target}),
+                    )
+                    .await;
+                assert_eq!(value["result"]["structuredContent"]["exit_code"], 4);
+                assert_plan_metadata_only(&value);
+            }
+        }
+        client.finish().await;
+    });
+}

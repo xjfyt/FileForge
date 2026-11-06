@@ -30,9 +30,12 @@ belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
 - `fileforge_inspect({"input":"relative/file", "sha256":false})`: prefix and
   bounded ZIP metadata inspection, optionally complete-input SHA-256. Detection
   is not decoding, XML/relationship validation, or an Office-subtype guarantee.
-- `fileforge_plan({"input":"relative/file", "target":"pdf"})`: inspection and
-  the current unsupported-route report. A target label is not a supported route;
-  this tool never executes a conversion or creates an output.
+- `fileforge_plan({"input":"relative/file", "target":"html", "format":"text"})`:
+  explicit `text`, `csv` or `tsv` source with `html` or `md` target validates the
+  existing bounded conversion and discards its artifact. No generated content,
+  output digest or files are returned/created. Omitting `format` preserves the
+  original inspection plus unsupported-route result; no format is inferred.
+  Other target labels retain the old unsupported-route behavior.
 
 - `fileforge_extract({"input":"relative/file", "format":"text"})`: explicit
   bounded extraction for `text`, `csv`, `tsv`, `xlsx`, `docx` or `pptx`.
@@ -66,6 +69,41 @@ Successful and failed tool reports use `structuredContent` plus matching JSON
 text content for older clients. Conversion, file publication, batch,
 verify, render, OCR and media processing are not exposed. Tool annotations are
 hints only and do not enforce client consent.
+
+### Explicit-format planning
+
+`input` and `target` remain required. `format` is optional, but when present must
+be `text`, `csv` or `tsv`; null and unknown values are protocol errors. The target
+label remains a 1..128-byte non-control string for compatibility, rather than a
+closed enum. Existing calls without format do not change behavior. Unsupported
+format/target combinations do not enable new conversion routes. There are no
+output options, root overrides, value-policy overrides, Office or media routes.
+
+The six explicit routes use the same converters as CLI planning and return only
+the core Report through `structuredContent` and matching JSON text content.
+Status, exit_code, engine, fidelity, warnings, losses and diagnostics are retained;
+job identifiers and durations naturally vary. `outputs` is empty, and source text,
+conversion/content objects, generated artifacts, hashes and publication receipts
+are not included. Plan is not a privacy/redaction boundary: admitted source bytes
+are fully read and the bounded artifact is generated internally before disposal.
+Success does not reserve output or guarantee a later operation or stable source.
+
+Input is limited to min(launch max-bytes, 4 MiB); generated HTML/Markdown is limited
+to 16 MiB. Table limits remain 10000 rows, 256 columns and 64 KiB per field;
+Markdown additionally limits the rectangular presentation to 100000 cells and
+always uses reject-formula-like (including negative numeric strings), without
+preserve. Existing UTF-8/control policies, escaped-output expansion checks and
+all core budgets apply. MCP retains its 128 KiB report, 1 MiB response, 64 KiB
+frame, 256-message session and single-worker limits; no request expands them.
+Failures return diagnostics without partial artifacts. The same busy/cancellation
+rules apply; cancellation does not interrupt conversion or release its permit
+early. These are algorithmic bounds, not hard RSS/CPU/time guarantees.
+
+Discover `planning_formats`, `planning_targets`, `planning_limits` and
+`planning_format_required_for_validation` before relying on explicit routes.
+The six-tool list is unchanged. `conversion:false` and `conversion_output:false`
+mean no conversion-artifact output API is exposed, not that planning avoids
+internal generation. `publication:false` remains unchanged.
 
 ### Bounded plain-text read and search
 
