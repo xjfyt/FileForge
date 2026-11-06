@@ -39,6 +39,22 @@ pub struct Options {
     /// Integer compositing in stored sample space, not linear-light blending.
     pub background: Option<[u8; 3]>,
 }
+/// Optional transcode fit. Never enlarges; output capped at the PNG transform
+/// budget (4,194,304 pixels, 4096 per side), independent of source admission.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ResizeOptions {
+    pub max_width: u32,
+    pub max_height: u32,
+    pub algorithm: png::ResizeAlgorithm,
+}
+#[derive(Debug, Serialize)]
+pub struct ResizeMetadata {
+    pub options: ResizeOptions,
+    pub oriented_input_width: u32,
+    pub oriented_input_height: u32,
+    pub applied: bool,
+    pub policy: &'static str,
+}
 #[derive(Debug, Serialize)]
 pub struct Info {
     pub format: &'static str,
@@ -63,6 +79,8 @@ pub struct Info {
 #[derive(Debug, Serialize)]
 pub struct Metadata {
     pub options: Options,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resize: Option<ResizeMetadata>,
     pub width: u32,
     pub height: u32,
     pub input_bytes: usize,
@@ -348,7 +366,27 @@ pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
 pub fn transcode(policy: &Policy, path: &Path, options: Options) -> Result<Processed, Error> {
     process_bytes(&png::read_png(policy, path)?, options)
 }
+/// Resize after color conversion/orientation and before compositing/encoding.
+/// Existing source admission, metadata refusals and output limits still apply.
+pub fn transcode_resized(
+    policy: &Policy,
+    path: &Path,
+    options: Options,
+    resize: ResizeOptions,
+) -> Result<Processed, Error> {
+    process_bytes_resized(&png::read_png(policy, path)?, options, Some(resize))
+}
 fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
+    process_bytes_resized(input, options, None)
+}
+fn process_bytes_resized(
+    input: &[u8],
+    options: Options,
+    resize: Option<ResizeOptions>,
+) -> Result<Processed, Error> {
+    if resize.is_some_and(|r| r.max_width == 0 || r.max_height == 0) {
+        return Err(invalid("Resize bounds must both be positive"));
+    }
     if let Some(w) = options.webp {
         crate::webp_processing::validate_options(w)?;
         if options.target != Format::Webp {
@@ -382,17 +420,17 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
         }
         Format::Webp => {
             let (w, h) = crate::webp_processing::source_dimensions(input)?;
-            if options.target == Format::Webp {
+            if resize.is_none() && options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
-            if options.target == Format::Png {
+            if resize.is_none() && options.target == Format::Png {
                 png::dimensions(w, h)?;
             }
             (crate::webp_processing::decode(input)?, None)
         }
         Format::Jpeg => {
             let (w, h, mut j, orientation, profile) = admit_color(input)?;
-            if options.target == Format::Webp {
+            if resize.is_none() && options.target == Format::Webp {
                 crate::webp_budget::encoding(w, h, options.webp)?;
             }
             // Reject unrepresentable density before allocating decoded pixels.
@@ -421,6 +459,25 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             "JPEG physical density or non-square pixel aspect cannot be retained by the PNG/WebP subset",
         ));
     }
+    let resize_metadata = if let Some(r) = resize {
+        let (w, h) = (pixels.width, pixels.height);
+        pixels = png::transform(
+            pixels,
+            png::Operation::Resize {
+                algorithm: r.algorithm,
+                max_width: r.max_width,
+                max_height: r.max_height,
+                allow_upscale: false,
+            },
+        )?;
+        Some(ResizeMetadata {
+            options: r, oriented_input_width: w, oriented_input_height: h,
+            applied: (w, h) != (pixels.width, pixels.height),
+            policy: "Fit inside box with integer floor/minimum one pixel; never upscale; output <=4,194,304 pixels and 4096 per side. ICC conversion and EXIF orientation precede resizing. Lanczos3 uses linear-light premultiplied assumed-sRGB alpha and clears hidden RGB when resulting alpha rounds to zero; nearest selects pixel centers. Resampling is not lossless; output encoding labels describe only the encoder. JPEG alpha compositing follows resizing in stored sample space. No hard memory/time bound.",
+        })
+    } else {
+        None
+    };
     let alpha_composited = pixels.channels == 4 && options.target == Format::Jpeg;
     if alpha_composited {
         let bg = options.background.ok_or_else(|| {
@@ -521,7 +578,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             }
         }
     }
-    Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if icc_converted_to_srgb && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
+    Ok(Processed {metadata:Metadata {options,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if icc_converted_to_srgb && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
         warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. RGB matrix/TRC ICC converted to sRGB (relative colorimetric, gamut clipping, no black-point compensation); original profile replaced with canonical sRGB ICC for JPEG; PNG/WebP untagged, consumers must assume sRGB. Complex ICC/Adobe/unknown APP metadata rejected. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
@@ -560,6 +617,18 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                     message: message.into(),
                 });
             }
+            if p.metadata.resize.as_ref().is_some_and(|r| r.applied) {
+                r.losses.push(crate::Diagnostic {
+                    code: "resize_resampled_pixels".into(),
+                    message: "Aspect-preserving resize changes dimensions and samples; lossless target encoding does not make resizing lossless".into(),
+                });
+            }
+            if let Some(resize) = &p.metadata.resize {
+                r.warnings.push(crate::Diagnostic {
+                    code: "image_resize_limits".into(),
+                    message: resize.policy.into(),
+                });
+            }
             if p.metadata.icc_converted_to_srgb {
                 r.losses.push(crate::Diagnostic { code: "icc_converted_to_srgb".into(), message: "ICC RGB matrix/TRC transformed to 8-bit sRGB using relative colorimetric intent; out-of-gamut colors clipped, rounding may change samples, no black-point compensation. Original profile removed; JPEG embeds canonical sRGB ICC, PNG/WebP remain untagged and must be interpreted as sRGB.".into() });
             }
@@ -585,6 +654,129 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ordinary_cross_format_resize_pipeline() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        let mut profile = b"ICC_PROFILE\0\x01\x01".to_vec();
+        profile.extend_from_slice(include_bytes!("srgb.icc"));
+        let source = app_segment(
+            &app_segment(&source, 0xe2, &profile),
+            0xe1,
+            &camera_exif(6, true),
+        );
+        for target in [Format::Png, Format::Jpeg, Format::Webp] {
+            for algorithm in [
+                png::ResizeAlgorithm::Nearest,
+                png::ResizeAlgorithm::Lanczos3,
+            ] {
+                let result = process_bytes_resized(
+                    &source,
+                    options(Format::Jpeg, target, 90),
+                    Some(ResizeOptions {
+                        max_width: 20,
+                        max_height: 20,
+                        algorithm,
+                    }),
+                );
+                let report = processing_report(Path::new("photo.jpg"), &result);
+                let result = result.unwrap();
+                assert_eq!((result.metadata.width, result.metadata.height), (13, 20));
+                let resize = result.metadata.resize.unwrap();
+                assert_eq!(
+                    (resize.oriented_input_width, resize.oriented_input_height),
+                    (64, 96)
+                );
+                assert!(resize.applied);
+                assert!(result.metadata.icc_converted_to_srgb);
+                assert!(report
+                    .losses
+                    .iter()
+                    .any(|l| l.code == "resize_resampled_pixels"));
+                assert_eq!(result.metadata.lossy, target == Format::Jpeg);
+            }
+        }
+    }
+    #[test]
+    fn ordinary_webp_resize_alpha_and_no_upscale() {
+        let source = include_bytes!("../../fileforge-cli/tests/fixtures/png/rgba-2x3.png");
+        let webp = process_bytes(source, options(Format::Png, Format::Webp, 90)).unwrap();
+        let decoded = crate::webp_processing::decode(&webp.bytes).unwrap();
+        for algorithm in [
+            png::ResizeAlgorithm::Nearest,
+            png::ResizeAlgorithm::Lanczos3,
+        ] {
+            let no_op = process_bytes_resized(
+                &webp.bytes,
+                options(Format::Webp, Format::Webp, 90),
+                Some(ResizeOptions {
+                    max_width: 200,
+                    max_height: 300,
+                    algorithm,
+                }),
+            )
+            .unwrap();
+            assert!(!no_op.metadata.resize.unwrap().applied);
+            assert_eq!(
+                crate::webp_processing::decode(&no_op.bytes).unwrap().bytes,
+                decoded.bytes
+            );
+            let small = Some(ResizeOptions {
+                max_width: 1,
+                max_height: 2,
+                algorithm,
+            });
+            let result =
+                process_bytes_resized(&webp.bytes, options(Format::Webp, Format::Png, 90), small)
+                    .unwrap();
+            assert_eq!((result.metadata.width, result.metadata.height), (1, 1));
+            assert!(!result.metadata.alpha_composited);
+            assert!(process_bytes_resized(
+                &webp.bytes,
+                options(Format::Webp, Format::Jpeg, 90),
+                small
+            )
+            .is_err());
+            let mut opts = options(Format::Webp, Format::Jpeg, 90);
+            opts.background = Some([255, 255, 255]);
+            assert!(
+                process_bytes_resized(&webp.bytes, opts, small)
+                    .unwrap()
+                    .metadata
+                    .alpha_composited
+            );
+        }
+    }
+    #[test]
+    fn ordinary_large_source_resizes_before_target_budget() {
+        let mut source = Vec::new();
+        jpeg_encoder::Encoder::new(&mut source, 75)
+            .encode(
+                &vec![128; 4096 * 3072 * 3],
+                4096,
+                3072,
+                jpeg_encoder::ColorType::Rgb,
+            )
+            .unwrap();
+        let resize = Some(ResizeOptions {
+            max_width: 512,
+            max_height: 512,
+            algorithm: png::ResizeAlgorithm::Nearest,
+        });
+        let webp = process_bytes_resized(&source, options(Format::Jpeg, Format::Webp, 90), resize)
+            .unwrap();
+        assert_eq!((webp.metadata.width, webp.metadata.height), (512, 384));
+        let refusal = Some(ResizeOptions {
+            max_width: 4096,
+            max_height: 4096,
+            algorithm: png::ResizeAlgorithm::Nearest,
+        });
+        assert!(
+            process_bytes_resized(&source, options(Format::Jpeg, Format::Png, 90), refusal)
+                .is_err()
+        );
+    }
     fn options(source: Format, target: Format, q: u8) -> Options {
         Options {
             webp: None,

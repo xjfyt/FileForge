@@ -62,6 +62,15 @@ pub(super) enum Command {
         output: Output,
         #[arg(long, value_enum)]
         to: Format,
+        /// Optional aspect-preserving fit after ICC conversion/EXIF orientation. Never upscales.
+        #[arg(long, requires="max_height", value_parser=clap::value_parser!(u32).range(1..))]
+        max_width: Option<u32>,
+        /// Resize output limited to 4,194,304 pixels and 4096 per side; source budgets unchanged.
+        #[arg(long, requires="max_width", value_parser=clap::value_parser!(u32).range(1..))]
+        max_height: Option<u32>,
+        /// Resampling changes samples, even with a lossless target encoder.
+        #[arg(long, requires="max_width", value_parser=["lanczos3", "nearest"])]
+        resize_algorithm: Option<String>,
         /// Explicit native WebP mode (requires native-webp build).
         #[arg(long, value_parser=["lossless", "lossy"])]
         webp_mode: Option<String>,
@@ -162,6 +171,9 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             input,
             output,
             to,
+            max_width,
+            max_height,
+            resize_algorithm,
             webp_mode,
             webp_quality,
             webp_effort,
@@ -205,7 +217,24 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 background,
             };
             let start = Instant::now();
-            let result = jpeg::transcode(policy, &input.input, options);
+            let result = if let (Some(max_width), Some(max_height)) = (max_width, max_height) {
+                jpeg::transcode_resized(
+                    policy,
+                    &input.input,
+                    options,
+                    jpeg::ResizeOptions {
+                        max_width,
+                        max_height,
+                        algorithm: if resize_algorithm.as_deref() == Some("nearest") {
+                            png::ResizeAlgorithm::Nearest
+                        } else {
+                            png::ResizeAlgorithm::Lanczos3
+                        },
+                    },
+                )
+            } else {
+                jpeg::transcode(policy, &input.input, options)
+            };
             let mut report = jpeg::processing_report(&input.input, &result);
             report.duration_ms = start.elapsed().as_millis();
             let metadata =

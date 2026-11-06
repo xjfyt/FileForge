@@ -1,0 +1,656 @@
+{
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "binary_bytes": 10441016,
+  "synthetic_only": true,
+  "hard_resource_bound": false,
+  "results": [
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 0,
+      "wall_ms": 896.646,
+      "peak_rss_kib": 282232,
+      "input_bytes": 616838,
+      "output_bytes": 1240597,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 1,
+      "wall_ms": 782.148,
+      "peak_rss_kib": 282232,
+      "input_bytes": 616838,
+      "output_bytes": 1240597,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 2,
+      "wall_ms": 760.441,
+      "peak_rss_kib": 282232,
+      "input_bytes": 616838,
+      "output_bytes": 1240597,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 0,
+      "wall_ms": 1137.497,
+      "peak_rss_kib": 282088,
+      "input_bytes": 616838,
+      "output_bytes": 116986,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 1,
+      "wall_ms": 874.983,
+      "peak_rss_kib": 282364,
+      "input_bytes": 616838,
+      "output_bytes": 116986,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 2,
+      "wall_ms": 1127.766,
+      "peak_rss_kib": 282360,
+      "input_bytes": 616838,
+      "output_bytes": 116986,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 0,
+      "wall_ms": 856.161,
+      "peak_rss_kib": 282236,
+      "input_bytes": 616838,
+      "output_bytes": 1114120,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 1,
+      "wall_ms": 835.958,
+      "peak_rss_kib": 282040,
+      "input_bytes": 616838,
+      "output_bytes": 1114120,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 2,
+      "wall_ms": 806.522,
+      "peak_rss_kib": 282168,
+      "input_bytes": 616838,
+      "output_bytes": 1114120,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 0,
+      "wall_ms": 96.004,
+      "peak_rss_kib": 45420,
+      "input_bytes": 616838,
+      "output_bytes": 1283066,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 1,
+      "wall_ms": 95.901,
+      "peak_rss_kib": 45356,
+      "input_bytes": 616838,
+      "output_bytes": 1283066,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 2,
+      "wall_ms": 92.879,
+      "peak_rss_kib": 45228,
+      "input_bytes": 616838,
+      "output_bytes": 1283066,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 0,
+      "wall_ms": 84.788,
+      "peak_rss_kib": 45228,
+      "input_bytes": 616838,
+      "output_bytes": 118615,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 1,
+      "wall_ms": 88.551,
+      "peak_rss_kib": 45408,
+      "input_bytes": 616838,
+      "output_bytes": 118615,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 2,
+      "wall_ms": 97.253,
+      "peak_rss_kib": 45356,
+      "input_bytes": 616838,
+      "output_bytes": 118615,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 0,
+      "wall_ms": 110.842,
+      "peak_rss_kib": 45356,
+      "input_bytes": 616838,
+      "output_bytes": 1063502,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 1,
+      "wall_ms": 97.82,
+      "peak_rss_kib": 45292,
+      "input_bytes": 616838,
+      "output_bytes": 1063502,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "jpeg-12mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 2,
+      "wall_ms": 102.061,
+      "peak_rss_kib": 45100,
+      "input_bytes": 616838,
+      "output_bytes": 1063502,
+      "input_size": [
+        4096,
+        3072
+      ],
+      "output_size": [
+        1280,
+        960
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 0,
+      "wall_ms": 158.008,
+      "peak_rss_kib": 72724,
+      "input_bytes": 3862,
+      "output_bytes": 322352,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 1,
+      "wall_ms": 147.983,
+      "peak_rss_kib": 72724,
+      "input_bytes": 3862,
+      "output_bytes": 322352,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "png",
+      "repeat": 2,
+      "wall_ms": 168.166,
+      "peak_rss_kib": 72532,
+      "input_bytes": 3862,
+      "output_bytes": 322352,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 0,
+      "wall_ms": 168.223,
+      "peak_rss_kib": 72652,
+      "input_bytes": 3862,
+      "output_bytes": 42380,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 1,
+      "wall_ms": 388.941,
+      "peak_rss_kib": 72596,
+      "input_bytes": 3862,
+      "output_bytes": 42380,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "jpeg",
+      "repeat": 2,
+      "wall_ms": 172.269,
+      "peak_rss_kib": 72400,
+      "input_bytes": 3862,
+      "output_bytes": 42380,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 0,
+      "wall_ms": 174.431,
+      "peak_rss_kib": 72724,
+      "input_bytes": 3862,
+      "output_bytes": 157482,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 1,
+      "wall_ms": 157.87,
+      "peak_rss_kib": 72532,
+      "input_bytes": 3862,
+      "output_bytes": 157482,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "lanczos3",
+      "target": "webp",
+      "repeat": 2,
+      "wall_ms": 146.671,
+      "peak_rss_kib": 72468,
+      "input_bytes": 3862,
+      "output_bytes": 157482,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 0,
+      "wall_ms": 24.617,
+      "peak_rss_kib": 15672,
+      "input_bytes": 3862,
+      "output_bytes": 234764,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 1,
+      "wall_ms": 29.608,
+      "peak_rss_kib": 15480,
+      "input_bytes": 3862,
+      "output_bytes": 234764,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "png",
+      "repeat": 2,
+      "wall_ms": 28.578,
+      "peak_rss_kib": 15480,
+      "input_bytes": 3862,
+      "output_bytes": 234764,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 0,
+      "wall_ms": 39.993,
+      "peak_rss_kib": 15544,
+      "input_bytes": 3862,
+      "output_bytes": 43446,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 1,
+      "wall_ms": 30.714,
+      "peak_rss_kib": 15672,
+      "input_bytes": 3862,
+      "output_bytes": 43446,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "jpeg",
+      "repeat": 2,
+      "wall_ms": 34.141,
+      "peak_rss_kib": 15480,
+      "input_bytes": 3862,
+      "output_bytes": 43446,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 0,
+      "wall_ms": 28.071,
+      "peak_rss_kib": 15640,
+      "input_bytes": 3862,
+      "output_bytes": 12512,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 1,
+      "wall_ms": 27.587,
+      "peak_rss_kib": 15672,
+      "input_bytes": 3862,
+      "output_bytes": 12512,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    },
+    {
+      "case": "webp-alpha-2mp",
+      "algorithm": "nearest",
+      "target": "webp",
+      "repeat": 2,
+      "wall_ms": 22.242,
+      "peak_rss_kib": 15672,
+      "input_bytes": 3862,
+      "output_bytes": 12512,
+      "input_size": [
+        1920,
+        1080
+      ],
+      "output_size": [
+        1280,
+        720
+      ]
+    }
+  ]
+}

@@ -254,7 +254,7 @@ fn srgb(v: f32) -> u8 {
     };
     (v * 255.0).round() as u8
 }
-fn lanczos(src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
+fn lanczos(mut src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
     if (width, height) == (src.width, src.height) {
         return Ok(src);
     }
@@ -271,9 +271,14 @@ fn lanczos(src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
     }
     let image = image::ImageBuffer::<image::Rgba<f32>, _>::from_raw(src.width, src.height, values)
         .ok_or_else(budget)?;
+    // The linear premultiplied buffer now owns all required sample values.
+    // Release the original byte buffer before filter scratch allocations.
+    src.bytes = Vec::new();
     // image's internal filter allocations are not a hard process-memory bound.
     let resized =
         image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3);
+    // The filtered output no longer depends on the full-size float source.
+    drop(image);
     let mut bytes = allocate(width as usize * height as usize * src.channels)?;
     for (dst, px) in bytes.chunks_exact_mut(src.channels).zip(resized.pixels()) {
         let a = px[3].clamp(0.0, 1.0);
@@ -294,7 +299,7 @@ fn lanczos(src: Pixels, width: u32, height: u32) -> Result<Pixels, Error> {
     })
 }
 
-fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
+pub(crate) fn transform(src: Pixels, operation: Operation) -> Result<Pixels, Error> {
     if matches!(operation, Operation::Reencode | Operation::Optimize { .. }) {
         return Ok(src);
     }
