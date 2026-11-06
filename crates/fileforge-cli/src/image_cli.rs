@@ -39,7 +39,7 @@ fn background(s: &str) -> Result<[u8; 3], String> {
 #[derive(Args)]
 pub(super) struct Input {
     input: PathBuf,
-    /// Required source format. PNG-only supports grayscale/palette/RGB/RGBA; transcode PNG requires metadata-free RGB/RGBA8.
+    /// Required source format. PNG-only supports grayscale/palette/RGB/RGBA; transcode defaults to metadata-free RGB/RGBA8 (see --png-common).
     #[arg(long, value_enum)]
     format: Format,
 }
@@ -62,6 +62,10 @@ pub(super) enum Command {
         output: Output,
         #[arg(long, value_enum)]
         to: Format,
+        /// Opt in for common PNG input: expand grayscale/palette, REMOVE text and physical density/aspect.
+        /// Requires sRGB-tagged or untagged color; rejects ICC/gamma-only. WebP output assumes sRGB.
+        #[arg(long)]
+        png_common: bool,
         /// Optional aspect-preserving fit after ICC conversion/EXIF orientation. Never upscales.
         #[arg(long, requires="max_height", value_parser=clap::value_parser!(u32).range(1..))]
         max_width: Option<u32>,
@@ -171,6 +175,7 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
             input,
             output,
             to,
+            png_common,
             max_width,
             max_height,
             resize_algorithm,
@@ -217,12 +222,10 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                 background,
             };
             let start = Instant::now();
-            let result = if let (Some(max_width), Some(max_height)) = (max_width, max_height) {
-                jpeg::transcode_resized(
-                    policy,
-                    &input.input,
-                    options,
-                    jpeg::ResizeOptions {
+            let resize =
+                max_width
+                    .zip(max_height)
+                    .map(|(max_width, max_height)| jpeg::ResizeOptions {
                         max_width,
                         max_height,
                         algorithm: if resize_algorithm.as_deref() == Some("nearest") {
@@ -230,8 +233,11 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
                         } else {
                             png::ResizeAlgorithm::Lanczos3
                         },
-                    },
-                )
+                    });
+            let result = if png_common {
+                jpeg::transcode_png_common(policy, &input.input, options, resize)
+            } else if let Some(resize) = resize {
+                jpeg::transcode_resized(policy, &input.input, options, resize)
             } else {
                 jpeg::transcode(policy, &input.input, options)
             };

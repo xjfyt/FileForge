@@ -78,6 +78,8 @@ pub struct Info {
 }
 #[derive(Debug, Serialize)]
 pub struct Metadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub png_common: Option<png::TranscodePngMetadata>,
     pub options: Options,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resize: Option<ResizeMetadata>,
@@ -379,10 +381,34 @@ pub fn transcode_resized(
 fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
     process_bytes_resized(input, options, None)
 }
+/// Opt-in common PNG input: expand samples and remove text/density metadata.
+/// Only explicit sRGB or untagged color is accepted; ICC and gamma-only are rejected.
+/// Untagged samples assume sRGB. WebP is untagged; JPEG embeds canonical ICC for tagged input.
+pub fn transcode_png_common(
+    policy: &Policy,
+    path: &Path,
+    options: Options,
+    resize: Option<ResizeOptions>,
+) -> Result<Processed, Error> {
+    if options.source != Format::Png || options.target == Format::Png {
+        return Err(invalid(
+            "Common PNG policy requires PNG input and JPEG or WebP output",
+        ));
+    }
+    process_bytes_with_png_policy(&png::read_png(policy, path)?, options, resize, true)
+}
 fn process_bytes_resized(
     input: &[u8],
     options: Options,
     resize: Option<ResizeOptions>,
+) -> Result<Processed, Error> {
+    process_bytes_with_png_policy(input, options, resize, false)
+}
+fn process_bytes_with_png_policy(
+    input: &[u8],
+    options: Options,
+    resize: Option<ResizeOptions>,
+    common_png: bool,
 ) -> Result<Processed, Error> {
     if resize.is_some_and(|r| r.max_width == 0 || r.max_height == 0) {
         return Err(invalid("Resize bounds must both be positive"));
@@ -413,9 +439,16 @@ fn process_bytes_resized(
         _ => {}
     }
     let mut icc_converted_to_srgb = false;
+    let mut png_common = None;
     let (mut pixels, jfif) = match options.source {
         Format::Png => {
-            let d = png::admit(input)?;
+            let d = if common_png {
+                let (d, metadata) = png::admit_transcode_common(input)?;
+                png_common = Some(metadata);
+                d
+            } else {
+                png::admit(input)?
+            };
             (png::decode(input, d)?, None)
         }
         Format::Webp => {
@@ -512,7 +545,7 @@ fn process_bytes_resized(
             let mut encoder = jpeg_encoder::Encoder::new(&mut out, options.quality.unwrap());
             // Optimized tables in this backend imply multi-scan output, outside this subset.
             encoder.set_optimized_huffman_tables(false);
-            if icc_converted_to_srgb {
+            if icc_converted_to_srgb || png_common.as_ref().is_some_and(|m| m.explicit_srgb) {
                 // Canonical lcms/Pillow-generated sRGB, no source metadata.
                 encoder
                     .add_icc_profile(include_bytes!("srgb.icc"))
@@ -578,7 +611,8 @@ fn process_bytes_resized(
             }
         }
     }
-    Ok(Processed {metadata:Metadata {options,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if icc_converted_to_srgb && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
+    let explicit_png_srgb = png_common.as_ref().is_some_and(|m| m.explicit_srgb);
+    Ok(Processed {metadata:Metadata {png_common,options,resize:resize_metadata,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg || options.webp.is_some_and(|w| w.lossy),source_lossy:match options.source {Format::Jpeg=>true, Format::Png=>false, Format::Webp=>crate::webp_processing::source_is_lossy(input)?},encoding_backend:match options.target { Format::Webp if options.webp.is_some() => "webp-0.3.1/libwebp-sys-0.9.6", Format::Webp => "image-webp-0.2.4", Format::Png => "image-png", Format::Jpeg => "jpeg-encoder" },output_encoding:match options.target {Format::Jpeg => "lossy_jpeg", Format::Png => "lossless_png", Format::Webp if options.webp.is_some_and(|w| w.lossy) => "lossy_webp", Format::Webp => "lossless_webp"},alpha_composited,icc_converted_to_srgb,output_color_space:if (icc_converted_to_srgb || explicit_png_srgb) && options.target == Format::Jpeg { "sRGB samples; canonical sRGB ICC embedded" } else if icc_converted_to_srgb || explicit_png_srgb { "sRGB samples; untagged output, consumers must assume sRGB" } else { "untagged source samples; sRGB assumed, not colorimetrically verified" },output_decoded:true,sanitized:false,
         warning:"Static metadata-free WebP (animation/ICC/EXIF/XMP rejected) or bounded baseline/progressive JPEG input (baseline JPEG output). JPEG EXIF orientation applied; EXIF/private metadata and comments removed by default. RGB matrix/TRC ICC converted to sRGB (relative colorimetric, gamut clipping, no black-point compensation); original profile replaced with canonical sRGB ICC for JPEG; PNG/WebP untagged, consumers must assume sRGB. Complex ICC/Adobe/unknown APP metadata rejected. WebP lossless preserves decoded samples including hidden RGB; lossy changes colors including hidden RGB while preserving alpha. Native encoder may remove a redundant opaque alpha channel. Quality 100 is still lossy in lossy mode; no recovery of an already lossy source; may increase size. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. Native WebP output limit is checked after native allocation. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
@@ -629,6 +663,21 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
                     message: resize.policy.into(),
                 });
             }
+            if let Some(m) = &p.metadata.png_common {
+                r.warnings.push(crate::Diagnostic { code: "png_common_policy".into(), message: "Explicit PNG policy: untagged samples assume sRGB; tagged sRGB JPEG embeds canonical ICC, WebP remains untagged and requires sRGB interpretation. No privacy-sanitization guarantee.".into() });
+                if m.explicit_srgb {
+                    r.losses.push(crate::Diagnostic { code: "png_color_declaration_replaced".into(), message: "PNG sRGB and companion declarations removed without changing decoded samples; original rendering-intent hint not retained. JPEG embeds canonical sRGB ICC; WebP is untagged.".into() });
+                }
+                if m.text_chunks_removed > 0 {
+                    r.losses.push(crate::Diagnostic { code: "png_text_removed".into(), message: format!("Removed {} PNG text chunks; original private text is not copied into reports", m.text_chunks_removed) });
+                }
+                if m.density_removed {
+                    r.losses.push(crate::Diagnostic { code: "png_density_removed".into(), message: "Removed PNG physical density/pixel-aspect declaration; print size and non-square display aspect are not retained".into() });
+                }
+                if m.source_color_type != 2 && m.source_color_type != 6 || m.source_bit_depth != 8 {
+                    r.losses.push(crate::Diagnostic { code: "png_sample_representation_expanded".into(), message: "Expanded grayscale/indexed samples to RGB/RGBA8; original indices, palette ordering, unused entries and packed representation are not retained".into() });
+                }
+            }
             if p.metadata.icc_converted_to_srgb {
                 r.losses.push(crate::Diagnostic { code: "icc_converted_to_srgb".into(), message: "ICC RGB matrix/TRC transformed to 8-bit sRGB using relative colorimetric intent; out-of-gamut colors clipped, rounding may change samples, no black-point compensation. Original profile removed; JPEG embeds canonical sRGB ICC, PNG/WebP remain untagged and must be interpreted as sRGB.".into() });
             }
@@ -654,6 +703,96 @@ pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crat
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend_from_slice(kind);
+        chunk.extend_from_slice(data);
+        chunk.extend_from_slice(&crc32fast::hash(&chunk[4..]).to_be_bytes());
+        chunk
+    }
+    #[test]
+    fn common_png_is_explicit_and_reports_metadata_loss() {
+        let mut input = sample_png();
+        let mut chunks = png_chunk(b"sRGB", &[0]);
+        chunks.extend(png_chunk(b"tEXt", b"Author\0PRIVATE EXAMPLE"));
+        chunks.extend(png_chunk(b"pHYs", &[0, 0, 11, 19, 0, 0, 5, 137, 1]));
+        input.splice(33..33, chunks);
+        let opts = options(Format::Png, Format::Webp, 90);
+        assert!(process_bytes(&input, opts).is_err());
+        let output = process_bytes_with_png_policy(&input, opts, None, true).unwrap();
+        let m = output.metadata.png_common.as_ref().unwrap();
+        assert!(m.explicit_srgb && m.density_removed);
+        assert_eq!(m.text_chunks_removed, 1);
+        assert!(!output.metadata.icc_converted_to_srgb);
+        let decoded = crate::webp_processing::decode(&output.bytes).unwrap();
+        assert_eq!(decoded.bytes, png::decode(&input, (96, 64)).unwrap().bytes);
+        let report = processing_report(Path::new("source.png"), &Ok(output));
+        assert!(report
+            .losses
+            .iter()
+            .any(|d| d.code == "png_density_removed"));
+        assert!(report.losses.iter().any(|d| d.code == "png_text_removed"));
+        assert!(!serde_json::to_string(&report)
+            .unwrap()
+            .contains("PRIVATE EXAMPLE"));
+    }
+    #[cfg(feature = "native-webp")]
+    #[test]
+    fn common_png_native_preserves_alpha_and_reports_quality() {
+        let mut input =
+            include_bytes!("../../fileforge-cli/tests/fixtures/png/rgba-2x3.png").to_vec();
+        input.splice(33..33, png_chunk(b"tEXt", b"Author\0PRIVATE EXAMPLE"));
+        let expected = png::decode(&input, (2, 3)).unwrap();
+        for lossy in [false, true] {
+            let mut opts = options(Format::Png, Format::Webp, 90);
+            opts.webp = Some(crate::webp_processing::EncodeOptions {
+                lossy,
+                quality: 83,
+                effort: 2,
+            });
+            let output = process_bytes_with_png_policy(&input, opts, None, true).unwrap();
+            let decoded = crate::webp_processing::decode(&output.bytes).unwrap();
+            assert_eq!(decoded.channels, 4);
+            for (a, b) in decoded
+                .bytes
+                .chunks_exact(4)
+                .zip(expected.bytes.chunks_exact(4))
+            {
+                assert_eq!(a[3], b[3]);
+            }
+            if !lossy {
+                assert_eq!(decoded.bytes, expected.bytes);
+            }
+            assert_eq!(output.metadata.lossy, lossy);
+            assert_eq!(output.metadata.options.webp.unwrap().quality, 83);
+            assert_eq!(
+                output
+                    .metadata
+                    .png_common
+                    .as_ref()
+                    .unwrap()
+                    .text_chunks_removed,
+                1
+            );
+            assert!(!output.bytes.windows(15).any(|w| w == b"PRIVATE EXAMPLE"));
+            assert!(!serde_json::to_string(&output.metadata)
+                .unwrap()
+                .contains("PRIVATE EXAMPLE"));
+        }
+    }
+    #[test]
+    fn common_png_does_not_reinterpret_gamma_as_srgb() {
+        let mut input = sample_png();
+        input.splice(33..33, png_chunk(b"gAMA", &45455u32.to_be_bytes()));
+        assert!(process_bytes_with_png_policy(
+            &input,
+            options(Format::Png, Format::Webp, 90),
+            None,
+            true
+        )
+        .is_err());
+    }
+
     #[test]
     fn ordinary_cross_format_resize_pipeline() {
         let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))

@@ -232,6 +232,33 @@ fn admit_compatible(bytes: &[u8]) -> Result<(u32, u32), Error> {
     }
     Ok((e.width, e.height))
 }
+/// Explicit common-PNG transcode policy. Metadata is not silently discarded.
+#[derive(Debug, serde::Serialize)]
+pub struct TranscodePngMetadata {
+    pub source_color_type: u8,
+    pub source_bit_depth: u8,
+    pub explicit_srgb: bool,
+    pub source_srgb_intent: Option<u8>,
+    pub text_chunks_removed: usize,
+    pub density_removed: bool,
+}
+pub(crate) fn admit_transcode_common(
+    bytes: &[u8],
+) -> Result<((u32, u32), TranscodePngMetadata), Error> {
+    let dimensions = admit_compatible(bytes)?;
+    if !srgb_filter_compatible(bytes) {
+        return Err(failure("unsupported_png_color", "Common PNG transcode requires explicit sRGB or no color declarations; gAMA/cHRM alone are not equivalent to sRGB", 3));
+    }
+    let metadata = TranscodePngMetadata {
+        source_color_type: bytes[25],
+        source_bit_depth: bytes[24],
+        explicit_srgb: chunks(bytes).any(|c| &c[4..8] == b"sRGB"),
+        source_srgb_intent: chunks(bytes).find(|c| &c[4..8] == b"sRGB").map(|c| c[8]),
+        text_chunks_removed: chunks(bytes).filter(|c| &c[4..8] == b"tEXt").count(),
+        density_removed: chunks(bytes).any(|c| &c[4..8] == b"pHYs"),
+    };
+    Ok((dimensions, metadata))
+}
 // Only call after structural validation. Preserve metadata bytes, including CRC.
 fn chunks(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut rest = &bytes[8..];
