@@ -139,6 +139,19 @@ pub struct Processed {
     pub metadata: Metadata,
     pub bytes: Vec<u8>,
 }
+// Swap vertical row pairs once, retaining alpha/hidden RGB without an image
+// allocation. The odd center row remains untouched.
+fn flip_vertical_in_place(pixels: &mut png::Pixels) {
+    let height = pixels.height as usize;
+    let stride = pixels.width as usize * pixels.channels;
+    for y in 0..height / 2 {
+        let a = y * stride;
+        let b = (height - 1 - y) * stride;
+        let (before, after) = pixels.bytes.split_at_mut(b);
+        before[a..a + stride].swap_with_slice(&mut after[..stride]);
+    }
+}
+
 fn unsupported(message: &str) -> Error {
     Error {
         code: "unsupported_jpeg_processing",
@@ -629,20 +642,24 @@ fn process_bytes_geometry(
             }
         }
         if let Some(flip) = g.flip {
-            let width = pixels.width as usize;
-            let height = pixels.height as usize;
-            let c = pixels.channels;
-            // In-place permutation retains alpha and hidden RGB without another image buffer.
-            for y in 0..height {
-                for x in 0..width {
-                    let a = y * width + x;
-                    let b = match flip {
-                        Flip::Horizontal => y * width + width - 1 - x,
-                        Flip::Vertical => (height - 1 - y) * width + x,
-                    };
-                    if a < b {
-                        for channel in 0..c {
-                            pixels.bytes.swap(a * c + channel, b * c + channel);
+            if matches!(flip, Flip::Vertical) {
+                flip_vertical_in_place(&mut pixels);
+            } else {
+                let width = pixels.width as usize;
+                let height = pixels.height as usize;
+                let c = pixels.channels;
+                // In-place permutation retains alpha and hidden RGB without another image buffer.
+                for y in 0..height {
+                    for x in 0..width {
+                        let a = y * width + x;
+                        let b = match flip {
+                            Flip::Horizontal => y * width + width - 1 - x,
+                            Flip::Vertical => (height - 1 - y) * width + x,
+                        };
+                        if a < b {
+                            for channel in 0..c {
+                                pixels.bytes.swap(a * c + channel, b * c + channel);
+                            }
                         }
                     }
                 }
@@ -1363,8 +1380,90 @@ mod tests {
             );
         }
     }
+    fn assert_geometry_flip_odd_even_rgb_rgba_exact_and_involutive() {
+        for channels in [3, 4] {
+            for width in 1..=9 {
+                for height in 1..=9 {
+                    let bytes: Vec<u8> = (0..width * height * channels)
+                        .map(|i| ((i * 13) % 251) as u8)
+                        .collect();
+                    for flip in [Flip::Horizontal, Flip::Vertical] {
+                        let mut pixels = png::Pixels {
+                            width: width as u32,
+                            height: height as u32,
+                            channels,
+                            color: if channels == 3 {
+                                ColorType::Rgb8
+                            } else {
+                                ColorType::Rgba8
+                            },
+                            bytes: bytes.clone(),
+                        };
+                        let mut input = Vec::new();
+                        PngEncoder::new(&mut input)
+                            .write_image(
+                                &pixels.bytes,
+                                pixels.width,
+                                pixels.height,
+                                pixels.color.into(),
+                            )
+                            .unwrap();
+                        let result = process_bytes_geometry(
+                            &input,
+                            options(Format::Png, Format::Png, 0),
+                            None,
+                            false,
+                            Some(GeometryOptions {
+                                flip: Some(flip),
+                                ..Default::default()
+                            }),
+                        )
+                        .unwrap();
+                        pixels = png::decode(&result.bytes, (width as u32, height as u32)).unwrap();
+                        for y in 0..height {
+                            for x in 0..width {
+                                let (sx, sy) = match flip {
+                                    Flip::Horizontal => (width - 1 - x, y),
+                                    Flip::Vertical => (x, height - 1 - y),
+                                };
+                                let from = (sy * width + sx) * channels;
+                                let to = (y * width + x) * channels;
+                                assert_eq!(
+                                    &pixels.bytes[to..to + channels],
+                                    &bytes[from..from + channels]
+                                );
+                            }
+                        }
+                        let mut input = Vec::new();
+                        PngEncoder::new(&mut input)
+                            .write_image(
+                                &pixels.bytes,
+                                pixels.width,
+                                pixels.height,
+                                pixels.color.into(),
+                            )
+                            .unwrap();
+                        let result = process_bytes_geometry(
+                            &input,
+                            options(Format::Png, Format::Png, 0),
+                            None,
+                            false,
+                            Some(GeometryOptions {
+                                flip: Some(flip),
+                                ..Default::default()
+                            }),
+                        )
+                        .unwrap();
+                        pixels = png::decode(&result.bytes, (width as u32, height as u32)).unwrap();
+                        assert_eq!(pixels.bytes, bytes);
+                    }
+                }
+            }
+        }
+    }
     #[test]
     fn geometry_density_and_checked_visual_crop() {
+        assert_geometry_flip_odd_even_rgb_rgba_exact_and_involutive();
         let mut source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
             .unwrap()
             .bytes;
