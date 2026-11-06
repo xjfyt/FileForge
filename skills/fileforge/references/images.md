@@ -8,7 +8,7 @@ fileforge image --help
 fileforge image transcode --help
 ```
 
-Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available`, and `webp_processing.native_webp_available`. Command help, MIME type, filename extension or a detected file prefix alone does not prove availability or successful decoding. In an authorized source-build workflow:
+Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available`, and `webp_processing.native_webp_available`. For JPEG ICC conversion also inspect `jpeg_processing.color_management` and `jpeg_processing.icc`; older image-enabled binaries can still refuse every ICC profile. Command help, MIME type, filename extension or a detected file prefix alone does not prove availability or successful decoding. In an authorized source-build workflow:
 
 ```sh
 cargo build -p fileforge-cli --features image-processing --locked
@@ -49,9 +49,19 @@ fileforge --root ./inputs --json image transcode graphic.png --format png --to j
 
 JPEG targets require explicit quality 1..100 and sampling s444/s420. Every JPEG output is lossy, even quality 100; repeated encoding adds loss and can increase size. RGBA→JPEG requires `--background RRGGBB` even for fully opaque alpha; RGB inputs reject background. Compositing uses stored samples, not linear light, and discards alpha/hidden RGB. PNG targets reject JPEG-only quality/sampling/background.
 
-JPEG input is bounded 8-bit baseline single-scan or progressive grayscale/YCbCr with JFIF or explicit EXIF sRGB, at most 16 scans. Not arbitrary phone/camera JPEG: CMYK, restart-coded images, ICC/Adobe/unknown APP metadata and unsupported scan patterns are refused. Transcode applies EXIF orientation 1–8 once, then drops the entire EXIF segment (including GPS, author/device fields and thumbnails) and comments. `info` is read-only and does not clean the source. Pixels may still contain private data. JFIF density/aspect is preserved on JPEG→JPEG; nontrivial density/aspect that PNG/WebP cannot retain is refused, not discarded.
+JPEG input is bounded 8-bit baseline single-scan or progressive grayscale/YCbCr with JFIF, explicit EXIF sRGB or a supported RGB ICC profile, at most 16 scans. Not arbitrary phone/camera JPEG: CMYK, restart-coded images, complex ICC profiles, Adobe APP14/unknown APP metadata and unsupported scan patterns are refused. Transcode applies EXIF orientation 1–8 once, then drops the entire EXIF segment (including GPS, author/device fields and thumbnails) and comments. `info` is read-only and does not clean the source. Pixels may still contain private data. JFIF density/aspect is preserved on JPEG→JPEG; nontrivial density/aspect that PNG/WebP cannot retain is refused, not discarded.
 
-JPEG output readback checks dimensions/decodability, not source-pixel equality or perceptual quality. JPEG→PNG preserves decoded oriented samples, not information lost in earlier JPEG compression.
+JPEG output readback checks dimensions/decodability, not source-pixel equality or perceptual quality. JPEG→PNG preserves post-color-conversion, oriented decoded samples, not necessarily the original source samples or information lost in earlier JPEG compression.
+
+### Bounded JPEG ICC to sRGB
+
+No new conversion flag is required: supported ICC JPEGs use the same `image info` and `image transcode` commands above. Inspect the actual binary's capabilities first. Only v2/v4 RGB→XYZ matrix/TRC display/input profiles are supported, including admitted sRGB, Display P3 and Adobe RGB profiles. RGB ICC requires a three-component encoded YCbCr JPEG; grayscale profiles and RGB-tagged grayscale are refused. LUT/device-link/CMYK/Lab, unknown color tags and other complex profiles remain unsupported. Limits include 16 ICC chunks, 256 KiB profile, 32 tags and 4096 entries per TRC; this is not arbitrary-profile compatibility or complete ICC semantic/security validation.
+
+The supported profile takes precedence over EXIF sRGB. EXIF ColorSpace Uncalibrated (65535) is accepted only with a supported ICC; other unsupported declarations still fail. Transcode uses relative-colorimetric conversion to sRGB, without black-point compensation, before orientation/encoding. Out-of-gamut colors clip and 8-bit rounding can change samples. Untagged input is only assumed sRGB, not proven sRGB. `info` remains read-only; it does not rewrite the source.
+
+After ICC conversion, JPEG output embeds a new canonical sRGB ICC profile, not the original private profile. PNG/WebP output is untagged sRGB to retain the existing metadata-free subset: downstream consumers must interpret it as sRGB. If explicit color tags are required, use JPEG or a full color-managed editor. This does not add PNG/WebP input ICC support; those profiles are still refused, not discarded.
+
+Read `icc_converted_to_srgb`, `output_color_space` and the color-conversion loss diagnostic. `lossy` describes encoding only: PNG or lossless WebP may report false even though gamut clipping/rounding changed samples. Their lossless readback preserves post-conversion samples. Original ICC, EXIF/private fields and comments are removed as specified, but private pixels can remain; neither conversion nor metadata removal is sanitization.
 
 ## WebP and optional native encoding
 
@@ -68,11 +78,11 @@ fileforge --root ./inputs --json image transcode photo.jpg --format jpeg --to we
 fileforge --root ./inputs --json image transcode graphic.png --format png --to webp --webp-mode lossless --webp-quality 75 --webp-effort 4 --output-root ./outputs --output native-lossless.webp
 ```
 
-WebP inputs may be static lossy or lossless. Animation, ICC, EXIF, XMP and unknown chunks are rejected; no first-frame shortcut or silent metadata removal. JPEG sources retain the EXIF orientation/removal policy above.
+WebP inputs may be static lossy or lossless. Animation, ICC, EXIF, XMP and unknown chunks are rejected; no first-frame shortcut or silent metadata removal. JPEG sources retain the bounded ICC→sRGB conversion and EXIF orientation/removal policies above; this does not admit ICC-tagged WebP input.
 
 Without WebP options the encoder is pure Rust lossless, including in a native-enabled build. Explicit native mode selects lossless or lossy; quality 0..100 defaults to 75 and effort 0..6 defaults to 4. In lossless mode quality controls compression search, not permission to lose samples. Native lossy quality 100 is still lossy. WebP options require WebP output; JPEG-only quality/sampling/background are rejected for WebP output. Do not silently change mode, quality or effort to make a refused conversion pass.
 
-Lossless readback compares RGB/alpha including hidden RGB; native may omit redundant opaque alpha. Native lossy checks dimensions and alpha, not RGB equality, and does not composite onto a background. Reports distinguish source loss, new encoding loss, backend/parameters and signed bytes saved. Lossless conversion cannot restore preexisting JPEG/WebP loss, and no WebP mode guarantees smaller output.
+Lossless readback compares post-conversion RGB/alpha including hidden RGB; native may omit redundant opaque alpha. Native lossy checks dimensions and alpha, not RGB equality, and does not composite onto a background. Reports distinguish source loss, new encoding loss, backend/parameters and signed bytes saved. Lossless conversion cannot restore preexisting JPEG/WebP loss, and no WebP mode guarantees smaller output.
 
 ## Exact route budgets and scope
 
