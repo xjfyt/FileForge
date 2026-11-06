@@ -1,5 +1,5 @@
-//! Optional bounded JPEG candidate, not general camera JPEG support.
-//! Metadata/colour semantics that cannot be retained are rejected, never stripped.
+//! Bounded baseline JPEG candidate with EXIF orientation and explicit privacy stripping.
+//! ICC and unsupported color declarations are rejected, never silently discarded.
 use crate::{image_processing as png, Error, Policy};
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use serde::Serialize;
@@ -40,6 +40,8 @@ pub struct Info {
     pub image_decoded: bool,
     pub jfif_density: [u16; 3],
     pub exif_orientation: &'static str,
+    pub exif_orientation_value: u8,
+    pub metadata_policy: &'static str,
     pub icc_profile: &'static str,
     pub sanitized: bool,
 }
@@ -83,13 +85,118 @@ fn codec() -> Error {
         exit_code: 2,
     }
 }
-// The existing structural validator fully walks segments and the single entropy scan.
-// This second walk admits exactly one plain JFIF APP0 and known component identifiers.
-fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14]), Error> {
+// Inspect only IFD0 and its EXIF sub-IFD. GPS, thumbnail and private fields are
+// never interpreted or copied. Bounds and duplicate semantic tags are checked.
+fn exif_semantics(data: &[u8]) -> Result<(u8, bool), Error> {
+    let fail = || unsupported("Unsupported EXIF layout, orientation or color space");
+    let t = data.strip_prefix(b"Exif\0\0").ok_or_else(fail)?;
+    let le = match t.get(..2) {
+        Some(b"II") => true,
+        Some(b"MM") => false,
+        _ => return Err(fail()),
+    };
+    let u16at = |p: usize| -> Result<u16, Error> {
+        let a: [u8; 2] = t
+            .get(p..p.checked_add(2).ok_or_else(fail)?)
+            .ok_or_else(fail)?
+            .try_into()
+            .map_err(|_| fail())?;
+        Ok(if le {
+            u16::from_le_bytes(a)
+        } else {
+            u16::from_be_bytes(a)
+        })
+    };
+    let u32at = |p: usize| -> Result<u32, Error> {
+        let a: [u8; 4] = t
+            .get(p..p.checked_add(4).ok_or_else(fail)?)
+            .ok_or_else(fail)?
+            .try_into()
+            .map_err(|_| fail())?;
+        Ok(if le {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        })
+    };
+    if u16at(2)? != 42 {
+        return Err(fail());
+    }
+    let mut orientation = None;
+    let mut srgb = None;
+    let mut offset = u32at(4)? as usize;
+    for directory in 0..2 {
+        if offset < 8 {
+            return Err(fail());
+        }
+        let count = u16at(offset)? as usize;
+        let end = offset.checked_add(2 + count * 12).ok_or_else(fail)?;
+        t.get(offset..end.checked_add(4).ok_or_else(fail)?)
+            .ok_or_else(fail)?;
+        let mut sub = None;
+        for n in 0..count {
+            let p = offset + 2 + n * 12;
+            match u16at(p)? {
+                0x0112 if directory == 0 => {
+                    if orientation.is_some() || u16at(p + 2)? != 3 || u32at(p + 4)? != 1 {
+                        return Err(fail());
+                    }
+                    let v = u16at(p + 8)?;
+                    if !(1..=8).contains(&v) {
+                        return Err(fail());
+                    }
+                    orientation = Some(v as u8);
+                }
+                0x8769 if directory == 0 => {
+                    if sub.is_some() || u16at(p + 2)? != 4 || u32at(p + 4)? != 1 {
+                        return Err(fail());
+                    }
+                    sub = Some(u32at(p + 8)? as usize);
+                }
+                // TIFF/EXIF color calibration is not implemented. Never strip
+                // these declarations and pretend the samples retained their meaning.
+                0x012d | 0x013e | 0x013f | 0x0211 | 0x0214 | 0xa500 => return Err(fail()),
+                0xa001 => {
+                    if srgb.is_some()
+                        || u16at(p + 2)? != 3
+                        || u32at(p + 4)? != 1
+                        || u16at(p + 8)? != 1
+                    {
+                        return Err(fail());
+                    }
+                    srgb = Some(true);
+                }
+                _ => {}
+            }
+        }
+        match sub {
+            Some(next) if next != offset => offset = next,
+            Some(_) => return Err(fail()),
+            None => break,
+        }
+    }
+    Ok((orientation.unwrap_or(1), srgb.unwrap_or(false)))
+}
+fn orient(p: png::Pixels, orientation: u8) -> Result<png::Pixels, Error> {
+    let rgb = image::RgbImage::from_raw(p.width, p.height, p.bytes).ok_or_else(codec)?;
+    let mut img = image::DynamicImage::ImageRgb8(rgb);
+    img.apply_orientation(image::metadata::Orientation::from_exif(orientation).ok_or_else(codec)?);
+    let rgb = img.into_rgb8();
+    Ok(png::Pixels {
+        width: rgb.width(),
+        height: rgb.height(),
+        channels: 3,
+        color: ColorType::Rgb8,
+        bytes: rgb.into_raw(),
+    })
+}
+// Keep the existing complete baseline marker/table walk and all budgets.
+fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14], u8), Error> {
     let evidence = crate::jpeg_structure::check(input)?;
     let (w, h) = (u32::from(evidence.width), u32::from(evidence.height));
     png::dimensions(w, h)?;
     let mut jfif = None;
+    let mut exif = None;
     let mut pos = 2;
     loop {
         while input[pos] == 0xff {
@@ -107,7 +214,9 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14]), Error> {
                 && data[12..14] == [0,0] => {
                     jfif = Some(data.try_into().map_err(|_| codec())?);
                 }
-            0xe0..=0xef | 0xfe => return Err(unsupported("EXIF (including orientation), ICC, Adobe, comments, thumbnails, duplicate or unknown metadata are not supported; nothing was stripped")),
+            0xe1 if exif.is_none() && data.starts_with(b"Exif\0\0") => exif = Some(exif_semantics(data)?),
+            0xfe => {}, // Privacy default: comments are not copied.
+            0xe0..=0xef => return Err(unsupported("ICC, Adobe, duplicate EXIF, thumbnails and unknown APP metadata are unsupported; color profiles are never silently discarded")),
             0xc0 => {
                 let ids: Vec<_> = data[6..].as_chunks::<3>().0.iter().map(|c|c[0]).collect();
                 if ids != [0] && ids != [1] && ids != [0,1,2] && ids != [1,2,3] {
@@ -118,7 +227,14 @@ fn admit(input: &[u8]) -> Result<(u32, u32, [u8; 14]), Error> {
             _ => {}
         }
     }
-    Ok((w,h,jfif.ok_or_else(||unsupported("JPEG requires explicit JFIF color interpretation; untagged or other color spaces are unsupported"))?))
+    if jfif.is_none() && !exif.is_some_and(|e| e.1) {
+        return Err(unsupported(
+            "Non-JFIF JPEG requires explicit EXIF sRGB color space",
+        ));
+    }
+    let j = jfif.unwrap_or(*b"JFIF\0\x01\x02\x00\x00\x01\x00\x01\x00\x00");
+    let orientation = exif.map_or(1, |e| e.0);
+    Ok((w, h, j, orientation))
 }
 fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
     let options = DecoderOptions::default()
@@ -158,7 +274,7 @@ fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
 }
 pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
-    let (w, h, jfif) = admit(&input)?;
+    let (w, h, jfif, orientation) = admit(&input)?;
     decode(&input, w, h)?;
     Ok(Info {
         format: "jpeg",
@@ -173,7 +289,13 @@ pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
             u16::from_be_bytes([jfif[8], jfif[9]]),
             u16::from_be_bytes([jfif[10], jfif[11]]),
         ],
-        exif_orientation: "absent; tagged inputs rejected",
+        exif_orientation: if orientation == 1 {
+            "identity or absent; applied on transcode"
+        } else {
+            "tagged; applied on transcode"
+        },
+        exif_orientation_value: orientation,
+        metadata_policy: "apply orientation; remove EXIF and comments on transcode",
         icc_profile: "absent; tagged inputs rejected",
         sanitized: false,
     })
@@ -207,8 +329,16 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
             (png::decode(input, d)?, None)
         }
         Format::Jpeg => {
-            let (w, h, j) = admit(input)?;
-            (decode(input, w, h)?, Some(j))
+            let (w, h, mut j, orientation) = admit(input)?;
+            // Admission and info stay in encoded-source coordinates. Only the
+            // oriented output changes its X/Y physical-density axes.
+            if orientation >= 5 {
+                let x = [j[8], j[9]];
+                j[8] = j[10];
+                j[9] = j[11];
+                j[10..12].copy_from_slice(&x);
+            }
+            (orient(decode(input, w, h)?, orientation)?, Some(j))
         }
     };
     // PNG subset cannot represent physical density/aspect metadata. Do not silently discard it.
@@ -272,7 +402,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
                 }
                 out.bytes[6..20].copy_from_slice(&j);
             }
-            let (w, h, _) = admit(&out.bytes)?;
+            let (w, h, _, _) = admit(&out.bytes)?;
             if (w, h) != (pixels.width, pixels.height) {
                 return Err(codec());
             }
@@ -296,7 +426,7 @@ fn process_bytes(input: &[u8], options: Options) -> Result<Processed, Error> {
         }
     }
     Ok(Processed {metadata:Metadata {options,width:pixels.width,height:pixels.height,input_bytes:input.len(),output_bytes:out.bytes.len(),bytes_saved:input.len() as i64-out.bytes.len() as i64,output_sha256:crate::sha256_bytes(&out.bytes),lossy:options.target==Format::Jpeg,alpha_composited,output_decoded:true,sanitized:false,
-        warning:"Baseline JFIF subset only. EXIF/ICC/unknown metadata rejected, no color management. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
+        warning:"Baseline single-scan JPEG subset. EXIF orientation applied; EXIF/private metadata and comments removed by default. ICC/Adobe/unknown APP metadata rejected, no color management. JPEG encoding and RGB/YCbCr conversion are lossy at every quality, may increase size; no perceptual quality guarantee. Alpha compositing uses stored sample space. No sanitization, hard memory bound or timeout."},bytes:out.bytes})
 }
 pub fn processing_report(path: &Path, result: &Result<Processed, Error>) -> crate::Report {
     let mut r = crate::Report::new(path);
@@ -380,7 +510,7 @@ mod tests {
         let high = process_bytes(&png, options(Format::Png, Format::Jpeg, 95)).unwrap();
         assert!(low.bytes.len() < high.bytes.len());
         assert!(high.metadata.lossy);
-        let (w, h, _) = admit(&high.bytes).unwrap();
+        let (w, h, _, _) = admit(&high.bytes).unwrap();
         assert_eq!((w, h), (96, 64));
         let decoded = decode(&high.bytes, w, h).unwrap();
         let restored = process_bytes(&high.bytes, options(Format::Jpeg, Format::Png, 0)).unwrap();
@@ -432,7 +562,6 @@ mod tests {
         for (marker, data) in [
             (0xe1, b"Exif\0\0ordinary metadata".as_slice()),
             (0xe2, b"ICC_PROFILE\0ordinary profile"),
-            (0xfe, b"ordinary comment"),
         ] {
             let mut tagged = bytes[..2].to_vec();
             tagged.extend_from_slice(&[0xff, marker]);
@@ -477,13 +606,173 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), source);
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
+    // Valid small EXIF TIFF with IFD0 Orientation and an EXIF ColorSpace sub-IFD.
+    fn camera_exif(orientation: u16, little: bool) -> Vec<u8> {
+        let mut t = if little {
+            b"II".to_vec()
+        } else {
+            b"MM".to_vec()
+        };
+        let word = |v: u16| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let long = |v: u32| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        t.extend(word(42));
+        t.extend(long(8));
+        t.extend(word(2));
+        t.extend(word(0x0112));
+        t.extend(word(3));
+        t.extend(long(1));
+        t.extend(word(orientation));
+        t.extend(word(0));
+        t.extend(word(0x8769));
+        t.extend(word(4));
+        t.extend(long(1));
+        t.extend(long(38));
+        t.extend(long(0));
+        t.extend(word(1));
+        t.extend(word(0xa001));
+        t.extend(word(3));
+        t.extend(long(1));
+        t.extend(word(1));
+        t.extend(word(0));
+        t.extend(long(0));
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend(t);
+        exif
+    }
+    fn app_segment(bytes: &[u8], marker: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = bytes[..2].to_vec();
+        out.extend([0xff, marker]);
+        out.extend(((data.len() + 2) as u16).to_be_bytes());
+        out.extend(data);
+        out.extend(&bytes[2..]);
+        out
+    }
+    #[test]
+    fn all_exif_orientations_apply_once_with_both_byte_orders() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 95))
+            .unwrap()
+            .bytes;
+        let base = decode(&source, 96, 64).unwrap();
+        for little in [false, true] {
+            for o in 1..=8 {
+                let tagged = app_segment(&source, 0xe1, &camera_exif(o, little));
+                let result = process_bytes(&tagged, options(Format::Jpeg, Format::Png, 0)).unwrap();
+                let (w, h) = if o >= 5 { (64, 96) } else { (96, 64) };
+                let out = png::decode(&result.bytes, (w, h)).unwrap();
+                for y in 0..64 {
+                    for x in 0..96 {
+                        let (dx, dy) = match o {
+                            1 => (x, y),
+                            2 => (95 - x, y),
+                            3 => (95 - x, 63 - y),
+                            4 => (x, 63 - y),
+                            5 => (y, x),
+                            6 => (63 - y, x),
+                            7 => (63 - y, 95 - x),
+                            8 => (y, 95 - x),
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(
+                            &out.bytes
+                                [((dy * w + dx) * 3) as usize..((dy * w + dx) * 3 + 3) as usize],
+                            &base.bytes
+                                [((y * 96 + x) * 3) as usize..((y * 96 + x) * 3 + 3) as usize]
+                        );
+                    }
+                }
+                let jpeg = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 90)).unwrap();
+                assert!(!jpeg.bytes.windows(6).any(|s| s == b"Exif\0\0"));
+                assert_eq!(admit(&jpeg.bytes).unwrap().3, 1);
+            }
+        }
+    }
+    #[test]
+    fn info_keeps_source_axes_and_orientation_field_type() {
+        let mut source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        source[13] = 1;
+        source[14..16].copy_from_slice(&300u16.to_be_bytes());
+        source[16..18].copy_from_slice(&150u16.to_be_bytes());
+        let root = tempfile::tempdir().unwrap();
+        let policy = Policy::new(root.path(), 8 * 1024 * 1024).unwrap();
+        for orientation in 1..=8 {
+            let tagged = app_segment(&source, 0xe1, &camera_exif(orientation, true));
+            std::fs::write(root.path().join("camera.jpg"), &tagged).unwrap();
+            let info = info_jpeg(&policy, Path::new("camera.jpg")).unwrap();
+            assert_eq!((info.width, info.height), (96, 64));
+            assert_eq!(info.jfif_density, [1, 300, 150]);
+            assert_eq!(info.exif_orientation_value, orientation as u8);
+            let json = serde_json::to_value(info).unwrap();
+            assert!(json["exif_orientation"].is_string());
+            assert_eq!(json["exif_orientation_value"], orientation);
+            let out = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 90)).unwrap();
+            let (w, h, j, _) = admit(&out.bytes).unwrap();
+            if orientation >= 5 {
+                assert_eq!((w, h), (64, 96));
+                assert_eq!(&j[8..12], &[0, 150, 1, 44]);
+            } else {
+                assert_eq!((w, h), (96, 64));
+                assert_eq!(&j[8..12], &[1, 44, 0, 150]);
+            }
+            assert_eq!(
+                std::fs::read(root.path().join("camera.jpg")).unwrap(),
+                tagged
+            );
+        }
+    }
+    #[test]
+    fn orientation_swaps_density_and_uncalibrated_color_is_refused() {
+        let mut source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        source[13] = 1;
+        source[14..16].copy_from_slice(&300u16.to_be_bytes());
+        source[16..18].copy_from_slice(&150u16.to_be_bytes());
+        let tagged = app_segment(&source, 0xe1, &camera_exif(6, true));
+        let out = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 90)).unwrap();
+        assert_eq!(&out.bytes[14..16], &150u16.to_be_bytes());
+        assert_eq!(&out.bytes[16..18], &300u16.to_be_bytes());
+        let mut exif = camera_exif(1, true);
+        // Standard EXIF uncalibrated ColorSpace, a valid unsupported declaration.
+        exif[54..56].copy_from_slice(&65535u16.to_le_bytes());
+        assert_eq!(
+            exif_semantics(&exif).unwrap_err().code,
+            "unsupported_jpeg_processing"
+        );
+    }
+    #[test]
+    fn explicit_srgb_non_jfif_and_comment_privacy() {
+        let source = process_bytes(&sample_png(), options(Format::Png, Format::Jpeg, 90))
+            .unwrap()
+            .bytes;
+        let mut no_jfif = source[..2].to_vec();
+        no_jfif.extend(&source[20..]);
+        let tagged = app_segment(&no_jfif, 0xe1, &camera_exif(6, true));
+        let tagged = app_segment(&tagged, 0xfe, b"Private ordinary camera comment");
+        let out = process_bytes(&tagged, options(Format::Jpeg, Format::Jpeg, 90)).unwrap();
+        assert_eq!((out.metadata.width, out.metadata.height), (64, 96));
+        assert!(!out.bytes.windows(7).any(|s| s == b"Private"));
+    }
     #[test]
     fn grayscale_jfif_is_decoded_to_rgb() {
         let mut bytes = Vec::new();
         jpeg_encoder::Encoder::new(&mut bytes, 90)
             .encode(&[128; 16 * 16], 16, 16, jpeg_encoder::ColorType::Luma)
             .unwrap();
-        let (w, h, _) = admit(&bytes).unwrap();
+        let (w, h, _, _) = admit(&bytes).unwrap();
         let p = decode(&bytes, w, h).unwrap();
         assert_eq!(p.bytes.len(), 16 * 16 * 3);
         assert!(p

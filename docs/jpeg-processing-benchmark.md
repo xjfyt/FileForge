@@ -38,9 +38,9 @@ Measured locally on Linux x86_64 using rustc 1.99.1 (58cf8f9c3, LLVM 23.1.1), `-
 
 Do not automatically convert diagrams to JPEG to reduce size: the 4,238-byte chart PNG grew to 24,505 bytes at q85/4:4:4 or 17,646 bytes at q85/4:2:0, while chroma subsampling reduced the chart PSNR from 49.893 to 35.598 dB. The textured PNG decreased from 777,629 to 123,149 bytes at q85/4:2:0 (84.16% fewer bytes, lossy). These are content-specific results.
 
-The same script successfully read three ordinary Pillow baseline JPEGs and explicitly refused valid EXIF orientation=6 and ICC-tagged inputs with `unsupported_jpeg_processing`/exit 3. This confirms the documented rejection behavior, not metadata interpretation support.
+At the time of these historical baseline measurements, the script read three ordinary Pillow baseline JPEGs and refused EXIF orientation=6 and ICC-tagged inputs. This is no longer the current EXIF contract: the camera first batch accepts supported EXIF orientations 1–8 and applies them on transcode, while ICC inputs still return `unsupported_jpeg_processing`/exit 3. The script now checks those updated expectations. These historical size/quality measurements were not rerun for the EXIF change; see [current EXIF contract and camera checks](jpeg-processing.md#camera-compatibility-first-batch).
 
-## Checks run after rebasing
+## Historical checks run after rebasing (before EXIF support)
 
 - 5 JPEG core tests and 10 PNG core tests passed.
 - 7 image CLI/discovery tests passed with the feature, including existing PNG optimize contracts and no-replace output.

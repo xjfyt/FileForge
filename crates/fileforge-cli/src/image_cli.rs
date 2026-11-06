@@ -35,7 +35,7 @@ fn background(s: &str) -> Result<[u8; 3], String> {
 #[derive(Args)]
 pub(super) struct Input {
     input: PathBuf,
-    /// Required source format; PNG metadata-free RGB/RGBA or narrow baseline JFIF subset.
+    /// Required source format; PNG metadata-free RGB/RGBA or bounded baseline JPEG/EXIF subset.
     #[arg(long, value_enum)]
     format: Format,
 }
@@ -202,7 +202,7 @@ pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Resul
         Command::Info { input } if matches!(input.format, Format::Jpeg) => {
             return match jpeg::info_jpeg(policy, &input.input) {
                 Ok(info) => {
-                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Baseline JFIF subset only; EXIF/ICC/unknown metadata rejected; no color management, sanitization or hard process-memory/time bound."});
+                    let value = json!({"schema_version":fileforge_core::SCHEMA_VERSION,"status":"success","exit_code":0,"image":info,"outputs":[],"warning":"Baseline JPEG subset; EXIF orientation reported and applied on transcode; EXIF/comments removed on transcode; ICC/Adobe/unknown APP metadata rejected; no color management, sanitization or hard process-memory/time bound."});
                     super::emit(
                         &value,
                         as_json,

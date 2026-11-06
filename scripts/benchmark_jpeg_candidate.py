@@ -64,7 +64,7 @@ def main():
         im.save(root/'profile.jpg',icc_profile=profile)
         for name in ['orientation.jpg','profile.jpg']:
             out,_=invoke(['info',name,'--format','jpeg']);v=json.loads(out.stdout)
-            assert out.returncode==3,(name,out.stdout)
+            assert out.returncode==(0 if name == "orientation.jpg" else 3),(name,out.stdout)
             checks[name]=v
     print(json.dumps(dict(binary_bytes=binary.stat().st_size,runs=args.runs,scope='768x512 deterministic synthetic RGB only; no real-camera corpus or perceptual guarantee; PSNR measured with independent Pillow decoder; includes process startup, decode verification and publication',results=results,metadata_checks=checks),indent=2))
 
