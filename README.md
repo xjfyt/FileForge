@@ -35,6 +35,8 @@
 
 **尚未实现：** 任意格式互转、音视频解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、通用硬超时及执行中工作的强制取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
+**PPT/Word → 图片/PDF 等视觉转换同样不属于当前能力**：`capabilities.rendering` 的所有字段均为 `false`，`formats.conversion_output` 是封闭枚举且不含图片或 PDF；`extract-image` 只导出包内已嵌入图片的原始字节，不是页面渲染。接入其它系统前请先读[消费方集成契约](docs/integration-contract.md)，避免把「文本提取成功」误当作「高保真转换成功」。
+
 <a id="架构边界"></a>
 
 ## 二、架构边界
@@ -211,6 +213,7 @@ cargo test --workspace --locked
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
 - [OOXML 兼容策略、损失契约与临时文件排除](docs/ooxml-compatibility.md)
 - [上游选型审计](docs/upstreams.md)
+- [消费方集成契约（能力发现、部分内容、渲染边界、发布语义）](docs/integration-contract.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)
 - [六目标原生产物与最低系统验证](docs/six-target-build.md)

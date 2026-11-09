@@ -85,6 +85,51 @@ fn truthful_capabilities() {
     );
 }
 #[test]
+fn rendering_capability_is_explicitly_absent() {
+    let caps = json(&run(&["--json", "capabilities"]));
+    assert_eq!(caps["rendering"]["available"], false);
+    for key in [
+        "document_to_image",
+        "document_to_pdf",
+        "pdf_to_image",
+        "page_rasterization",
+        "office_visual_fidelity",
+        "html_conversion_is_rendering",
+        "text_extraction_is_rendering",
+        "extract_image_is_rendering",
+        "external_process_or_network_used",
+    ] {
+        assert_eq!(caps["rendering"][key], false, "{key}");
+    }
+    assert_eq!(
+        caps["conversion_targets"]["closed_enum"],
+        serde_json::json!(["xlsx", "html", "md", "csv", "tsv"])
+    );
+    let examples = caps["conversion_targets"]["unsupported_examples"]
+        .as_array()
+        .expect("unsupported_examples array");
+    for t in ["png", "pdf", "jpeg", "webp"] {
+        assert!(examples.contains(&serde_json::json!(t)), "{t}");
+    }
+    // Clap rejects an image target before any input file is opened.
+    let rejected = json(&run(&[
+        "--json",
+        "convert",
+        "--format",
+        "docx",
+        "--to",
+        "png",
+        "missing.docx",
+    ]));
+    assert_eq!(rejected["diagnostics"][0]["code"], "invalid_arguments");
+    assert_eq!(rejected["exit_code"], 2);
+    let formats = json(&run(&["--json", "formats"]));
+    let outputs = formats["conversion_output"].as_array().unwrap();
+    for t in ["png", "pdf", "jpeg", "webp"] {
+        assert!(!outputs.contains(&serde_json::json!(t)), "{t}");
+    }
+}
+#[test]
 fn arguments_are_json_and_exit_two() {
     for args in [
         vec!["--json", "nonsense"],
