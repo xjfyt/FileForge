@@ -1,4 +1,7 @@
 //! Conservative, bounded Transitional DOCX body text extraction, not rendering.
+use crate::ooxml_compat::{
+    OmissionLog, OoxmlCompatibility, LOSS_EXTERNAL_TARGET, LOSS_OMITTED_RELATIONSHIP,
+};
 use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
@@ -91,10 +94,20 @@ pub struct ExtractionReport {
     pub report: Report,
     pub document: Option<Document>,
 }
+/// See `xlsx::invalid`: `FILEFORGE_TRACE_INVALID` reveals the call site.
+#[track_caller]
 fn invalid() -> Error {
+    let message = if std::env::var_os("FILEFORGE_TRACE_INVALID").is_some() {
+        format!(
+            "Malformed or ambiguous DOCX structure [at {}]",
+            std::panic::Location::caller()
+        )
+    } else {
+        "Malformed or ambiguous DOCX structure".into()
+    };
     Error {
         code: "invalid_docx",
-        message: "Malformed or ambiguous DOCX structure".into(),
+        message,
         exit_code: 2,
     }
 }
@@ -130,13 +143,16 @@ fn structural(n: &Node) -> Result<(), Error> {
 }
 fn only(n: &Node, names: &[&str]) -> Result<(), Error> {
     structural(n)?;
-    if n.children
+    // Name the first offending element so a corpus failure is actionable.
+    if let Some(c) = n
+        .children
         .iter()
-        .any(|c| c.namespace != W || !names.contains(&c.name.as_str()))
+        .find(|c| c.namespace != W || !names.contains(&c.name.as_str()))
     {
-        return Err(unsupported(
-            "Unsupported DOCX content or markup; no partial document returned",
-        ));
+        return Err(unsupported(&format!(
+            "Unsupported DOCX element <{}> in <{}> (namespace {}); no partial document returned",
+            c.name, n.name, c.namespace
+        )));
     }
     Ok(())
 }
@@ -918,6 +934,9 @@ fn render_selected(
     }
     Ok((text, md))
 }
+// The two compatibility arguments are threaded through every relationship
+// reader so that losses are never recorded on a path that can later fail.
+#[allow(clippy::too_many_arguments)]
 fn relationships(
     node: &Node,
     base: &str,
@@ -925,6 +944,8 @@ fn relationships(
     allow_hyperlinks: bool,
     strict_attributes: bool,
     budget_state: &mut RelationshipBudget,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
 ) -> Result<BTreeMap<String, Relation>, Error> {
     const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
     if !node.is(REL, "Relationships") {
@@ -954,6 +975,13 @@ fn relationships(
         if id.is_empty() || kind.is_empty() || raw.is_empty() {
             return Err(invalid());
         }
+        if mode == "External" && compat.is_lossy() {
+            // Inert metadata only: targets are recorded, never fetched.
+            log.record(
+                LOSS_EXTERNAL_TARGET,
+                kind.rsplit('/').next().unwrap_or(kind).to_owned(),
+            );
+        }
         let target = match mode {
             "Internal" => {
                 let target = xlsx::resolve(base, raw).map_err(mapped)?;
@@ -967,6 +995,7 @@ fn relationships(
                 }
             }
             "External" if allow_hyperlinks && kind == format!("{R}/hyperlink") => raw.to_owned(),
+            "External" if compat.is_lossy() => raw.to_owned(),
             "External" => return Err(unsupported("Only inert external hyperlink relationships are supported; targets are never fetched")),
             _ => return Err(invalid()),
         };
@@ -1033,6 +1062,28 @@ fn parse_parts_mode(
     include_pictures: bool,
     representation: Option<Representation>,
     include_merges: bool,
+) -> Result<Document, Error> {
+    parse_parts_mode_with_options(
+        parts,
+        include_stories,
+        include_pictures,
+        representation,
+        include_merges,
+        OoxmlCompatibility::Strict,
+        &mut OmissionLog::default(),
+    )
+}
+
+/// Compatibility-aware body parser. The strict wrapper above keeps every
+/// existing unit test on the historical admission policy.
+fn parse_parts_mode_with_options(
+    parts: &BTreeMap<String, Vec<u8>>,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
+    include_merges: bool,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
 ) -> Result<Document, Error> {
     if include_merges && (include_stories || include_pictures || representation.is_some()) {
         return Err(unsupported(
@@ -1113,6 +1164,8 @@ fn parse_parts_mode(
                 source == "word/document.xml",
                 extended,
                 &mut relationship_budget,
+                compat,
+                log,
             )?;
             for r in rels.values() {
                 if !["styles", "settings", "webSettings", "fontTable", "theme", "numbering", "customXml", "customXmlProps"]
@@ -1123,6 +1176,18 @@ fn parse_parts_mode(
                     && !(include_pictures && source=="word/document.xml" && r.kind==format!("{R}/image"))
                     && !(include_stories && source=="word/document.xml" && [format!("{R}/header"),format!("{R}/footer")].contains(&r.kind))
                 {
+                    if compat.is_lossy() {
+                        // Non-body relationship (image, header/footer, notes,
+                        // glossary, custom XML). Its target part is still
+                        // admitted and never interpreted; the omission is
+                        // declared so the caller cannot mistake this for a
+                        // complete document.
+                        log.record(
+                            LOSS_OMITTED_RELATIONSHIP,
+                            r.kind.rsplit('/').next().unwrap_or(&r.kind).to_owned(),
+                        );
+                        continue;
+                    }
                     return Err(unsupported("Only body text with supported metadata relationships is supported; headers, footers, notes and embedded content are unsupported"));
                 }
             }
@@ -1146,6 +1211,8 @@ fn parse_parts_mode(
         false,
         extended,
         &mut relationship_budget,
+        compat,
+        log,
     )?;
     let mut docs = roots
         .values()
@@ -1198,7 +1265,7 @@ fn parse_parts_mode(
                 "vAlign",
             ],
         )?;
-        if !body.children.last().is_some_and(|n| n.name == "sectPr") {
+        if body.children.last().is_none_or(|n| n.name != "sectPr") {
             return Err(invalid());
         }
     }
@@ -1429,11 +1496,18 @@ fn extract_opened_mode(
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-docx-subset";
+    let mut options = policy.ooxml_options();
+    // `w:drawing` is inert decoration for plain text extraction, but the
+    // explicit `--include-pictures` command needs it to emit picture markers.
+    if include_pictures {
+        options.preserve_names = &["drawing"];
+    }
+    let mut log = OmissionLog::default();
     let result = (|| {
         let file = file?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
-        let limit = policy.max_bytes.min(MAX_INPUT_BYTES);
+        let limit = options.max_input_bytes;
         if size > limit {
             return Err(budget());
         }
@@ -1445,13 +1519,15 @@ fn extract_opened_mode(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        let parts = xlsx::decode_parts(&bytes).map_err(mapped)?;
-        parse_parts_mode(
+        let parts = xlsx::decode_parts_with_options(&bytes, &options, &mut log).map_err(mapped)?;
+        parse_parts_mode_with_options(
             &parts,
             include_stories,
             include_pictures,
             representation,
             include_merges,
+            options.compatibility,
+            &mut log,
         )
     })();
     let document = match result {
@@ -1467,6 +1543,7 @@ fn extract_opened_mode(
             } else {
                 "body_text_only"
             };
+            xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
             if include_merges {
                 report.warnings.push(Diagnostic {code:"docx_merged_cells".into(),message:"Explicit body gridSpan/vMerge subset. Zero-based merged_cells metadata records anchor geometry; rows, text and Markdown use a rectangular grid with empty covered positions and anchor text only. Markdown does not render merged geometry. Vertical continuation paragraphs must be empty; paragraph indices still count them. Legacy hMerge, omitted grid positions, nested tables and nonempty continuation cells are unsupported. No visual layout, style inheritance or visibility is resolved; default extraction and conversions still reject merges.".into()});
             }
@@ -1486,6 +1563,7 @@ fn extract_opened_mode(
                 code: e.code.into(),
                 message: e.message,
             });
+            report.losses.extend(log.into_diagnostics());
             None
         }
     };

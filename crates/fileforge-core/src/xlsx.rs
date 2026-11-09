@@ -1,4 +1,8 @@
 //! Narrow, bounded Transitional XLSX extraction. No calculation or rendering.
+use crate::ooxml_compat::{
+    self, OmissionLog, OoxmlCompatibility, OoxmlOptions, LOSS_COMPATIBILITY_POLICY,
+    LOSS_EXTERNAL_TARGET, LOSS_OMITTED_MARKUP, MAX_COMPAT_DECODED_BYTES, MAX_COMPAT_PART_BYTES,
+};
 use crate::{Diagnostic, Error, Format, Policy, Report};
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
 use serde::Serialize;
@@ -22,6 +26,12 @@ pub const MAX_MERGED_RANGES: usize = 1024;
 pub const MAX_CELL_FORMATS: usize = 4096;
 pub const MAX_CUSTOM_NUMBER_FORMATS: usize = 1024;
 const MAX_RETAINED_TEXT: usize = 8 * 1024 * 1024;
+/// Data attributes per element. Namespace declarations are charged separately:
+/// Word/WPS producers routinely put 40+ `xmlns:*` declarations on the document
+/// root, and counting those as data attributes rejected ordinary documents as
+/// "budget exceeded" even though the declarations are discarded by the parser.
+const MAX_XML_ATTRIBUTES: usize = 32;
+const MAX_XML_NS_DECLARATIONS: usize = 128;
 const MAIN: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 const OFFICE_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -182,10 +192,21 @@ pub struct ExtractionReport {
     pub report: Report,
     pub workbook: Option<Workbook>,
 }
+/// Set `FILEFORGE_TRACE_INVALID` to include the rejecting call site in the
+/// diagnostic. Off by default so report text stays stable for callers.
+#[track_caller]
 fn invalid() -> Error {
+    let message = if std::env::var_os("FILEFORGE_TRACE_INVALID").is_some() {
+        format!(
+            "Malformed or ambiguous XLSX structure [at {}]",
+            std::panic::Location::caller()
+        )
+    } else {
+        "Malformed or ambiguous XLSX structure".into()
+    };
     Error {
         code: "invalid_xlsx",
-        message: "Malformed or ambiguous XLSX structure".into(),
+        message,
         exit_code: 2,
     }
 }
@@ -285,13 +306,20 @@ pub(crate) fn xml(bytes: &[u8]) -> Result<Node, Error> {
                     children: vec![],
                 };
                 xml_bytes(&mut retained_xml, node.namespace.len() + node.name.len())?;
-                for (i, a) in e.attributes().enumerate() {
-                    if i >= 32 {
-                        return Err(budget());
-                    }
+                let mut attributes = 0usize;
+                let mut declarations = 0usize;
+                for a in e.attributes() {
                     let a = a.map_err(|_| invalid())?;
                     if a.key.as_ref() == b"xmlns" || a.key.as_ref().starts_with(b"xmlns:") {
+                        declarations += 1;
+                        if declarations > MAX_XML_NS_DECLARATIONS {
+                            return Err(budget());
+                        }
                         continue;
+                    }
+                    attributes += 1;
+                    if attributes > MAX_XML_ATTRIBUTES {
+                        return Err(budget());
                     }
                     let (namespace, local) = reader.resolver().resolve_attribute(a.key);
                     let value = a
@@ -404,12 +432,17 @@ pub(crate) fn structural(node: &Node) -> Result<(), Error> {
 }
 fn only(node: &Node, allowed: &[&str]) -> Result<(), Error> {
     structural(node)?;
-    if node
+    // Name the first offending element: a real-world corpus should not require
+    // a debugger to find out which out-of-subset structure caused a rejection.
+    if let Some(n) = node
         .children
         .iter()
-        .any(|n| n.namespace != MAIN || !allowed.contains(&n.name.as_str()))
+        .find(|n| n.namespace != MAIN || !allowed.contains(&n.name.as_str()))
     {
-        return Err(unsupported("Unsupported spreadsheet XML element"));
+        return Err(unsupported(&format!(
+            "Unsupported spreadsheet XML element <{}> in <{}> (namespace {}); no partial workbook returned",
+            n.name, node.name, n.namespace
+        )));
     }
     Ok(())
 }
@@ -461,6 +494,8 @@ pub(crate) fn relationships(
     node: &Node,
     base: &str,
     parts: &BTreeMap<String, Vec<u8>>,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
 ) -> Result<BTreeMap<String, Relation>, Error> {
     if !node.is(REL, "Relationships") {
         return Err(invalid());
@@ -472,7 +507,18 @@ pub(crate) fn relationships(
             return Err(invalid());
         }
         structural(r)?;
-        if r.attr("TargetMode").is_some_and(|m| m != "Internal") {
+        let mode = r.attr("TargetMode").unwrap_or("Internal");
+        if mode != "Internal" {
+            if compat.is_lossy() {
+                // External targets stay inert: the URL is never opened or
+                // fetched, and the relationship is omitted from the graph.
+                let kind = r.attr("Type").unwrap_or("unknown");
+                log.record(
+                    LOSS_EXTERNAL_TARGET,
+                    kind.rsplit('/').next().unwrap_or(kind).to_owned(),
+                );
+                continue;
+            }
             return Err(unsupported(
                 "External relationships are unsupported and never fetched",
             ));
@@ -895,17 +941,43 @@ fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     }
 }
 pub(crate) fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    decode_parts_with_options(bytes, &OoxmlOptions::strict(), &mut OmissionLog::default())
+}
+
+/// Bounded ZIP admission shared by the three OOXML extractors. The strict path
+/// is byte-for-byte the historical behaviour; the lossy path only widens the
+/// source/part budgets and normalizes in-memory XML parts afterwards.
+pub(crate) fn decode_parts_with_options(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+    log: &mut OmissionLog,
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    // A mislabelled file is a container mismatch, not a security incident.
+    // Reporting that distinction avoids the misleading `security_rejected`
+    // that a ZIP-metadata scan produces for e.g. encrypted `.xlsx` blobs.
+    if !bytes.starts_with(b"PK\x03\x04") {
+        return Err(Error {
+            code: "ooxml_container_mismatch",
+            message: "Input does not begin with a ZIP local file header; a filename extension does not determine the container. No OOXML part was decoded.".into(),
+            exit_code: 3,
+        });
+    }
     crate::container::inspect(&mut Cursor::new(bytes), bytes.len() as u64, &mut 0)?;
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| invalid())?;
     let mut parts = BTreeMap::new();
     let mut total = 0usize;
+    let (part_limit, total_limit) = if options.compatibility.is_lossy() {
+        (MAX_COMPAT_PART_BYTES, MAX_COMPAT_DECODED_BYTES)
+    } else {
+        (MAX_PART_BYTES, MAX_DECODED_BYTES)
+    };
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i).map_err(|_| invalid())?;
         let name = f.name().to_owned();
-        if f.size() > MAX_PART_BYTES as u64 {
+        if f.size() > part_limit as u64 {
             return Err(budget());
         }
-        let limit = MAX_PART_BYTES.min(MAX_DECODED_BYTES - total);
+        let limit = part_limit.min(total_limit.saturating_sub(total));
         let start = usize::try_from(f.data_start().ok_or_else(invalid)?).map_err(|_| invalid())?;
         let length = usize::try_from(f.compressed_size()).map_err(|_| invalid())?;
         let compressed = bytes
@@ -932,6 +1004,9 @@ pub(crate) fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Er
         if parts.insert(name, data).is_some() {
             return Err(invalid());
         }
+    }
+    if options.compatibility.is_lossy() {
+        ooxml_compat::normalize_parts_with_protection(&mut parts, log, options.preserve_names);
     }
     Ok(parts)
 }
@@ -973,6 +1048,8 @@ fn read_number_formats(
     parts: &BTreeMap<String, Vec<u8>>,
     types: &BTreeMap<String, String>,
     relations: &BTreeMap<String, Relation>,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
 ) -> Result<(Option<NumberFormatMetadata>, usize), Error> {
     let kind = format!("{OFFICE_REL}/styles");
     let mut styles = relations.values().filter(|r| r.kind == kind);
@@ -1039,13 +1116,25 @@ fn read_number_formats(
     for (is_cell, records) in [(false, base), (true, cells)] {
         for xf in records {
             only(xf, &["alignment", "protection"])?;
-            let number_format_id = optional_u32(xf, "numFmtId")?;
+            let mut number_format_id = optional_u32(xf, "numFmtId")?;
             if number_format_id.is_some_and(|id| id >= 164 && !ids.contains(&id)) {
-                return Err(invalid());
+                if compat.is_lossy() {
+                    // A dangling custom format id is display metadata only: it
+                    // never changes a stored cell value. Declare the omission.
+                    log.record(LOSS_OMITTED_MARKUP, "xl/styles.xml<xf@numFmtId>");
+                    number_format_id = None;
+                } else {
+                    return Err(invalid());
+                }
             }
-            let base_style_index = optional_u32(xf, "xfId")?;
+            let mut base_style_index = optional_u32(xf, "xfId")?;
             if base_style_index.is_some_and(|id| !is_cell || id as usize >= base.len()) {
-                return Err(invalid());
+                if compat.is_lossy() {
+                    log.record(LOSS_OMITTED_MARKUP, "xl/styles.xml<xf@xfId>");
+                    base_style_index = None;
+                } else {
+                    return Err(invalid());
+                }
             }
             let apply_number_format = optional_bool(xf, "applyNumberFormat")?;
             if is_cell {
@@ -1079,10 +1168,20 @@ fn validate_style_index(
     Ok(())
 }
 pub(crate) fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
-    if bytes.len() as u64 > MAX_INPUT_BYTES {
+    parse_with_options(bytes, &OoxmlOptions::strict(), &mut OmissionLog::default())
+}
+
+/// Same bounded subset as `parse`, with an explicit admission policy and an
+/// omission ledger that the caller surfaces as `report.losses`.
+pub(crate) fn parse_with_options(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+    log: &mut OmissionLog,
+) -> Result<Workbook, Error> {
+    if bytes.len() as u64 > options.max_input_bytes {
         return Err(budget());
     }
-    let parts = decode_parts(bytes)?;
+    let parts = decode_parts_with_options(bytes, options, log)?;
     let types = content_types(&part_xml(&parts, "[Content_Types].xml")?)?;
     // Validate all relationship files, even for content omitted from extraction.
     for (name, data) in &parts {
@@ -1092,13 +1191,19 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
             if !parts.contains_key(&source) {
                 return Err(invalid());
             }
-            relationships(&xml(data)?, base, &parts)?;
+            relationships(&xml(data)?, base, &parts, options.compatibility, log)?;
         }
         if name.to_ascii_lowercase().ends_with("vbaproject.bin") {
             return Err(unsupported("Macro-enabled packages are unsupported"));
         }
     }
-    let roots = relationships(&part_xml(&parts, "_rels/.rels")?, "", &parts)?;
+    let roots = relationships(
+        &part_xml(&parts, "_rels/.rels")?,
+        "",
+        &parts,
+        options.compatibility,
+        log,
+    )?;
     let office_kind = format!("{OFFICE_REL}/officeDocument");
     let mut books = roots.values().filter(|r| r.kind == office_kind);
     let book = books.next().ok_or_else(invalid)?;
@@ -1119,9 +1224,11 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<Workbook, Error> {
         &part_xml(&parts, "xl/_rels/workbook.xml.rels")?,
         "xl",
         &parts,
+        options.compatibility,
+        log,
     )?;
     let (number_format_metadata, style_text_bytes) =
-        read_number_formats(&parts, &types, &relations)?;
+        read_number_formats(&parts, &types, &relations, options.compatibility, log)?;
     let root = part_xml(&parts, &book.target)?;
     if !root.is(MAIN, "workbook") {
         return Err(unsupported(
@@ -1429,6 +1536,28 @@ pub fn extract_selected(policy: &Policy, path: &Path, selection: &Selection) -> 
     extract_selected_opened(policy, path, selection, policy.open(path))
 }
 
+/// Surface compatibility omissions as report losses and downgrade fidelity.
+/// Shared by the XLSX/DOCX/PPTX extractors so the three formats cannot drift.
+pub(crate) fn apply_compatibility_losses(
+    report: &mut Report,
+    log: OmissionLog,
+    compat: OoxmlCompatibility,
+) {
+    let losses = log.into_diagnostics();
+    if losses.is_empty() {
+        return;
+    }
+    report.fidelity = "lossy_partial_content";
+    report.warnings.push(Diagnostic {
+        code: LOSS_COMPATIBILITY_POLICY.to_owned(),
+        message: format!(
+            "OOXML 兼容策略为 {}：只省略已声明且不含正文文本的元数据/扩展结构与惰性外部关系；所有省略项见 losses。结果为部分内容，不是完整文档还原。安全策略（容器元数据、宏、VBA、路径越界、预算）未放宽。",
+            compat.as_str()
+        ),
+    });
+    report.losses.extend(losses);
+}
+
 pub(crate) fn extract_selected_opened(
     policy: &Policy,
     path: &Path,
@@ -1438,11 +1567,13 @@ pub(crate) fn extract_selected_opened(
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-xlsx-subset";
+    let options = policy.ooxml_options();
+    let mut log = OmissionLog::default();
     let result = (|| {
         let file = file?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
-        let limit = policy.max_bytes.min(MAX_INPUT_BYTES);
+        let limit = options.max_input_bytes;
         if size > limit {
             return Err(budget());
         }
@@ -1454,13 +1585,14 @@ pub(crate) fn extract_selected_opened(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        apply_selection(parse(&bytes)?, selection)
+        apply_selection(parse_with_options(&bytes, &options, &mut log)?, selection)
     })();
     let workbook = match result {
         Ok(workbook) => {
             report.input.detected_format = Some(Format::OoxmlSpreadsheet);
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
+            apply_compatibility_losses(&mut report, log, options.compatibility);
             if workbook.selection.is_some() {
                 report.warnings.push(Diagnostic { code:"xlsx_selection".into(),message:"Selection filters sparse cell results after the entire workbook is parsed under unchanged budgets. Sheet metadata and formula-only anchor context may refer outside the range; selection is not a privacy boundary. Empty selected areas return zero cells, not filled blanks.".into() });
             }
@@ -1474,6 +1606,9 @@ pub(crate) fn extract_selected_opened(
                 code: e.code.into(),
                 message: e.message,
             });
+            // Keep omissions visible even on failure: they explain which
+            // declared structures the compatibility policy had already removed.
+            report.losses.extend(log.into_diagnostics());
             None
         }
     };

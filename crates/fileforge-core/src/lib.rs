@@ -8,10 +8,12 @@ pub mod docx;
 pub mod docx_html;
 pub mod docx_image;
 pub mod embedded_image;
+pub mod file_filter;
 mod hash;
 pub mod jpeg_structure;
 mod markdown;
 mod offline_html;
+pub mod ooxml_compat;
 pub mod plain_text;
 pub mod pptx;
 pub mod pptx_html;
@@ -268,11 +270,34 @@ impl Error {
 pub struct Policy {
     root: PathBuf,
     max_bytes: u64,
+    /// Explicit opt-in that admits transient/owner-lock files as normal inputs.
+    /// Off by default: see `file_filter` for the name rules and `batch.skipped`.
+    include_transient: bool,
+    /// OOXML admission policy applied by every extractor called through this
+    /// handle. Library callers default to the historical strict subset.
+    ooxml_compatibility: ooxml_compat::OoxmlCompatibility,
     #[cfg(any(unix, windows))]
     root_handle: std::sync::Arc<File>,
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PolicyOptions {
+    pub include_transient: bool,
+    pub ooxml_compatibility: ooxml_compat::OoxmlCompatibility,
+}
+
 impl Policy {
     pub fn new(root: &Path, max_bytes: u64) -> Result<Self, Error> {
+        Self::with_options(root, max_bytes, PolicyOptions::default())
+    }
+    /// Constructor used by the CLI for `--include-transient` and
+    /// `--ooxml-compatibility`. Both flags are explicit: no library caller
+    /// silently changes admission behaviour by upgrading FileForge.
+    pub fn with_options(
+        root: &Path,
+        max_bytes: u64,
+        options: PolicyOptions,
+    ) -> Result<Self, Error> {
         if max_bytes == 0 {
             return Err(Error::security("max_bytes must be positive"));
         }
@@ -298,9 +323,28 @@ impl Policy {
         Ok(Self {
             root,
             max_bytes,
+            include_transient: options.include_transient,
+            ooxml_compatibility: options.ooxml_compatibility,
             #[cfg(any(unix, windows))]
             root_handle,
         })
+    }
+    pub fn includes_transient(&self) -> bool {
+        self.include_transient
+    }
+    pub fn ooxml_compatibility(&self) -> ooxml_compat::OoxmlCompatibility {
+        self.ooxml_compatibility
+    }
+    /// Effective OOXML options for an extraction through this handle.
+    pub fn ooxml_options(&self) -> ooxml_compat::OoxmlOptions {
+        match self.ooxml_compatibility {
+            ooxml_compat::OoxmlCompatibility::Strict => {
+                ooxml_compat::OoxmlOptions::strict_with_max(self.max_bytes)
+            }
+            ooxml_compat::OoxmlCompatibility::Lossy => {
+                ooxml_compat::OoxmlOptions::lossy(self.max_bytes)
+            }
+        }
     }
     fn relative(&self, input: &Path) -> Result<PathBuf, Error> {
         let path = if input.is_absolute() {
@@ -324,6 +368,20 @@ impl Policy {
         }
         if rel.as_os_str().is_empty() {
             return Err(Error::security("input must name a regular file"));
+        }
+        // A single explicit transient input is never parsed as a document. It is
+        // reported with a dedicated diagnostic rather than a misleading
+        // `security_rejected`/`unsupported_*` from the OOXML container layer.
+        if !self.include_transient {
+            if let Some(reason) = file_filter::transient_reason(&rel) {
+                return Err(Error {
+                    code: "transient_file_excluded",
+                    message: format!(
+                        "Input is a transient/owner-lock file ({reason}) and is excluded by default; use --include-transient to inspect it explicitly"
+                    ),
+                    exit_code: 3,
+                });
+            }
         }
         Ok(rel)
     }
@@ -479,21 +537,58 @@ pub fn plan(policy: &Policy, path: &Path, target: &str) -> Report {
     }
     report
 }
+/// A batch input excluded before any worker started. Always reported, so an
+/// automatic exclusion is never an invisible change to the result set.
+#[derive(Debug, Serialize)]
+pub struct SkippedInput {
+    pub index: usize,
+    #[serde(serialize_with = "serialize_path")]
+    pub path: PathBuf,
+    pub reason: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BatchOptions {
+    /// Admit transient/owner-lock files instead of excluding them.
+    pub include_transient: bool,
+}
+
 #[derive(Serialize)]
 pub struct BatchReport {
     pub schema_version: &'static str,
     pub status: &'static str,
     pub jobs: usize,
     pub reports: Vec<Report>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedInput>,
     pub exit_code: u8,
 }
 pub fn batch(policy: &Policy, paths: &[PathBuf], jobs: usize) -> Result<BatchReport, Error> {
-    batch_with_spawn_gate(policy, paths, jobs, |_| Ok(()))
+    batch_with_options(policy, paths, jobs, BatchOptions::default(), |_| Ok(()))
 }
+/// Batch with explicit transient-file admission (CLI `--include-transient`).
+pub fn batch_with_policy(
+    policy: &Policy,
+    paths: &[PathBuf],
+    jobs: usize,
+    options: BatchOptions,
+) -> Result<BatchReport, Error> {
+    batch_with_options(policy, paths, jobs, options, |_| Ok(()))
+}
+#[cfg(test)]
 fn batch_with_spawn_gate(
     policy: &Policy,
     paths: &[PathBuf],
     jobs: usize,
+    before_spawn: impl Fn(usize) -> io::Result<()>,
+) -> Result<BatchReport, Error> {
+    batch_with_options(policy, paths, jobs, BatchOptions::default(), before_spawn)
+}
+fn batch_with_options(
+    policy: &Policy,
+    paths: &[PathBuf],
+    jobs: usize,
+    options: BatchOptions,
     before_spawn: impl Fn(usize) -> io::Result<()>,
 ) -> Result<BatchReport, Error> {
     if jobs == 0 || jobs > MAX_JOBS || paths.is_empty() || paths.len() > MAX_BATCH_FILES {
@@ -503,8 +598,38 @@ fn batch_with_spawn_gate(
             exit_code: 2,
         });
     }
+    // Exclusion happens on the caller's path list, before any worker starts and
+    // before the confined handle is opened. It is a classification, not an I/O
+    // operation: no file is touched, moved or removed.
+    let mut skipped = Vec::new();
+    let mut active: Vec<PathBuf> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
+        if !options.include_transient {
+            if let Some(reason) = file_filter::transient_reason(path) {
+                skipped.push(SkippedInput {
+                    index,
+                    path: path.clone(),
+                    reason,
+                });
+                continue;
+            }
+        }
+        active.push(path.clone());
+    }
+    if active.is_empty() {
+        return Ok(BatchReport {
+            schema_version: SCHEMA_VERSION,
+            status: "success",
+            jobs: 0,
+            reports: vec![],
+            skipped,
+            exit_code: 0,
+        });
+    }
     let next = AtomicUsize::new(0);
-    let workers = jobs.min(paths.len());
+    let workers = jobs.min(active.len());
+    // Scoped workers borrow the filtered list; it outlives every join.
+    let active: &[PathBuf] = &active;
     let mut indexed = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         let mut worker_error = None;
@@ -517,10 +642,10 @@ fn batch_with_spawn_gate(
                         let mut results = Vec::new();
                         loop {
                             let index = next.fetch_add(1, Ordering::Relaxed);
-                            if index >= paths.len() {
+                            if index >= active.len() {
                                 break;
                             }
-                            results.push((index, inspect(policy, &paths[index])));
+                            results.push((index, inspect(policy, &active[index])));
                         }
                         results
                     })
@@ -580,6 +705,7 @@ fn batch_with_spawn_gate(
         },
         jobs: workers,
         reports,
+        skipped,
         exit_code,
     })
 }

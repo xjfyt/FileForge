@@ -1,4 +1,8 @@
 //! Bounded Transitional PPTX slide-local stored text, never presentation rendering.
+use crate::ooxml_compat::{
+    OmissionLog, OoxmlCompatibility, OoxmlOptions, LOSS_EXTERNAL_TARGET, LOSS_OMITTED_PART,
+    LOSS_OMITTED_RELATIONSHIP,
+};
 use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::{
@@ -135,10 +139,20 @@ struct Budget {
     fields: Vec<CachedField>,
     slide_paragraph_start: usize,
 }
+/// See `xlsx::invalid`: `FILEFORGE_TRACE_INVALID` reveals the call site.
+#[track_caller]
 fn invalid() -> Error {
+    let message = if std::env::var_os("FILEFORGE_TRACE_INVALID").is_some() {
+        format!(
+            "Malformed or ambiguous PPTX structure [at {}]",
+            std::panic::Location::caller()
+        )
+    } else {
+        "Malformed or ambiguous PPTX structure".into()
+    };
     Error {
         code: "invalid_pptx",
-        message: "Malformed or ambiguous PPTX structure".into(),
+        message,
         exit_code: 2,
     }
 }
@@ -181,13 +195,16 @@ fn structural(n: &Node) -> Result<(), Error> {
 }
 fn only(n: &Node, ns: &str, names: &[&str]) -> Result<(), Error> {
     structural(n)?;
-    if n.children
+    // Name the first offending element so a corpus failure is actionable.
+    if let Some(c) = n
+        .children
         .iter()
-        .any(|c| c.namespace != ns || !names.contains(&c.name.as_str()))
+        .find(|c| c.namespace != ns || !names.contains(&c.name.as_str()))
     {
-        return Err(unsupported(
-            "Unsupported PPTX slide-local content; no partial presentation returned",
-        ));
+        return Err(unsupported(&format!(
+            "Unsupported PPTX element <{}> in <{}> (namespace {}); no partial presentation returned",
+            c.name, n.name, c.namespace
+        )));
     }
     Ok(())
 }
@@ -200,7 +217,7 @@ fn unique<'a>(n: &'a Node, ns: &str, name: &str) -> Result<Option<&'a Node>, Err
     Ok(first)
 }
 fn required<'a>(n: &'a Node, ns: &str, name: &str) -> Result<&'a Node, Error> {
-    unique(n, ns, name)?.ok_or_else(invalid)
+    unique(n, ns, name)?.ok_or_else(|| invalid())
 }
 fn attr<'a>(n: &'a Node, ns: &str, name: &str) -> Option<&'a str> {
     n.attrs.get(&(ns.into(), name.into())).map(String::as_str)
@@ -431,9 +448,12 @@ fn decoration(n: &Node) -> Result<(), Error> {
     if !((n.namespace == A && a.contains(&n.name.as_str()))
         || (n.namespace == P && p.contains(&n.name.as_str())))
     {
-        return Err(unsupported(
-            "Unsupported PPTX formatting, extension or object declaration",
-        ));
+        // Name the offending element: real producers add thousands of decorations,
+        // and a generic message cannot tell a formatting hint from an object.
+        return Err(unsupported(&format!(
+            "Unsupported PPTX formatting, extension or object declaration <{}> (namespace {})",
+            n.name, n.namespace
+        )));
     }
     // Relationship attributes are never silently discarded in accepted content.
     if n.attrs.keys().any(|(ns, _)| ns == R) {
@@ -503,7 +523,7 @@ fn paragraph_spacing(n: &Node) -> Result<(), Error> {
     {
         return Err(unsupported("Unsupported paragraph spacing value structure"));
     }
-    let val = value.attr("val").ok_or_else(invalid)?;
+    let val = value.attr("val").ok_or_else(|| invalid())?;
     // Deliberate subset: the integer encoding emitted by python-pptx, not the
     // OOXML percentage-string union. No float parsing, layout or inheritance.
     if val.ends_with('%') {
@@ -552,7 +572,7 @@ fn paragraph(n: &Node, b: &mut Budget, links: &mut Links<'_>) -> Result<String, 
                 {
                     return Err(unsupported("Unsupported cached field attributes"));
                 }
-                let id = attr(c, "", "id").ok_or_else(invalid)?;
+                let id = attr(c, "", "id").ok_or_else(|| invalid())?;
                 let bytes = id.as_bytes();
                 if bytes.len() != 38
                     || bytes[0] != b'{'
@@ -567,7 +587,7 @@ fn paragraph(n: &Node, b: &mut Budget, links: &mut Links<'_>) -> Result<String, 
                 {
                     return Err(invalid());
                 }
-                let field_type = attr(c, "", "type").ok_or_else(invalid)?;
+                let field_type = attr(c, "", "type").ok_or_else(|| invalid())?;
                 if ![
                     "slidenum",
                     "datetime1",
@@ -787,10 +807,13 @@ fn picture(n: &Node, b: &mut Budget, pictures: &mut Pictures<'_>) -> Result<Bloc
             "Linked or ambiguous pictures are unsupported and never fetched",
         ));
     }
-    let id = attr(blip, R, "embed").ok_or_else(invalid)?;
-    let relations = pictures.relations.ok_or_else(invalid)?;
+    let id = attr(blip, R, "embed").ok_or_else(|| invalid())?;
+    let relations = pictures.relations.ok_or_else(|| invalid())?;
     let part = related(relations, id, "image")?;
-    let content_type = pictures.content_types.declared(part).ok_or_else(invalid)?;
+    let content_type = pictures
+        .content_types
+        .declared(part)
+        .ok_or_else(|| invalid())?;
     if !["image/png", "image/jpeg"].contains(&content_type) {
         return Err(unsupported("Only declared PNG/JPEG picture references are supported; image payloads are not verified"));
     }
@@ -936,7 +959,10 @@ fn shapes(
                 only(g, A, &["graphicData"])?;
                 let d = required(g, A, "graphicData")?;
                 if d.attr("uri") != Some("http://schemas.openxmlformats.org/drawingml/2006/table") {
-                    return Err(unsupported("Only simple table graphics are supported; charts and diagrams are unsupported"));
+                    return Err(unsupported(&format!(
+                        "Only simple table graphics are supported; charts and diagrams are unsupported (graphicData uri={:?})",
+                        d.attr("uri")
+                    )));
                 }
                 only(d, A, &["tbl"])?;
                 blocks.push(table(required(d, A, "tbl")?, b, links)?);
@@ -958,6 +984,8 @@ fn relationships(
     parts: &BTreeMap<String, Vec<u8>>,
     allow_text_hyperlinks: bool,
     b: &mut Budget,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
 ) -> Result<BTreeMap<String, Relation>, Error> {
     if !n.is(REL, "Relationships") {
         return Err(invalid());
@@ -976,6 +1004,15 @@ fn relationships(
             return Err(invalid());
         }
         let external = r.attr("TargetMode") == Some("External");
+        if external && compat.is_lossy() {
+            log.record(
+                LOSS_EXTERNAL_TARGET,
+                kind.rsplit('/').next().unwrap_or(kind).to_owned(),
+            );
+        }
+        // `omitted` keeps every relationship inside the existing budget
+        // accounting even when the compatibility policy drops it from the graph.
+        let mut omitted = false;
         let target = match r.attr("TargetMode").unwrap_or("Internal") {
             "External" if allow_text_hyperlinks && kind == format!("{R}/hyperlink") => {
                 // Newly admitted relationships get strict syntax checks. The
@@ -985,10 +1022,32 @@ fn relationships(
                 }
                 raw.to_owned()
             }
+            "External" if compat.is_lossy() => raw.to_owned(),
             "Internal" if kind != format!("{R}/hyperlink") => {
                 let target = xlsx::resolve(base, raw).map_err(mapped)?;
-                if !parts.contains_key(&target) { return Err(invalid()); }
-                target
+                if !parts.contains_key(&target) {
+                    if compat.is_lossy() {
+                        // A dangling non-body part is omitted, not guessed.
+                        log.record(
+                            LOSS_OMITTED_RELATIONSHIP,
+                            kind.rsplit('/').next().unwrap_or(kind).to_owned(),
+                        );
+                        omitted = true;
+                        raw.to_owned()
+                    } else {
+                        return Err(invalid());
+                    }
+                } else {
+                    target
+                }
+            }
+            _ if compat.is_lossy() => {
+                log.record(
+                    LOSS_OMITTED_RELATIONSHIP,
+                    kind.rsplit('/').next().unwrap_or(kind).to_owned(),
+                );
+                omitted = true;
+                raw.to_owned()
             }
             _ => return Err(unsupported("Only slide-local inert external text hyperlinks are supported; other external relationships and internal hyperlinks are unsupported and never fetched")),
         };
@@ -998,6 +1057,9 @@ fn relationships(
             id.len() + kind.len() + target.len(),
             MAX_RELATIONSHIP_BYTES,
         )?;
+        if omitted {
+            continue;
+        }
         if result
             .insert(
                 id.into(),
@@ -1019,23 +1081,44 @@ fn related<'a>(
     id: &str,
     kind: &str,
 ) -> Result<&'a str, Error> {
-    let r = rels.get(id).ok_or_else(invalid)?;
+    let r = rels.get(id).ok_or_else(|| invalid())?;
     if r.external || r.kind != format!("{R}/{kind}") {
         return Err(invalid());
     }
     Ok(&r.target)
 }
 fn xml_part<'a>(xml: &'a BTreeMap<String, Node>, name: &str) -> Result<&'a Node, Error> {
-    xml.get(name).ok_or_else(invalid)
+    xml.get(name).ok_or_else(|| invalid())
 }
+#[cfg(test)]
 fn parse(bytes: &[u8]) -> Result<Presentation, Error> {
-    if bytes.len() as u64 > MAX_INPUT_BYTES {
+    parse_with_options(bytes, &OoxmlOptions::strict(), &mut OmissionLog::default())
+}
+
+fn parse_with_options(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+    log: &mut OmissionLog,
+) -> Result<Presentation, Error> {
+    if bytes.len() as u64 > options.max_input_bytes {
         return Err(budget());
     }
-    let parts = xlsx::decode_parts(bytes).map_err(mapped)?;
-    parse_parts(&parts)
+    let parts = xlsx::decode_parts_with_options(bytes, options, log).map_err(mapped)?;
+    parse_parts_with_options(&parts, options.compatibility, log)
 }
 pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentation, Error> {
+    parse_parts_with_options(
+        parts,
+        OoxmlCompatibility::Strict,
+        &mut OmissionLog::default(),
+    )
+}
+
+fn parse_parts_with_options(
+    parts: &BTreeMap<String, Vec<u8>>,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
+) -> Result<Presentation, Error> {
     let mut b = Budget::default();
     let mut xml = BTreeMap::new();
     for (name, data) in parts {
@@ -1057,8 +1140,11 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
             let (source, base) = if name == "_rels/.rels" {
                 (String::new(), String::new())
             } else {
-                let (base, file) = name.rsplit_once("/_rels/").ok_or_else(invalid)?;
-                let source = format!("{base}/{}", file.strip_suffix(".rels").ok_or_else(invalid)?);
+                let (base, file) = name.rsplit_once("/_rels/").ok_or_else(|| invalid())?;
+                let source = format!(
+                    "{base}/{}",
+                    file.strip_suffix(".rels").ok_or_else(|| invalid())?
+                );
                 if !parts.contains_key(&source) {
                     return Err(invalid());
                 }
@@ -1068,15 +1154,15 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
                 && xml.get(&source).is_some_and(|node| node.is(P, "sld"));
             graph.insert(
                 source,
-                relationships(n, &base, parts, allow_text_hyperlinks, &mut b)?,
+                relationships(n, &base, parts, allow_text_hyperlinks, &mut b, compat, log)?,
             );
         }
     }
-    let roots = graph.get("").ok_or_else(invalid)?;
+    let roots = graph.get("").ok_or_else(|| invalid())?;
     let mut mains = roots
         .values()
         .filter(|r| r.kind == format!("{R}/officeDocument"));
-    let main = &mains.next().ok_or_else(invalid)?.target;
+    let main = &mains.next().ok_or_else(|| invalid())?.target;
     if mains.next().is_some() {
         return Err(invalid());
     }
@@ -1100,7 +1186,7 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
             "defaultTextStyle",
         ],
     )?;
-    let rels = graph.get(main).ok_or_else(invalid)?;
+    let rels = graph.get(main).ok_or_else(|| invalid())?;
     for name in ["sldSz", "notesSz"] {
         if let Some(n) = unique(root, P, name)? {
             structural(n)?;
@@ -1136,7 +1222,11 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
                 .map_err(mapped)?
                 .parse()
                 .map_err(|_| invalid())?;
-            let target = related(rels, attr(m, R, "id").ok_or_else(invalid)?, "slideMaster")?;
+            let target = related(
+                rels,
+                attr(m, R, "id").ok_or_else(|| invalid())?,
+                "slideMaster",
+            )?;
             if !master_ids.insert(id)
                 || !master_targets.insert(target)
                 || types.get(target).map(String::as_str) != Some(MASTER_TYPE)
@@ -1166,7 +1256,11 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
         if id < 256 || !ids.insert(id) {
             return Err(invalid());
         }
-        let target = related(rels, attr(entry, R, "id").ok_or_else(invalid)?, "slide")?;
+        let target = related(
+            rels,
+            attr(entry, R, "id").ok_or_else(|| invalid())?,
+            "slide",
+        )?;
         if !targets.insert(target.to_owned())
             || types.get(target).map(String::as_str) != Some(SLIDE_TYPE)
         {
@@ -1266,7 +1360,21 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
                 }
             };
             if !allowed {
-                return Err(unsupported("Unsupported PPTX relationship, notes, comments, hyperlink or embedded content; no partial presentation returned"));
+                // Under the explicit compatibility policy, relationship classes
+                // outside the slide-local text graph (notes, comments, tags,
+                // chart payloads, ...) are omitted and declared, never fetched.
+                if compat.is_lossy() {
+                    log.record(
+                        LOSS_OMITTED_RELATIONSHIP,
+                        format!("{}/{}", source, suffix.unwrap_or(&r.kind)),
+                    );
+                    continue;
+                }
+                return Err(unsupported(&format!(
+                    "Unsupported PPTX relationship <{}> from <{}>; notes, comments, hyperlink or embedded content; no partial presentation returned",
+                    suffix.unwrap_or(&r.kind),
+                    source
+                )));
             }
             let expected = match suffix {
                 Some("slide") => Some((SLIDE_TYPE, P, "sld")),
@@ -1302,12 +1410,24 @@ pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentat
     }
     for (part, n) in &xml {
         if n.is(P, "sld") && !targets.contains(part) {
+            // WPS/PowerPoint "expanded" presentations keep legacy slide parts
+            // that are no longer in sldIdLst. Under the explicit compatibility
+            // policy they are ignored and declared; they are never rendered as
+            // a second, hidden presentation.
+            if compat.is_lossy() {
+                log.record(LOSS_OMITTED_PART, format!("slide_xml/{part}"));
+                continue;
+            }
             return Err(unsupported("Unreferenced slide parts are unsupported"));
         }
     }
     // Reject orphan slides rather than silently omitting a second presentation.
     for (part, kind) in types {
         if kind == SLIDE_TYPE && !targets.contains(part) {
+            if compat.is_lossy() {
+                log.record(LOSS_OMITTED_PART, format!("slide_content_type/{part}"));
+                continue;
+            }
             return Err(unsupported("Unreferenced slide parts are unsupported"));
         }
     }
@@ -1455,11 +1575,13 @@ pub(crate) fn extract_opened(
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-pptx-subset";
+    let options = policy.ooxml_options();
+    let mut log = OmissionLog::default();
     let result = (|| {
         let file = file?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
-        let limit = policy.max_bytes.min(MAX_INPUT_BYTES);
+        let limit = options.max_input_bytes;
         if size > limit {
             return Err(budget());
         }
@@ -1473,13 +1595,14 @@ pub(crate) fn extract_opened(
         }
         // Build the complete presentation, including bounded complete text, before
         // applying any selector. Unsupported unselected content still fails.
-        select(parse(&bytes)?, selection)
+        select(parse_with_options(&bytes, &options, &mut log)?, selection)
     })();
     let presentation = match result {
         Ok(p) => {
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
+            xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
             report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
             report.warnings.push(Diagnostic { code: "pptx_hyperlinks".into(), message: "Supported slide-local text-run click targets are untrusted inert metadata in structured slide reports only. Targets may contain private paths, credentials or tokens; review before sharing reports or logs. They are never opened, fetched, executed, safety-checked or emitted as active links. Text/HTML/Markdown preserve labels only and omit destinations. A target string is not authorization to access it or evidence that it is a safe URL. Internal navigation, shape/picture/field/rollover links and other external relationships are unsupported.".into() });
             if p.selection.is_some() {
@@ -1494,6 +1617,7 @@ pub(crate) fn extract_opened(
                 code: e.code.into(),
                 message: e.message,
             });
+            report.losses.extend(log.into_diagnostics());
             None
         }
     };
