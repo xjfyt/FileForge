@@ -8,18 +8,25 @@
 | `jpeg` | `FF D8 FF` | 无 | 无 / 无 | 不解析标记、EXIF、色彩 |
 | `gif` | `GIF87a` 或 `GIF89a` | 无 | 无 / 无 | 不检查帧、动画 |
 | `webp` | 开头 RIFF，偏移 8 为 WEBP | 无 | 无 / 无 | 不验证容器长度 |
-| `pdf` | 开头 `%PDF-`，附带有限头部版本声明证据 | 无 | 无 / 无 | [头部证据](pdf-inspection.md)不是有效版本或文档验证；不读取正文、页数、加密或脚本 |
+| `pdf` | 开头 `%PDF-`，附带有限头部版本声明证据 | 无 | 无 / 无 | 探测层只看[头部证据](pdf-inspection.md)；`extract --format pdf` / `document` 另行执行**文本层**读取（正文、页数、`needs_ocr`），仍不渲染、不 OCR、不重建版面 |
 | `zip` | ZIP 前缀触发有界目录/本地头/标准 descriptor 检查，未找到完整 OOXML 家族标记 | 有限元数据检查，非完整验证 | 无 / 无 | 不解压，不验证 CRC |
 | `ooxml_word` | 包标记及 `word/document.xml` 条目 | 同上 | 无 / 无 | Word 家族候选，不能区分 DOCX/DOCM/模板 |
 | `ooxml_spreadsheet` | 包标记及 `xl/workbook.xml` 条目 | 同上 | 无 / 无 | 工作簿家族候选，不能区分 XLSX/XLSM/模板 |
 | `ooxml_presentation` | 包标记及 `ppt/presentation.xml` 条目 | 同上 | 无 / 无 | 演示文稿家族候选，不能区分 PPTX/PPTM/模板 |
 | `gzip` | `1F 8B 08` | 无 | 无 / 无 | 不解压、不检查 CRC |
+| `ole2` | `D0 CF 11 E0 A1 B1 1A E1` | 有限：扇区表/链、目录条目、mini stream | 无 / 无 | 容器层无法区分 Word/Excel/PowerPoint，需读目录流 |
+| `legacy_word` | OLE2 且存在 `WordDocument` 流 | 有限：FIB、片段表 | 无 / 无 | 存储正文，无版式/样式/宏 |
+| `legacy_spreadsheet` | OLE2 且存在 `Workbook` 或 `Book` 流 | 有限：BIFF8 记录流、SST | 无 / 无 | 存储单元格值，公式不计算 |
+| `legacy_presentation` | OLE2 且存在 `PowerPoint Document` 流 | 有限：记录树 | 无 / 无 | 仅幻灯片存储文本，跳过母版/备注 |
+| `rtf` | 开头 `{\rtf` | 无 | 无 / 无 | 控制字解析；双字节代码页转义无解码表 |
+| `odf` | ZIP + `mimetype` + `content.xml` | 有限：ZIP 目录、CRC、XML | 无 / 无 | 容器层无法区分 ODT/ODS/ODP，需读 `office:body` |
+| `epub` | ZIP + `META-INF/container.xml` | 有限：ZIP 目录、CRC、XML | 无 / 无 | 按 OPF spine 顺序，不是 ZIP 条目顺序 |
 | `utf8_text` | 探测片段为有效 UTF-8，且无特定低位控制字节 | 无 | 无 / 无 | 允许 TAB/LF/CR，不代表全文编码有效 |
 | `unknown` | 其他内容或空文件 | 无 | 无 / 无 | 仍可返回探测成功 |
 
 UTF-8 判断只检查探测片段，且没有跨读取边界补全多字节字符。一个合法 UTF-8 文件若在第 8192 字节附近截断多字节字符，也可能得到 `unknown`。该文本启发式不是 MIME 分类，也不区分 CSV、Markdown、JSON、XML、HTML 或源代码。
 
-OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和相应主部件条目，但不会解析这些条目的 XML 或关系。多个家族主部件同时存在会被拒绝。EPUB 等其他 ZIP 派生格式没有专用分类，符合受支持元数据子集时返回 `zip`。不支持或超预算的 ZIP 不降级为成功，而是拒绝。详情见[ZIP/OOXML 检查](container-inspection.md)。旧版 Office、视频、音频、SVG、其他压缩格式等没有专用识别器；其中某些文本内容可能落入 `utf8_text`。
+OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和相应主部件条目，但不会解析这些条目的 XML 或关系。多个家族主部件同时存在会被拒绝。OpenDocument（`mimetype` + `content.xml`）与 EPUB（`META-INF/container.xml`）在 OOXML 家族判定之前结算，因此不会再被笼统标成 `zip`。其他 ZIP 派生格式没有专用分类，符合受支持元数据子集时返回 `zip`。不支持或超预算的 ZIP 不降级为成功，而是拒绝。详情见[ZIP/OOXML 检查](container-inspection.md)。视频、音频、SVG、其他压缩格式等没有专用识别器；其中某些文本内容可能落入 `utf8_text`。
 
 未显式支持的 `plan --to ...` 路线仍返回缺少引擎，目标名称本身不构成能力声明；已实现的显式规划路线见下文。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
 
@@ -27,7 +34,7 @@ OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和�
 
 ## 一、显式 CSV/TSV 表格提取
 
-`formats` 的 `extraction_formats` 列出 `text`、`csv`、`tsv`、`xlsx`、`docx` 和 `pptx`，`extraction_method` 为 `explicit_csv_tsv_dialect_or_office_subset`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
+`formats` 的 `extraction_formats` 列出 `text`、`csv`、`tsv`、`xlsx`、`docx`、`pptx`、`pdf`、`doc`、`xls`、`ppt`、`odt`、`ods`、`odp`、`rtf` 和 `epub`，`extraction_method` 为 `explicit_format_reader_selection`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
 
 | 提取方言 | 输入与解析 | 返回内容 | 限制 |
 | --- | --- | --- | --- |
@@ -97,6 +104,26 @@ DOCX `extract --to text|md` 可输出上述已存储正文的选定表示：raw/
 PPTX `extract --to text` 输出精确的局部存储文本及生成页/图片标记：raw/JSON stdout 或实验性不覆盖文件发布，提供精确 UTF-8 摘要。仅 text（非 md），内容限 8 MiB、报告限 16 MiB；省略结构化 slide/block/picture 元数据，不补全母版文字或图片内容，不代表可见文字/渲染保真。见[PPTX 输出合同](pptx-extraction.md)。
 
 PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重复、空白、前导零与越界；按源顺序保留原 slide/picture 索引，不补缺口页。完整源解析和预算先执行，最终 JSON 预算才针对筛选结果；未选页错误仍整体失败，不是隐私或访问边界。
+
+<a id="存储文本读取"></a>
+
+## 七之二、非 OOXML 存储文本读取
+
+上表的 `pdf`、`ole2` 三兄弟、`rtf`、`odf`、`epub` 都有对应的显式读取路径，
+另有 `document` 命令按探测结果自动路由：
+
+| 命令 | 输入 | 输出 |
+| --- | --- | --- |
+| `extract --format pdf` | PDF 文本层 | 页级文本、页数、`pdf_type`、`needs_ocr` |
+| `extract --format doc\|xls\|ppt` | OLE2 家族 | 正文 / 单元格 / 幻灯片文本 |
+| `extract --format odt\|ods\|odp` | OpenDocument | 正文 / 表格 / 幻灯片文本 |
+| `extract --format rtf` | RTF | 正文文本 |
+| `extract --format epub` | EPUB | 按 spine 顺序的章节文本 |
+| `document <input>` | 任意可读格式 | 统一信封，字段对齐下游 `ExtractResult` |
+
+这些路径都**只读存储文本**：不渲染、不 OCR、不访问网络、不调用外部进程。
+`extract` 家族额外支持 `--to text` 直接输出原始 UTF-8；`document` 的 `--to` 只接受 `text`。
+预算、拒绝规则与逐格式细节见[存储文本读取契约](stored-text-extraction.md)。
 
 ## 八、实验性 MCP 暴露范围
 

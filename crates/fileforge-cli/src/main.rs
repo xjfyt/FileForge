@@ -78,6 +78,23 @@ enum ExtractionFormat {
     Xlsx,
     Docx,
     Pptx,
+    Pdf,
+    /// Word 97-2003 (OLE2) stored text.
+    Doc,
+    /// Excel 97-2003 (BIFF8) stored cell values.
+    Xls,
+    /// PowerPoint 97-2003 (OLE2) stored slide text.
+    Ppt,
+    /// OpenDocument text (ODT) stored body text.
+    Odt,
+    /// OpenDocument spreadsheet (ODS) stored cell values.
+    Ods,
+    /// OpenDocument presentation (ODP) stored slide text.
+    Odp,
+    /// Rich Text Format stored text.
+    Rtf,
+    /// EPUB publication stored text, in spine order.
+    Epub,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum ImageSource {
@@ -244,6 +261,17 @@ enum Command {
         /// Without a sheet selector, applies to every sheet. The entire workbook is parsed.
         #[arg(long)]
         range: Option<String>,
+    },
+    /// Read any supported document: sniff the container, route to the reader that
+    /// owns it, and answer with one text envelope (`format`, `text`, `source`,
+    /// `pages`, `needs_ocr`, `pdf_type`, `pages_needing_ocr`).
+    /// Stored text only: no rendering, no OCR, no network and no cloud fallback.
+    Document {
+        input: PathBuf,
+        /// Emit raw UTF-8 text instead of the report envelope.
+        /// Conflicts with --output-root/--output; nothing is written to disk.
+        #[arg(long, value_enum)]
+        to: Option<DocumentTarget>,
     },
     /// CSV/TSV -> XLSX: fixed Sheet1 explicit text cells, mandatory output file, no formula/type inference.
     /// Consumer display/empty cells/OOXML escapes may differ; copy/paste or later CSV export can activate formula-like text.
@@ -452,6 +480,10 @@ fn pdf_header_capability() -> serde_json::Value {
         "line_endings": ["LF", "CR", "CRLF"],
         "document_validation": false,
         "text_extraction": false,
+        "text_extraction_note": "This block describes header evidence only. Text-layer reading is a separate bounded reader: `extract --format pdf` or `document`.",
+        "text_layer_extraction_command": "extract --format pdf [--to text] | document <input>",
+        "text_layer_rendering": false,
+        "text_layer_ocr": false,
         "rendering": false,
         "encryption_or_active_content_checked": false,
         "existing_detection_and_exit_codes_unchanged": true
@@ -500,8 +532,36 @@ fn run(cli: Cli) -> io::Result<u8> {
     }
     match &cli.command {
         Command::Capabilities => {
-            let mut value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "pdf_header_evidence", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_plain_utf8_text_extraction_and_conversion", "bounded_local_utf8_text_windows", "bounded_streaming_utf8_literal_search", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "bounded_docx_selected_text_markdown_output", "bounded_pptx_subset_extraction", "bounded_pptx_selected_text_output", "opt_in_sha256_inspection", "bounded_csv_tsv_html_conversion", "bounded_csv_tsv_explicit_text_xlsx_conversion", "bounded_csv_tsv_markdown_conversion", "bounded_docx_body_html_conversion", "bounded_pptx_slide_html_conversion", "bounded_pptx_slide_markdown_conversion", "bounded_xlsx_table_conversion", "bounded_xlsx_selected_markdown_conversion", "bounded_xlsx_all_sheets_html_conversion", "bounded_xlsx_all_sheets_markdown_conversion", "exact_conversion_byte_verification"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "pptx_extraction_limits": {"max_input_bytes": pptx::MAX_INPUT_BYTES, "max_json_bytes": pptx::MAX_JSON_BYTES, "max_slides": pptx::MAX_SLIDES, "max_shapes": pptx::MAX_SHAPES, "max_paragraphs": pptx::MAX_PARAGRAPHS, "max_table_cells": pptx::MAX_TABLE_CELLS, "max_output_bytes": pptx::MAX_OUTPUT_BYTES, "max_relationships": pptx::MAX_RELATIONSHIPS, "max_relationship_bytes": pptx::MAX_RELATIONSHIP_BYTES, "max_picture_metadata_bytes": pptx::MAX_PICTURE_METADATA_BYTES, "max_xml_nodes": pptx::MAX_XML_NODES, "max_xml_retained_bytes": pptx::MAX_XML_RETAINED_BYTES}, "pptx_support": {"representation": "slide_local_stored_text_and_picture_references", "outputs": ["slides", "text"], "pictures": {"representation": "untrusted_picture_reference_metadata", "declared_content_types": ["image/png", "image/jpeg"], "image_payload_verified": false, "image_decoded": false, "ocr_performed": false, "image_exported": false, "rendering_performed": false, "alt_text_scope": "structured_metadata_only", "plain_text_marker": "generated_not_source_alt", "external_images": "unsupported"}, "slide_order": "presentation_relationship_order", "block_order": "shape_xml_order", "includes_hidden_and_blank_slides": true, "rendering_performed": false, "template_text_inherited": false, "visual_reading_order_resolved": false, "slide_local_unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "not_complete_presentation_content": true}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_numbering_definitions_per_collection": docx::numbering::MAX_NUMBERING_DEFINITIONS, "max_numbering_metadata_bytes": docx::numbering::MAX_NUMBERING_METADATA_BYTES, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks", "numbering", "layout_breaks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "numbering": {"interpretation": "declared_only_labels_and_effective_styles_unresolved", "direct_paragraph_declarations": true, "primary_style_declarations": true, "effective_styles_computed": false, "list_counters_computed": false, "list_labels_generated": false, "paragraph_index": "zero_based_including_table_cell_paragraphs"}, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "verification": {"scope": "exact_generated_bytes", "routes": [{"from": ["csv", "tsv"], "to": ["html"]}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_sheet_required": true}], "explicit_source_format_required": true, "max_artifact_bytes": verify::MAX_ARTIFACT_BYTES, "artifact_limit_also_uses_max_bytes": true, "max_report_bytes": MAX_VERIFY_REPORT_BYTES, "mismatch_exit_code": 6, "writes_files": false, "emits_generated_content": false, "semantic_equivalence": false, "stable_snapshot": false}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [{"from": ["csv", "tsv"], "to": "html", "explicit_format_required": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_output_bytes": html::MAX_HTML_BYTES, "max_json_bytes": html::MAX_JSON_BYTES}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_format_required": true, "explicit_sheet_required": true, "scope":"single_selected_sheet", "optional_range": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_rows": xlsx_table::MAX_ROWS, "max_columns": xlsx_table::MAX_COLUMNS, "max_cells": xlsx_table::MAX_CELLS, "max_output_bytes": xlsx_table::MAX_OUTPUT_BYTES, "max_json_bytes": xlsx_table::MAX_JSON_BYTES, "default_value_policy": "reject_formula_like", "preserve_policy": "explicit_with_warning", "value_policy_scope": "csv_tsv_markdown_text_values", "formula_calculation": false, "missing_formula_caches": "reject"}], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "Only the explicit routes listed in conversions are implemented; all-sheets XLSX HTML includes hidden data; stdout by default, experimental Linux/Windows/macOS output files require supported kernel/filesystem; no general media decoding (optional image-processing admits a narrow PNG subset), general archive extraction or full structural validation", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX/PPTX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            let mut value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "pdf_header_evidence", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_plain_utf8_text_extraction_and_conversion", "bounded_local_utf8_text_windows", "bounded_streaming_utf8_literal_search", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "bounded_docx_selected_text_markdown_output", "bounded_pptx_subset_extraction", "bounded_pptx_selected_text_output", "bounded_pdf_text_layer_extraction", "bounded_legacy_ole2_text_extraction", "bounded_odf_text_extraction", "bounded_rtf_text_extraction", "bounded_epub_text_extraction", "format_agnostic_document_command", "opt_in_sha256_inspection", "bounded_csv_tsv_html_conversion", "bounded_csv_tsv_explicit_text_xlsx_conversion", "bounded_csv_tsv_markdown_conversion", "bounded_docx_body_html_conversion", "bounded_pptx_slide_html_conversion", "bounded_pptx_slide_markdown_conversion", "bounded_xlsx_table_conversion", "bounded_xlsx_selected_markdown_conversion", "bounded_xlsx_all_sheets_html_conversion", "bounded_xlsx_all_sheets_markdown_conversion", "exact_conversion_byte_verification"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx", "pdf", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "epub"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "pptx_extraction_limits": {"max_input_bytes": pptx::MAX_INPUT_BYTES, "max_json_bytes": pptx::MAX_JSON_BYTES, "max_slides": pptx::MAX_SLIDES, "max_shapes": pptx::MAX_SHAPES, "max_paragraphs": pptx::MAX_PARAGRAPHS, "max_table_cells": pptx::MAX_TABLE_CELLS, "max_output_bytes": pptx::MAX_OUTPUT_BYTES, "max_relationships": pptx::MAX_RELATIONSHIPS, "max_relationship_bytes": pptx::MAX_RELATIONSHIP_BYTES, "max_picture_metadata_bytes": pptx::MAX_PICTURE_METADATA_BYTES, "max_xml_nodes": pptx::MAX_XML_NODES, "max_xml_retained_bytes": pptx::MAX_XML_RETAINED_BYTES}, "pptx_support": {"representation": "slide_local_stored_text_and_picture_references", "outputs": ["slides", "text"], "pictures": {"representation": "untrusted_picture_reference_metadata", "declared_content_types": ["image/png", "image/jpeg"], "image_payload_verified": false, "image_decoded": false, "ocr_performed": false, "image_exported": false, "rendering_performed": false, "alt_text_scope": "structured_metadata_only", "plain_text_marker": "generated_not_source_alt", "external_images": "unsupported"}, "slide_order": "presentation_relationship_order", "block_order": "shape_xml_order", "includes_hidden_and_blank_slides": true, "rendering_performed": false, "template_text_inherited": false, "visual_reading_order_resolved": false, "slide_local_unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "not_complete_presentation_content": true}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_numbering_definitions_per_collection": docx::numbering::MAX_NUMBERING_DEFINITIONS, "max_numbering_metadata_bytes": docx::numbering::MAX_NUMBERING_METADATA_BYTES, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks", "numbering", "layout_breaks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "numbering": {"interpretation": "declared_only_labels_and_effective_styles_unresolved", "direct_paragraph_declarations": true, "primary_style_declarations": true, "effective_styles_computed": false, "list_counters_computed": false, "list_labels_generated": false, "paragraph_index": "zero_based_including_table_cell_paragraphs"}, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "verification": {"scope": "exact_generated_bytes", "routes": [{"from": ["csv", "tsv"], "to": ["html"]}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_sheet_required": true}], "explicit_source_format_required": true, "max_artifact_bytes": verify::MAX_ARTIFACT_BYTES, "artifact_limit_also_uses_max_bytes": true, "max_report_bytes": MAX_VERIFY_REPORT_BYTES, "mismatch_exit_code": 6, "writes_files": false, "emits_generated_content": false, "semantic_equivalence": false, "stable_snapshot": false}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [{"from": ["csv", "tsv"], "to": "html", "explicit_format_required": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_output_bytes": html::MAX_HTML_BYTES, "max_json_bytes": html::MAX_JSON_BYTES}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_format_required": true, "explicit_sheet_required": true, "scope":"single_selected_sheet", "optional_range": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_rows": xlsx_table::MAX_ROWS, "max_columns": xlsx_table::MAX_COLUMNS, "max_cells": xlsx_table::MAX_CELLS, "max_output_bytes": xlsx_table::MAX_OUTPUT_BYTES, "max_json_bytes": xlsx_table::MAX_JSON_BYTES, "default_value_policy": "reject_formula_like", "preserve_policy": "explicit_with_warning", "value_policy_scope": "csv_tsv_markdown_text_values", "formula_calculation": false, "missing_formula_caches": "reject"}], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "Only the explicit routes listed in conversions are implemented; all-sheets XLSX HTML includes hidden data; stdout by default, experimental Linux/Windows/macOS output files require supported kernel/filesystem; no general media decoding (optional image-processing admits a narrow PNG subset), general archive extraction or full structural validation", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX/PPTX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
             value["ooxml_compatibility"] = json!({"command":"--ooxml-compatibility <strict|lossy>","default":"lossy","strict":{"max_input_bytes":xlsx::MAX_INPUT_BYTES,"unknown_markup":"fails_entire_extraction"},"lossy":{"max_input_bytes":MAX_COMPAT_INPUT_BYTES,"max_part_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_PART_BYTES,"max_decoded_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_DECODED_BYTES,"omits_only_declared_non_text_markup":true,"text_bearing_unknown_markup":"still_fails_entire_extraction","external_targets":"inert_never_fetched","loss_codes":["ooxml_omitted_markup","ooxml_omitted_relationship","ooxml_external_target_inert","ooxml_omitted_shape","ooxml_omitted_orphan_part","ooxml_textbox_linearized"],"warning_code":"ooxml_compatibility_policy","fidelity":"lossy_partial_content","security_checks_relaxed":false,"source_and_zip_unmodified":true}});
+            value["document"] = json!({
+                "command": "document <input> [--to text]",
+                "detection": "prefix_signature_then_bounded_zip_directory_or_ole2_directory",
+                "extension_trusted": false,
+                "formats": ["docx", "xlsx", "pptx", "pdf", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "epub", "text"],
+                "envelope": ["format", "text", "text_chars", "source", "sections", "pages", "needs_ocr", "pdf_type", "pages_needing_ocr", "engine", "fidelity", "input", "diagnostics", "warnings", "exit_code"],
+                "sources": {
+                    "docx": "stored_body_text",
+                    "xlsx": "stored_cell_values",
+                    "pptx": "stored_slide_text",
+                    "pdf": "pdf_text_layer",
+                    "doc/xls/ppt": "stored_legacy_text",
+                    "odt/ods/odp": "stored_odf_text",
+                    "rtf": "stored_rtf_text",
+                    "epub": "stored_epub_text",
+                    "text": "decoded_utf8_text"
+                },
+                "sections": "page_per_pdf_page, sheet_per_worksheet, slide_per_slide, chapter_per_spine_item",
+                "pdf_only_fields": ["pages", "needs_ocr", "pdf_type", "pages_needing_ocr"],
+                "read_targets": ["text"],
+                "markdown_target": "not_a_read_target_use_convert",
+                "local_only": true,
+                "rendering_performed": false,
+                "ocr_performed": false,
+                "network_used": false,
+                "external_process_used": false,
+                "note": "A successful read means stored text was decoded. It says nothing about visual layout, page geometry or missing pages."
+            });
             value["transient_file_exclusion"] = json!({"command":"--include-transient","default_excludes":true,"scope":"leaf_filename_only","batch":"skipped_array_with_reason","single_input":"transient_file_excluded_exit_3","file_operations":"none","reasons":["office_lock_sidecar","fileforge_atomic_staging","temporary_file","system_metadata_file"]});
             value["conversion_targets"] = json!({
                 "closed_enum":["xlsx","html","md","csv","tsv"],
@@ -730,7 +790,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "gzip",
                 "utf8_text",
             ];
-            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "extraction_method": "explicit_csv_tsv_dialect_or_office_subset", "text_search_command":"search-text --literal TEXT --offset N --scan-bytes N (bounded offsets only; not a snapshot)", "text_window_command":"read-text --offset N --length N (local UTF-8; full file size limited by max-bytes, not a snapshot)", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_merged_cells":"--include-merged-cells (full report only, blank covered grid positions)", "docx_header_footer_stories": "--include-headers-footers (full report only)", "docx_inline_pictures":"extract --include-pictures (full report only, body-inline subset)", "image_export_source_formats":["pptx","docx"], "xlsx_all_sheets_html":"convert/verify --format xlsx --to html --all-sheets (includes hidden/veryHidden)", "conversion_input": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "delimited_conversion_output":["csv","tsv","html","md","xlsx"], "xlsx_binary_output":"CSV/TSV only; mandatory output-root/output, metadata-only receipt", "xlsx_conversion_output":["csv","tsv","html","md"], "pptx_conversion_output": ["html", "md"], "docx_conversion_output": ["html"], "docx_html_inline_picture_option":"--include-pictures (fixed missing-image markers only)", "conversion_output": ["csv", "tsv", "html", "md", "xlsx"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
+            let value = json!({"pdf_inspection": pdf_header_capability(), "schema_version": SCHEMA_VERSION, "detection": formats, "detection_method": "prefix_and_bounded_zip_metadata", "family_candidates": ["ooxml_word", "ooxml_spreadsheet", "ooxml_presentation"], "metadata_checks": ["zip_directory_and_local_headers"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx", "pdf", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "epub"], "extraction_method": "explicit_format_reader_selection", "text_search_command":"search-text --literal TEXT --offset N --scan-bytes N (bounded offsets only; not a snapshot)", "text_window_command":"read-text --offset N --length N (local UTF-8; full file size limited by max-bytes, not a snapshot)", "pptx_slide_selection": "--slides 1,3-5 (original source order; entire presentation parsed)", "pptx_output_targets": ["text"], "pptx_output_command": "extract --format pptx --to text", "docx_output_targets": ["text", "md"], "docx_output_command": "extract --format docx --to text|md", "docx_merged_cells":"--include-merged-cells (full report only, blank covered grid positions)", "docx_header_footer_stories": "--include-headers-footers (full report only)", "docx_inline_pictures":"extract --include-pictures (full report only, body-inline subset)", "image_export_source_formats":["pptx","docx"], "xlsx_all_sheets_html":"convert/verify --format xlsx --to html --all-sheets (includes hidden/veryHidden)", "conversion_input": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "delimited_conversion_output":["csv","tsv","html","md","xlsx"], "xlsx_binary_output":"CSV/TSV only; mandatory output-root/output, metadata-only receipt", "xlsx_conversion_output":["csv","tsv","html","md"], "pptx_conversion_output": ["html", "md"], "docx_conversion_output": ["html"], "docx_html_inline_picture_option":"--include-pictures (fixed missing-image markers only)", "conversion_output": ["csv", "tsv", "html", "md", "xlsx"], "verification": "exact_generated_bytes_for_explicit_conversion_routes_only", "validation": [], "unknown_fallback": true});
             emit(
                 &value,
                 cli.json,
@@ -806,11 +866,37 @@ fn run(cli: Cli) -> io::Result<u8> {
         let target_problem = match (format, to) {
             (ExtractionFormat::Docx, _)
             | (_, None)
-            | (ExtractionFormat::Pptx, Some(DocumentTarget::Text)) => None,
+            | (ExtractionFormat::Pptx, Some(DocumentTarget::Text))
+            | (ExtractionFormat::Pdf, Some(DocumentTarget::Text))
+            | (
+                ExtractionFormat::Doc
+                | ExtractionFormat::Xls
+                | ExtractionFormat::Ppt
+                | ExtractionFormat::Odt
+                | ExtractionFormat::Ods
+                | ExtractionFormat::Odp
+                | ExtractionFormat::Rtf
+                | ExtractionFormat::Epub,
+                Some(DocumentTarget::Text),
+            ) => None,
             (ExtractionFormat::Pptx, Some(DocumentTarget::Md)) => {
                 Some("PPTX extraction supports only --to text")
             }
-            _ => Some("extract --to requires --format docx or pptx"),
+            (ExtractionFormat::Pdf, Some(DocumentTarget::Md)) => {
+                Some("PDF extraction supports only --to text")
+            }
+            (
+                ExtractionFormat::Doc
+                | ExtractionFormat::Xls
+                | ExtractionFormat::Ppt
+                | ExtractionFormat::Odt
+                | ExtractionFormat::Ods
+                | ExtractionFormat::Odp
+                | ExtractionFormat::Rtf
+                | ExtractionFormat::Epub,
+                Some(DocumentTarget::Md),
+            ) => Some("Stored-text extraction supports only --to text"),
+            _ => Some("extract --to requires --format docx, pptx or pdf"),
         };
         if let Some(message) = target_problem {
             if cli.json {
@@ -2247,6 +2333,170 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(report.report.exit_code)
         }
+        // Every non-OOXML stored-text reader answers with the same envelope, so
+        // one arm covers the whole family and the --to text path stays uniform.
+        Command::Extract {
+            input,
+            format:
+                format @ (ExtractionFormat::Doc
+                | ExtractionFormat::Xls
+                | ExtractionFormat::Ppt
+                | ExtractionFormat::Odt
+                | ExtractionFormat::Ods
+                | ExtractionFormat::Odp
+                | ExtractionFormat::Rtf
+                | ExtractionFormat::Epub),
+            to,
+            ..
+        } => {
+            let kind = match format {
+                ExtractionFormat::Doc => Some(fileforge_core::legacy::Kind::Doc),
+                ExtractionFormat::Xls => Some(fileforge_core::legacy::Kind::Xls),
+                ExtractionFormat::Ppt => Some(fileforge_core::legacy::Kind::Ppt),
+                _ => None,
+            };
+            let result = match kind {
+                Some(kind) => fileforge_core::legacy::extract(&policy, &input, kind),
+                None => match format {
+                    ExtractionFormat::Odt | ExtractionFormat::Ods | ExtractionFormat::Odp => {
+                        fileforge_core::odf::extract(&policy, &input)
+                    }
+                    ExtractionFormat::Rtf => fileforge_core::rtf::extract(&policy, &input),
+                    _ => fileforge_core::epub::extract(&policy, &input),
+                },
+            };
+            let budget = fileforge_core::stored::MAX_JSON_BYTES;
+            if matches!(to, Some(DocumentTarget::Text)) {
+                match &result.document {
+                    Some(document) => {
+                        let mut stdout = io::stdout().lock();
+                        stdout.write_all(document.text.as_bytes())?;
+                        writeln!(stdout)?;
+                    }
+                    None => {
+                        for diagnostic in &result.report.diagnostics {
+                            eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                        }
+                    }
+                }
+                return Ok(result.report.exit_code);
+            }
+            let Some(encoded) = bounded_json(&result, budget) else {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "Stored-text extraction report exceeds the JSON byte budget",
+                        4,
+                    ),
+                    cli.json,
+                    "security_rejected: stored-text extraction report exceeds budget",
+                )?;
+                return Ok(4);
+            };
+            if cli.json {
+                io::stdout().lock().write_all(&encoded)?;
+            } else if result.document.is_some() {
+                let preamble: &[u8] = match format {
+                    ExtractionFormat::Doc | ExtractionFormat::Xls | ExtractionFormat::Ppt => {
+                        b"Stored legacy Office text only; no layout, styling, macros or OLE objects. Escaped report, not raw text.\n"
+                    }
+                    ExtractionFormat::Odt | ExtractionFormat::Ods | ExtractionFormat::Odp => {
+                        b"Stored OpenDocument text only; no layout, styling, formula results or drawings. Escaped report, not raw text.\n"
+                    }
+                    ExtractionFormat::Rtf => {
+                        b"Stored RTF text only; no fonts, tables, fields or embedded objects. Escaped report, not raw text.\n"
+                    }
+                    _ => {
+                        b"Stored EPUB text only, in declared spine order; no styling, images or rendering. Escaped report, not raw text.\n"
+                    }
+                };
+                let Some(safe) = ascii_json(&encoded, budget.saturating_sub(preamble.len())) else {
+                    eprintln!("security_rejected: escaped stored-text report exceeds byte budget");
+                    return Ok(4);
+                };
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(preamble)?;
+                stdout.write_all(&safe)?;
+            } else {
+                for diagnostic in &result.report.diagnostics {
+                    eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                }
+            }
+            Ok(result.report.exit_code)
+        }
+        Command::Extract {
+            input,
+            format: ExtractionFormat::Pdf,
+            to,
+            ..
+        } => {
+            let result = fileforge_core::pdf_text::extract(&policy, &input);
+            if matches!(to, Some(DocumentTarget::Text)) {
+                let Some(document) = &result.document else {
+                    if cli.json {
+                        let encoded = serde_json::to_vec(&result).map_err(io::Error::other)?;
+                        io::stdout().lock().write_all(&encoded)?;
+                        writeln!(io::stdout().lock())?;
+                    } else {
+                        for diagnostic in &result.report.diagnostics {
+                            eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                        }
+                    }
+                    return Ok(result.report.exit_code);
+                };
+                let bytes = document.text.as_bytes();
+                if bytes.len() > fileforge_core::pdf_text::MAX_OUTPUT_CHARS {
+                    emit(
+                        &error_value(
+                            "security_rejected",
+                            "PDF text exceeds the output byte budget",
+                            4,
+                        ),
+                        cli.json,
+                        "security_rejected: PDF text exceeds the output byte budget",
+                    )?;
+                    return Ok(4);
+                }
+                let mut out = io::stdout().lock();
+                out.write_all(bytes)?;
+                out.write_all(b"\n")?;
+                return Ok(result.report.exit_code);
+            }
+            let Some(encoded) = bounded_json(&result, fileforge_core::pdf_text::MAX_JSON_BYTES)
+            else {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "PDF extraction report exceeds the JSON byte budget",
+                        4,
+                    ),
+                    cli.json,
+                    "security_rejected: PDF extraction report exceeds budget",
+                )?;
+                return Ok(4);
+            };
+            if cli.json {
+                io::stdout().lock().write_all(&encoded)?;
+            } else if let Some(document) = &result.document {
+                let preamble = b"Stored PDF text layer only; no rendering, OCR or layout reconstruction. Escaped report, not raw text.\n";
+                let Some(safe) = ascii_json(
+                    &encoded,
+                    fileforge_core::pdf_text::MAX_JSON_BYTES.saturating_sub(preamble.len()),
+                ) else {
+                    eprintln!("security_rejected: escaped PDF report exceeds byte budget");
+                    return Ok(4);
+                };
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(preamble)?;
+                stdout.write_all(&safe)?;
+                let _ = document;
+            } else {
+                for diagnostic in &result.report.diagnostics {
+                    eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                }
+            }
+            Ok(result.report.exit_code)
+        }
         Command::Extract {
             input,
             format: ExtractionFormat::Text,
@@ -2287,6 +2537,70 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
+        Command::Document { input, to } => {
+            if matches!(to, Some(DocumentTarget::Md)) {
+                let message =
+                    "document --to supports only text; Markdown is a conversion target, not a read";
+                if cli.json {
+                    emit(&error_value("invalid_arguments", message, 2), true, "")?;
+                } else {
+                    eprintln!("invalid_arguments: {message}");
+                }
+                return Ok(2);
+            }
+            let result = fileforge_core::document::extract(&policy, &input);
+            if matches!(to, Some(DocumentTarget::Text)) {
+                if result.exit_code == 0 {
+                    let mut stdout = io::stdout().lock();
+                    stdout.write_all(result.text.as_bytes())?;
+                    writeln!(stdout)?;
+                } else {
+                    for diagnostic in &result.diagnostics {
+                        eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                    }
+                }
+                return Ok(result.exit_code);
+            }
+            let Some(encoded) = bounded_json(&result, fileforge_core::document::MAX_JSON_BYTES)
+            else {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "Document report exceeds the JSON byte budget",
+                        4,
+                    ),
+                    cli.json,
+                    "security_rejected: document report exceeds budget",
+                )?;
+                return Ok(4);
+            };
+            if cli.json {
+                io::stdout().lock().write_all(&encoded)?;
+            } else if result.exit_code == 0 {
+                let preamble = format!(
+                    "Format: {}; source: {}; {} characters, {} sections. Stored text only: no rendering, OCR or network. Escaped report, not raw text.\n",
+                    result.format,
+                    result.source,
+                    result.text_chars,
+                    result.sections.len()
+                );
+                let Some(safe) = ascii_json(
+                    &encoded,
+                    fileforge_core::document::MAX_JSON_BYTES.saturating_sub(preamble.len()),
+                ) else {
+                    eprintln!("security_rejected: escaped document report exceeds byte budget");
+                    return Ok(4);
+                };
+                let mut stdout = io::stdout().lock();
+                stdout.write_all(preamble.as_bytes())?;
+                stdout.write_all(&safe)?;
+            } else {
+                for diagnostic in &result.diagnostics {
+                    eprintln!("{}: {}", diagnostic.code, diagnostic.message);
+                }
+            }
+            Ok(result.exit_code)
+        }
         Command::Extract { input, format, .. } => {
             let delimiter = match format {
                 ExtractionFormat::Csv => Delimiter::Csv,
@@ -2294,6 +2608,15 @@ fn run(cli: Cli) -> io::Result<u8> {
                 ExtractionFormat::Xlsx
                 | ExtractionFormat::Docx
                 | ExtractionFormat::Pptx
+                | ExtractionFormat::Pdf
+                | ExtractionFormat::Doc
+                | ExtractionFormat::Xls
+                | ExtractionFormat::Ppt
+                | ExtractionFormat::Odt
+                | ExtractionFormat::Ods
+                | ExtractionFormat::Odp
+                | ExtractionFormat::Rtf
+                | ExtractionFormat::Epub
                 | ExtractionFormat::Text => {
                     unreachable!()
                 }

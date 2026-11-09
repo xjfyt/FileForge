@@ -10,9 +10,14 @@
 
 ## 一、当前能做什么
 
-- 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP 和候选 UTF-8 文本，不依赖扩展名。
-- PDF 探测附带可选[头部版本证据](docs/pdf-inspection.md)，仅检查既有前缀前 9 字节，不提取正文、不渲染、不验证文档或扫描安全性。
+- 按文件前缀识别 PNG、JPEG、GIF、WebP、PDF、ZIP、GZIP、OLE2（旧版 Office）和 RTF，以及候选 UTF-8 文本，不依赖扩展名。
+- ZIP 目录可在 OOXML 三家族之外进一步结算出 OpenDocument（`odf`）与 EPUB（`epub`）；OLE2 目录可结算出 `legacy_word`/`legacy_spreadsheet`/`legacy_presentation`。
+- PDF 探测附带可选[头部版本证据](docs/pdf-inspection.md)，仅检查既有前缀前 9 字节；探测本身不提取正文、不渲染、不验证文档或扫描安全性。正文读取是另一条显式路径（见下）。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
+- **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/对象流，`FlateDecode`+PNG predictor、`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
+- **旧版 Office 存储文本提取**（`extract --format doc|xls|ppt`）：OLE2/CFB 容器 + Word 97 片段表、BIFF8 记录流（含 SST 跨行分段与 RK 解码）、PowerPoint 记录树（只取幻灯片容器内的文本原子，跳过母版/备注）。无版式、样式、宏与 OLE 对象。
+- **ODF / RTF / EPUB 存储文本提取**（`extract --format odt|ods|odp|rtf|epub`）：ODF 读 `content.xml`（`text:s`/`tab`/`line-break` 有明确字符含义，表格按制表符展开，批注与修订不入正文）；RTF 按控制字状态机跳过字体表/样式表/图片/域指令等目的地，`\uN` 与 `\'hh` 两种转义都支持；EPUB 按 OPF spine 顺序读章节正文。三者都不渲染、不取图、不联网。
+- **统一读取命令 `document <input> [--to text]`**：先探测容器再路由到对应读取器，返回统一信封（`format`/`text`/`source`/`sections`/`pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr`），字段名对齐下游 `ExtractResult` 习惯。**纯本地**：无云端兜底、无外部进程、无 OCR。详见[存储文本读取契约](docs/stored-text-extraction.md)。
 - 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
@@ -204,6 +209,7 @@ cargo test --workspace --locked
 
 - [架构、模块边界与 JSON 报告](docs/architecture.md)
 - [格式能力矩阵](docs/format-matrix.md)
+- [存储文本读取契约（PDF 文本层 / 旧版 Office / ODF / RTF / EPUB / document）](docs/stored-text-extraction.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
 - [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
 - [CSV/TSV 分隔符转换与规范化](docs/delimited-conversion.md)

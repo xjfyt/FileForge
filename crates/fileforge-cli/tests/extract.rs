@@ -50,9 +50,11 @@ fn errors_are_json_without_partial_table() {
         assert!(output.stderr.is_empty());
         assert!(json(&output)["table"].is_null());
     }
+    // `--to` is only meaningful for the formats that can render it; a PDF
+    // without `--to` is a normal stored-text extraction, not an argument error.
     for args in [
         vec!["--json", "extract", "x"],
-        vec!["--json", "extract", "x", "--format", "pdf"],
+        vec!["--json", "extract", "x", "--format", "csv", "--to", "text"],
     ] {
         assert_eq!(json(&run(dir.path(), &args))["exit_code"], 2);
     }

@@ -221,6 +221,15 @@ pub(crate) fn inspect<R: Read + Seek>(
     if previous != directory_offset {
         return Err(rejected());
     }
+    // OpenDocument and EPUB packages are ZIP containers too, and both declare
+    // themselves with well-known entry names, so they are settled before the
+    // OOXML families are considered.
+    if names.contains("META-INF/container.xml") {
+        return Ok(Format::Epub);
+    }
+    if names.contains("mimetype") && names.contains("content.xml") {
+        return Ok(Format::Odf);
+    }
     let families = [
         ("word/document.xml", Format::OoxmlWord),
         ("xl/workbook.xml", Format::OoxmlSpreadsheet),
@@ -293,6 +302,29 @@ mod tests {
         assert_eq!(probe(archive(&["example.docx"])).unwrap(), Format::Zip);
         assert_eq!(probe(archive(&["word/document.xml"])).unwrap(), Format::Zip);
     }
+    #[test]
+    fn open_document_and_epub_packages_are_recognized() {
+        assert_eq!(
+            probe(archive(&[
+                "mimetype",
+                "content.xml",
+                "META-INF/manifest.xml",
+                "styles.xml"
+            ]))
+            .unwrap(),
+            Format::Odf
+        );
+        assert_eq!(
+            probe(archive(&[
+                "mimetype",
+                "META-INF/container.xml",
+                "OEBPS/content.opf"
+            ]))
+            .unwrap(),
+            Format::Epub
+        );
+    }
+
     #[test]
     fn office_families_need_package_markers_not_filename() {
         for (part, expected) in [

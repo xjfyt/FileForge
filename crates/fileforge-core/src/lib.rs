@@ -1,13 +1,16 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
+pub mod cfb;
 mod container;
 pub mod delimited;
 pub mod delimited_markdown;
 pub mod delimited_table;
 pub mod delimited_xlsx;
+pub mod document;
 pub mod docx;
 pub mod docx_html;
 pub mod docx_image;
 pub mod embedded_image;
+pub mod epub;
 pub mod file_filter;
 mod hash;
 pub mod jpeg_structure;
@@ -29,8 +32,17 @@ pub mod image_processing;
 pub mod image_target_size;
 #[cfg(feature = "image-processing")]
 pub mod jpeg_processing;
+pub mod legacy;
+pub mod markup;
+pub mod odf;
 pub mod output;
 pub mod pdf;
+pub mod pdf_text;
+pub mod rtf;
+pub mod stored;
+#[cfg(test)]
+mod testzip;
+pub mod textutil;
 pub mod verify;
 #[cfg(feature = "image-processing")]
 pub mod webp_budget;
@@ -75,6 +87,18 @@ pub enum Format {
     OoxmlSpreadsheet,
     OoxmlPresentation,
     Gzip,
+    /// OLE2 compound file; the family (Word/Excel/PowerPoint) needs the
+    /// directory, so prefix detection cannot narrow it further.
+    Ole2,
+    LegacyWord,
+    LegacySpreadsheet,
+    LegacyPresentation,
+    Rtf,
+    /// OpenDocument package; the flavour (text/spreadsheet/presentation) needs
+    /// the package contents, so the container alone cannot narrow it further.
+    Odf,
+    /// EPUB publication package, read in spine order.
+    Epub,
     Utf8Text,
     Unknown,
 }
@@ -91,6 +115,13 @@ impl Format {
             Self::OoxmlSpreadsheet => "ooxml_spreadsheet",
             Self::OoxmlPresentation => "ooxml_presentation",
             Self::Gzip => "gzip",
+            Self::Ole2 => "ole2",
+            Self::LegacyWord => "legacy_word",
+            Self::LegacySpreadsheet => "legacy_spreadsheet",
+            Self::LegacyPresentation => "legacy_presentation",
+            Self::Rtf => "rtf",
+            Self::Odf => "odf",
+            Self::Epub => "epub",
             Self::Utf8Text => "utf8_text",
             Self::Unknown => "unknown",
         }
@@ -115,6 +146,10 @@ pub fn detect(bytes: &[u8]) -> Format {
         Format::Zip
     } else if bytes.starts_with(b"\x1f\x8b\x08") {
         Format::Gzip
+    } else if bytes.starts_with(&crate::cfb::SIGNATURE) {
+        Format::Ole2
+    } else if bytes.starts_with(b"{\\rtf") {
+        Format::Rtf
     } else if !bytes.is_empty()
         && std::str::from_utf8(bytes).is_ok()
         && !bytes
@@ -177,7 +212,7 @@ fn serialize_paths<S: serde::Serializer>(
     values.end()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Diagnostic {
     pub code: String,
     pub message: String,

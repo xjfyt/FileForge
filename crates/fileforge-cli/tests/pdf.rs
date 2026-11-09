@@ -121,11 +121,15 @@ fn pdf_discovery_describes_evidence_without_claiming_extraction() {
         ] {
             assert_eq!(pdf[field], false);
         }
-        assert!(!report["extraction_formats"]
+        // Header evidence still extracts nothing; text-layer reading is a
+        // separate explicit route and is listed there.
+        assert!(report["extraction_formats"]
             .as_array()
             .unwrap()
             .iter()
             .any(|v| v == "pdf"));
+        assert_eq!(pdf["text_layer_rendering"], false);
+        assert_eq!(pdf["text_layer_ocr"], false);
     }
     assert!(caps["features"]
         .as_array()

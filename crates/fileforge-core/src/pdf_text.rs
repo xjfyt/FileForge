@@ -1,0 +1,2509 @@
+//! Bounded PDF **text layer** extraction.
+//!
+//! This is not a renderer, a validator, or a layout engine. It reads the
+//! stored object graph, decodes content streams, and maps shown string codes to
+//! Unicode through the document's own `ToUnicode` CMaps (or the built-in
+//! WinAnsi table for simple fonts). No fonts are loaded, no glyphs are drawn,
+//! no JavaScript, forms, annotations or attachments are executed or followed,
+//! and no external process is started.
+//!
+//! Deliberate boundaries:
+//! - Encrypted documents are rejected, not brute-forced.
+//! - Pages whose content streams show no text are reported as `needs_ocr`
+//!   instead of returning an empty success (a scanned page must not pass as an
+//!   extracted document).
+//! - Codes that cannot be mapped are emitted as U+FFFD and counted; they never
+//!   silently become plausible text.
+//! - Every read is bounded and every budget failure is a hard error.
+use crate::{Diagnostic, Error, Format, Policy, Report};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+use std::time::Instant;
+
+/// Source-file ceiling for a text-layer pass. Larger than the OOXML strict
+/// subset because PDF page content is usually compressed and object graphs are
+/// spread across the whole file.
+pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+/// Decoded bytes for one stream (content, CMap, object stream, xref stream).
+pub const MAX_STREAM_BYTES: usize = 32 * 1024 * 1024;
+/// Decoded bytes across the whole document.
+pub const MAX_TOTAL_DECODED: usize = 128 * 1024 * 1024;
+pub const MAX_PAGES: usize = 5000;
+pub const MAX_OBJECTS: usize = 200_000;
+pub const MAX_DEPTH: usize = 32;
+pub const MAX_CONTENT_OPS: usize = 5_000_000;
+pub const MAX_OUTPUT_CHARS: usize = 8 * 1024 * 1024;
+/// Serialized report ceiling (extracted text plus page records).
+pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+/// Nested indirect-reference resolution depth.
+const MAX_REF_DEPTH: usize = 8;
+/// Cross-reference sections followed through `/Prev` before giving up.
+const MAX_XREF_SECTIONS: usize = 64;
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error {
+        code: "invalid_pdf",
+        message: message.into(),
+        exit_code: 2,
+    }
+}
+fn unsupported(message: impl Into<String>) -> Error {
+    Error {
+        code: "unsupported_pdf",
+        message: message.into(),
+        exit_code: 3,
+    }
+}
+fn budget(message: impl Into<String>) -> Error {
+    Error {
+        code: "security_rejected",
+        message: message.into(),
+        exit_code: 4,
+    }
+}
+
+// ── Object model ────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug)]
+enum Obj {
+    Null,
+    Bool,
+    Int(i64),
+    Real(f64),
+    Str(Vec<u8>),
+    Name(String),
+    Array(Vec<Obj>),
+    Dict(BTreeMap<String, Obj>),
+    Stream(Box<StreamObj>),
+    Ref(u32),
+}
+
+#[derive(Clone, Debug)]
+struct StreamObj {
+    dict: BTreeMap<String, Obj>,
+    raw: Vec<u8>,
+}
+
+impl Obj {
+    fn as_int(&self) -> Option<i64> {
+        match self {
+            Self::Int(v) => Some(*v),
+            Self::Real(v) => Some(*v as i64),
+            _ => None,
+        }
+    }
+    fn as_real(&self) -> Option<f64> {
+        match self {
+            Self::Int(v) => Some(*v as f64),
+            Self::Real(v) => Some(*v),
+            _ => None,
+        }
+    }
+    fn as_name(&self) -> Option<&str> {
+        match self {
+            Self::Name(v) => Some(v.as_str()),
+            _ => None,
+        }
+    }
+    fn as_array(&self) -> Option<&[Obj]> {
+        match self {
+            Self::Array(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+    fn as_dict(&self) -> Option<&BTreeMap<String, Obj>> {
+        match self {
+            Self::Dict(v) => Some(v),
+            Self::Stream(v) => Some(&v.dict),
+            _ => None,
+        }
+    }
+}
+
+fn get<'a>(dict: &'a BTreeMap<String, Obj>, key: &str) -> Option<&'a Obj> {
+    dict.get(key)
+}
+
+// ── Lexer ───────────────────────────────────────────────────────────────────
+
+fn is_ws(b: u8) -> bool {
+    matches!(b, 0x00 | 0x09 | 0x0a | 0x0c | 0x0d | 0x20)
+}
+fn is_delim(b: u8) -> bool {
+    matches!(
+        b,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
+}
+
+struct Lexer<'a> {
+    b: &'a [u8],
+    i: usize,
+    nodes: usize,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, i: 0, nodes: 0 }
+    }
+    fn skip_ws(&mut self) {
+        loop {
+            while self.i < self.b.len() && is_ws(self.b[self.i]) {
+                self.i += 1;
+            }
+            if self.i < self.b.len() && self.b[self.i] == b'%' {
+                while self.i < self.b.len() && !matches!(self.b[self.i], b'\r' | b'\n') {
+                    self.i += 1;
+                }
+                continue;
+            }
+            break;
+        }
+    }
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+    fn starts_with(&self, s: &[u8]) -> bool {
+        self.b[self.i..].starts_with(s)
+    }
+    fn count(&mut self) -> Result<(), Error> {
+        self.nodes += 1;
+        if self.nodes > MAX_OBJECTS * 16 {
+            return Err(budget("PDF object token budget exceeded"));
+        }
+        Ok(())
+    }
+
+    fn object(&mut self, depth: usize) -> Result<Obj, Error> {
+        if depth > MAX_DEPTH {
+            return Err(budget("PDF object nesting depth exceeded"));
+        }
+        self.count()?;
+        self.skip_ws();
+        let Some(c) = self.peek() else {
+            return Err(invalid("Unexpected end of PDF object data"));
+        };
+        match c {
+            b'/' => self.name(),
+            b'(' => self.literal_string(),
+            b'<' => {
+                if self.starts_with(b"<<") {
+                    self.dict(depth)
+                } else {
+                    self.hex_string()
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut items = Vec::new();
+                loop {
+                    self.skip_ws();
+                    match self.peek() {
+                        None => return Err(invalid("Unterminated PDF array")),
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(Obj::Array(items));
+                        }
+                        Some(_) => items.push(self.object(depth + 1)?),
+                    }
+                }
+            }
+            b't' => {
+                if self.starts_with(b"true") {
+                    self.i += 4;
+                    Ok(Obj::Bool)
+                } else {
+                    Err(invalid("Unexpected PDF keyword"))
+                }
+            }
+            b'f' => {
+                if self.starts_with(b"false") {
+                    self.i += 5;
+                    Ok(Obj::Bool)
+                } else {
+                    Err(invalid("Unexpected PDF keyword"))
+                }
+            }
+            b'n' => {
+                if self.starts_with(b"null") {
+                    self.i += 4;
+                    Ok(Obj::Null)
+                } else {
+                    Err(invalid("Unexpected PDF keyword"))
+                }
+            }
+            b'+' | b'-' | b'.' | b'0'..=b'9' => self.number_or_ref(),
+            _ => Err(invalid("Unexpected byte where a PDF object was expected")),
+        }
+    }
+
+    fn name(&mut self) -> Result<Obj, Error> {
+        self.i += 1; // '/'
+        let mut out = Vec::new();
+        while let Some(c) = self.peek() {
+            if is_ws(c) || is_delim(c) {
+                break;
+            }
+            if c == b'#' {
+                let hex = self
+                    .b
+                    .get(self.i + 1..self.i + 3)
+                    .ok_or_else(|| invalid("Truncated PDF name escape"))?;
+                let text =
+                    std::str::from_utf8(hex).map_err(|_| invalid("Invalid PDF name escape"))?;
+                let value =
+                    u8::from_str_radix(text, 16).map_err(|_| invalid("Invalid PDF name escape"))?;
+                out.push(value);
+                self.i += 3;
+                continue;
+            }
+            out.push(c);
+            self.i += 1;
+            if out.len() > 512 {
+                return Err(invalid("PDF name too long"));
+            }
+        }
+        Ok(Obj::Name(String::from_utf8_lossy(&out).into_owned()))
+    }
+
+    fn literal_string(&mut self) -> Result<Obj, Error> {
+        self.i += 1; // '('
+        let mut out = Vec::new();
+        let mut nest = 1usize;
+        while let Some(c) = self.peek() {
+            self.i += 1;
+            match c {
+                b'\\' => {
+                    let Some(e) = self.peek() else {
+                        break;
+                    };
+                    self.i += 1;
+                    match e {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0c),
+                        b'(' => out.push(b'('),
+                        b')' => out.push(b')'),
+                        b'\\' => out.push(b'\\'),
+                        b'\r' => {
+                            if self.peek() == Some(b'\n') {
+                                self.i += 1;
+                            }
+                        }
+                        b'\n' => {}
+                        b'0'..=b'7' => {
+                            let mut value = u16::from(e - b'0');
+                            for _ in 0..2 {
+                                match self.peek() {
+                                    Some(d @ b'0'..=b'7') => {
+                                        value = value * 8 + u16::from(d - b'0');
+                                        self.i += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            out.push((value & 0xff) as u8);
+                        }
+                        other => out.push(other),
+                    }
+                }
+                b'(' => {
+                    nest += 1;
+                    out.push(c);
+                }
+                b')' => {
+                    nest -= 1;
+                    if nest == 0 {
+                        return Ok(Obj::Str(out));
+                    }
+                    out.push(c);
+                }
+                other => out.push(other),
+            }
+            if out.len() > MAX_STREAM_BYTES {
+                return Err(budget("PDF string literal exceeds budget"));
+            }
+        }
+        Err(invalid("Unterminated PDF string literal"))
+    }
+
+    fn hex_string(&mut self) -> Result<Obj, Error> {
+        self.i += 1; // '<'
+        let mut nibbles = Vec::new();
+        while let Some(c) = self.peek() {
+            if c == b'>' {
+                self.i += 1;
+                if nibbles.len() % 2 == 1 {
+                    nibbles.push(0);
+                }
+                let mut out = Vec::with_capacity(nibbles.len() / 2);
+                for pair in nibbles.chunks(2) {
+                    out.push((pair[0] << 4) | pair[1]);
+                }
+                return Ok(Obj::Str(out));
+            }
+            self.i += 1;
+            let value = match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                b'A'..=b'F' => c - b'A' + 10,
+                b if is_ws(b) => continue,
+                _ => return Err(invalid("Invalid hexadecimal digit in PDF string")),
+            };
+            nibbles.push(value);
+            if nibbles.len() > MAX_STREAM_BYTES * 2 {
+                return Err(budget("PDF hex string exceeds budget"));
+            }
+        }
+        Err(invalid("Unterminated PDF hex string"))
+    }
+
+    fn number_or_ref(&mut self) -> Result<Obj, Error> {
+        self.skip_ws();
+        let start = self.i;
+        if matches!(self.peek(), Some(b'+') | Some(b'-')) {
+            self.i += 1;
+        }
+        let mut digits = 0usize;
+        let mut dot = false;
+        while let Some(c) = self.peek() {
+            match c {
+                b'0'..=b'9' => {
+                    digits += 1;
+                    self.i += 1;
+                }
+                b'.' if !dot => {
+                    dot = true;
+                    self.i += 1;
+                }
+                _ => break,
+            }
+        }
+        if digits == 0 {
+            return Err(invalid("Malformed number in PDF object"));
+        }
+        let text = std::str::from_utf8(&self.b[start..self.i]).unwrap_or("0");
+        if dot {
+            let value: f64 = text.parse().map_err(|_| invalid("Malformed PDF real"))?;
+            if !value.is_finite() {
+                return Err(invalid("Non-finite PDF real"));
+            }
+            return Ok(Obj::Real(value));
+        }
+        let value: i64 = text.parse().map_err(|_| invalid("Malformed PDF integer"))?;
+        // `num gen R` is an indirect reference; only integers can start one.
+        let save = self.i;
+        self.skip_ws();
+        let gen_start = self.i;
+        let mut gen_digits = 0usize;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            gen_digits += 1;
+            self.i += 1;
+        }
+        if gen_digits > 0 {
+            let gen_text = std::str::from_utf8(&self.b[gen_start..self.i]).unwrap_or("");
+            self.skip_ws();
+            if self.peek() == Some(b'R') {
+                self.i += 1;
+                let gen: u16 = gen_text.parse().unwrap_or(0);
+                if value < 0 || value > i64::from(u32::MAX) {
+                    return Err(invalid("PDF object number out of range"));
+                }
+                let _ = gen;
+                return Ok(Obj::Ref(value as u32));
+            }
+        }
+        self.i = save;
+        Ok(Obj::Int(value))
+    }
+
+    fn dict(&mut self, depth: usize) -> Result<Obj, Error> {
+        self.i += 2; // '<<'
+        let mut map = BTreeMap::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                None => return Err(invalid("Unterminated PDF dictionary")),
+                Some(b'>') => {
+                    if self.starts_with(b">>") {
+                        self.i += 2;
+                        return Ok(Obj::Dict(map));
+                    }
+                    return Err(invalid("Malformed PDF dictionary terminator"));
+                }
+                Some(b'/') => {
+                    let key = match self.name()? {
+                        Obj::Name(name) => name,
+                        _ => unreachable!(),
+                    };
+                    self.skip_ws();
+                    if self.peek() == Some(b'>') && self.starts_with(b">>") {
+                        map.insert(key, Obj::Null);
+                        continue;
+                    }
+                    let value = self.object(depth + 1)?;
+                    map.insert(key, value);
+                    if map.len() > 4096 {
+                        return Err(budget("PDF dictionary entry budget exceeded"));
+                    }
+                }
+                Some(_) => {
+                    // Tolerate stray entries from producers that emit junk.
+                    let _ = self.object(depth + 1)?;
+                }
+            }
+        }
+    }
+}
+
+// ── Filters ─────────────────────────────────────────────────────────────────
+
+fn png_unpredict(data: &[u8], columns: usize, colors: usize, bpc: usize) -> Result<Vec<u8>, Error> {
+    if columns == 0 || colors == 0 || !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
+        return Err(unsupported("Unsupported PDF predictor parameters"));
+    }
+    let bpp = (colors * bpc).div_ceil(8);
+    let row_len = (columns * colors * bpc).div_ceil(8);
+    let stride = row_len + 1;
+    if stride == 0 {
+        return Err(invalid("Invalid PDF predictor row length"));
+    }
+    let rows = data.len() / stride;
+    let mut out = Vec::with_capacity(rows * row_len);
+    let mut prev = vec![0u8; row_len];
+    for row in 0..rows {
+        let base = row * stride;
+        let ft = data[base];
+        let src = &data[base + 1..base + stride];
+        let mut cur = vec![0u8; row_len];
+        for i in 0..row_len {
+            let raw = src.get(i).copied().unwrap_or(0);
+            let left = if i >= bpp { cur[i - bpp] } else { 0 };
+            let up = prev[i];
+            let up_left = if i >= bpp { prev[i - bpp] } else { 0 };
+            cur[i] = match ft {
+                0 => raw,
+                1 => raw.wrapping_add(left),
+                2 => raw.wrapping_add(up),
+                3 => raw.wrapping_add(((u16::from(left) + u16::from(up)) / 2) as u8),
+                4 => {
+                    let p = i32::from(left) + i32::from(up) - i32::from(up_left);
+                    let pa = (p - i32::from(left)).abs();
+                    let pb = (p - i32::from(up)).abs();
+                    let pc = (p - i32::from(up_left)).abs();
+                    let pred = if pa <= pb && pa <= pc {
+                        left
+                    } else if pb <= pc {
+                        up
+                    } else {
+                        up_left
+                    };
+                    raw.wrapping_add(pred)
+                }
+                _ => return Err(unsupported("Unsupported PNG predictor filter type in PDF")),
+            };
+        }
+        out.extend_from_slice(&cur);
+        prev = cur;
+    }
+    Ok(out)
+}
+
+fn flate_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    let mut decoder = flate2::read::ZlibDecoder::new(data);
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let read = decoder
+            .read(&mut buf)
+            .map_err(|_| invalid("Corrupt Flate stream in PDF"))?;
+        if read == 0 {
+            break;
+        }
+        if out.len() + read > limit {
+            return Err(budget("Decoded PDF stream exceeds byte budget"));
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    Ok(out)
+}
+
+fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let mut nibbles = Vec::new();
+    for &c in data {
+        if c == b'>' {
+            break;
+        }
+        let v = match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            b if is_ws(b) => continue,
+            _ => return Err(invalid("Invalid ASCIIHex PDF stream")),
+        };
+        nibbles.push(v);
+        if nibbles.len() > limit * 2 {
+            return Err(budget("ASCIIHex PDF stream exceeds byte budget"));
+        }
+    }
+    if nibbles.len() % 2 == 1 {
+        nibbles.push(0);
+    }
+    Ok(nibbles.chunks(2).map(|p| (p[0] << 4) | p[1]).collect())
+}
+
+fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut group = [0u8; 5];
+    let mut n = 0usize;
+    let mut iter = data.iter().copied().peekable();
+    if iter.peek() == Some(&b'<') {
+        // Optional `<~` prefix.
+        let mut clone = iter.clone();
+        clone.next();
+        if clone.peek() == Some(&b'~') {
+            iter.next();
+            iter.next();
+        }
+    }
+    for c in iter {
+        if c == b'~' {
+            break;
+        }
+        if is_ws(c) {
+            continue;
+        }
+        if c == b'z' && n == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            if out.len() > limit {
+                return Err(budget("ASCII85 PDF stream exceeds byte budget"));
+            }
+            continue;
+        }
+        if !(b'!'..=b'u').contains(&c) {
+            return Err(invalid("Invalid ASCII85 PDF stream"));
+        }
+        group[n] = c - b'!';
+        n += 1;
+        if n == 5 {
+            let mut value = 0u32;
+            for digit in group {
+                value = value
+                    .checked_mul(85)
+                    .and_then(|v| v.checked_add(u32::from(digit)))
+                    .ok_or_else(|| invalid("ASCII85 group overflow"))?;
+            }
+            out.extend_from_slice(&value.to_be_bytes());
+            n = 0;
+            if out.len() > limit {
+                return Err(budget("ASCII85 PDF stream exceeds byte budget"));
+            }
+        }
+    }
+    if n > 1 {
+        for slot in group.iter_mut().skip(n) {
+            *slot = 84;
+        }
+        let mut value = 0u32;
+        for digit in group {
+            value = value
+                .checked_mul(85)
+                .and_then(|v| v.checked_add(u32::from(digit)))
+                .ok_or_else(|| invalid("ASCII85 group overflow"))?;
+        }
+        let bytes = value.to_be_bytes();
+        out.extend_from_slice(&bytes[..n - 1]);
+    }
+    Ok(out)
+}
+
+// ── Document ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy)]
+enum XrefEntry {
+    Offset(usize),
+    Compressed(u32, u32),
+}
+
+struct Pdf {
+    bytes: Vec<u8>,
+    xref: BTreeMap<u32, XrefEntry>,
+    trailer: BTreeMap<String, Obj>,
+    cache: HashMap<u32, Obj>,
+    decoded_total: usize,
+    reconstructed: bool,
+}
+
+impl Pdf {
+    fn load(bytes: Vec<u8>) -> Result<Self, Error> {
+        if !bytes.starts_with(b"%PDF-") {
+            return Err(Error {
+                code: "ooxml_container_mismatch",
+                message:
+                    "Input does not begin with a PDF header; a filename extension does not determine the container. No page was decoded."
+                        .into(),
+                exit_code: 3,
+            });
+        }
+        let mut pdf = Self {
+            bytes,
+            xref: BTreeMap::new(),
+            trailer: BTreeMap::new(),
+            cache: HashMap::new(),
+            decoded_total: 0,
+            reconstructed: false,
+        };
+        if pdf.read_xref_chain().is_err() || pdf.xref.is_empty() {
+            pdf.reconstruct()?;
+        }
+        if pdf.trailer.contains_key("Encrypt") {
+            return Err(Error {
+                code: "encrypted_pdf",
+                message: "PDF is encrypted (trailer /Encrypt). FileForge does not decrypt or brute-force passwords; no text layer was read."
+                    .into(),
+                exit_code: 3,
+            });
+        }
+        if !pdf.trailer.contains_key("Root") {
+            pdf.find_catalog()?;
+        }
+        Ok(pdf)
+    }
+
+    fn read_xref_chain(&mut self) -> Result<(), Error> {
+        let tail_start = self.bytes.len().saturating_sub(4096);
+        let tail = &self.bytes[tail_start..];
+        let Some(pos) = find_last(tail, b"startxref") else {
+            return Err(invalid("PDF has no startxref"));
+        };
+        let mut lx = Lexer::new(tail);
+        lx.i = pos + b"startxref".len();
+        lx.skip_ws();
+        let Obj::Int(mut offset) = lx.number_or_ref()? else {
+            return Err(invalid("PDF startxref is not an integer"));
+        };
+        let mut seen = Vec::new();
+        for _ in 0..MAX_XREF_SECTIONS {
+            if offset < 0 || offset as usize >= self.bytes.len() {
+                return Err(invalid("PDF xref offset is outside the file"));
+            }
+            let at = offset as usize;
+            if seen.contains(&at) {
+                return Err(invalid("PDF xref chain contains a cycle"));
+            }
+            seen.push(at);
+            let next = if self.bytes[at..].starts_with(b"xref") {
+                self.read_classic_xref(at)?
+            } else {
+                self.read_xref_stream(at)?
+            };
+            match next {
+                Some(prev) if prev >= 0 => offset = prev,
+                _ => break,
+            }
+        }
+        Ok(())
+    }
+
+    fn read_classic_xref(&mut self, at: usize) -> Result<Option<i64>, Error> {
+        let mut lx = Lexer::new(&self.bytes);
+        lx.i = at + 4; // "xref"
+        loop {
+            lx.skip_ws();
+            if lx.starts_with(b"trailer") {
+                lx.i += 7;
+                lx.skip_ws();
+                let Obj::Dict(dict) = lx.object(0)? else {
+                    return Err(invalid("PDF trailer is not a dictionary"));
+                };
+                for (k, v) in dict {
+                    if k == "Root" || k == "Encrypt" || k == "Size" || k == "Info" {
+                        self.trailer.entry(k).or_insert(v);
+                    }
+                }
+                return Ok(self
+                    .trailer
+                    .get("Prev")
+                    .and_then(Obj::as_int)
+                    .filter(|v| *v > 0));
+            }
+            let start = lx.number_or_ref()?.as_int().unwrap_or(-1);
+            let count = lx.number_or_ref()?.as_int().unwrap_or(-1);
+            if start < 0 || !(0..=100_000).contains(&count) {
+                return Err(invalid("Malformed PDF xref subsection header"));
+            }
+            for index in 0..count {
+                lx.skip_ws();
+                let off = lx.number_or_ref()?.as_int().unwrap_or(-1);
+                let _gen = lx.number_or_ref()?.as_int().unwrap_or(0);
+                lx.skip_ws();
+                let kind = lx
+                    .peek()
+                    .ok_or_else(|| invalid("Truncated PDF xref entry"))?;
+                lx.i += 1;
+                let number = (start + index) as u32;
+                if kind == b'n' && off > 0 {
+                    self.xref
+                        .entry(number)
+                        .or_insert(XrefEntry::Offset(off as usize));
+                }
+            }
+            if self.xref.len() > MAX_OBJECTS {
+                return Err(budget("PDF cross-reference table exceeds budget"));
+            }
+        }
+    }
+
+    fn read_xref_stream(&mut self, at: usize) -> Result<Option<i64>, Error> {
+        let (_, obj) = self.parse_indirect_at(at)?;
+        let Obj::Stream(stream) = obj else {
+            return Err(invalid("PDF xref offset does not point at an xref stream"));
+        };
+        if stream.dict.get("Type").and_then(Obj::as_name) != Some("XRef") {
+            return Err(invalid(
+                "PDF xref offset does not point at an xref table or stream",
+            ));
+        }
+        let widths: Vec<usize> = stream
+            .dict
+            .get("W")
+            .and_then(Obj::as_array)
+            .ok_or_else(|| invalid("PDF xref stream has no /W array"))?
+            .iter()
+            .map(|v| v.as_int().unwrap_or(0).clamp(0, 8) as usize)
+            .collect();
+        if widths.len() != 3 {
+            return Err(invalid("PDF xref stream /W must have three entries"));
+        }
+        let size = stream
+            .dict
+            .get("Size")
+            .and_then(Obj::as_int)
+            .ok_or_else(|| invalid("PDF xref stream has no /Size"))?;
+        let index: Vec<i64> = match stream.dict.get("Index").and_then(Obj::as_array) {
+            Some(items) => items.iter().map(|v| v.as_int().unwrap_or(0)).collect(),
+            None => vec![0, size],
+        };
+        let data = self.decode_stream(&stream)?;
+        let row = widths.iter().sum::<usize>();
+        if row == 0 {
+            return Err(invalid("PDF xref stream row width is zero"));
+        }
+        let mut pos = 0usize;
+        for pair in index.chunks(2) {
+            let (Some(start), Some(count)) = (pair.first(), pair.get(1)) else {
+                break;
+            };
+            if *count < 0 || *count > 1_000_000 {
+                return Err(invalid("PDF xref stream /Index count is invalid"));
+            }
+            for i in 0..*count {
+                if pos + row > data.len() {
+                    break;
+                }
+                let mut fields = [0u64; 3];
+                for (f, w) in fields.iter_mut().zip(widths.iter().copied()) {
+                    for _ in 0..w {
+                        *f = (*f << 8) | u64::from(data[pos]);
+                        pos += 1;
+                    }
+                }
+                let kind = if widths[0] == 0 { 1 } else { fields[0] };
+                let number = (*start + i) as u32;
+                match kind {
+                    1 => {
+                        if fields[1] > 0 {
+                            self.xref
+                                .entry(number)
+                                .or_insert(XrefEntry::Offset(fields[1] as usize));
+                        }
+                    }
+                    2 => {
+                        self.xref
+                            .entry(number)
+                            .or_insert(XrefEntry::Compressed(fields[1] as u32, fields[2] as u32));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (k, v) in &stream.dict {
+            if k == "Root" || k == "Encrypt" || k == "Size" || k == "Info" {
+                self.trailer.entry(k.clone()).or_insert(v.clone());
+            }
+        }
+        Ok(stream.dict.get("Prev").and_then(Obj::as_int))
+    }
+
+    fn parse_indirect_at(&mut self, at: usize) -> Result<(u32, Obj), Error> {
+        let mut lx = Lexer::new(&self.bytes);
+        lx.i = at;
+        lx.skip_ws();
+        let number =
+            lx.number_or_ref()?
+                .as_int()
+                .filter(|v| *v >= 0 && *v <= i64::from(u32::MAX))
+                .ok_or_else(|| invalid("Malformed PDF indirect object number"))? as u32;
+        let _gen = lx.number_or_ref()?.as_int().unwrap_or(0);
+        lx.skip_ws();
+        if !lx.starts_with(b"obj") {
+            return Err(invalid(
+                "PDF cross-reference entry does not point at an object",
+            ));
+        }
+        lx.i += 3;
+        lx.skip_ws();
+        let mut obj = lx.object(0)?;
+        // A stream is a dictionary followed by the `stream` keyword.
+        if let Obj::Dict(dict) = &obj {
+            lx.skip_ws();
+            if lx.starts_with(b"stream") {
+                let mut start = lx.i + 6;
+                if self.bytes.get(start) == Some(&b'\r') {
+                    start += 1;
+                }
+                if self.bytes.get(start) == Some(&b'\n') {
+                    start += 1;
+                }
+                let end = self.stream_end(start, dict);
+                let raw = self
+                    .bytes
+                    .get(start..end)
+                    .ok_or_else(|| invalid("PDF stream extends past the file"))?
+                    .to_vec();
+                obj = Obj::Stream(Box::new(StreamObj {
+                    dict: dict.clone(),
+                    raw,
+                }));
+            }
+        }
+        Ok((number, obj))
+    }
+
+    fn stream_end(&self, start: usize, dict: &BTreeMap<String, Obj>) -> usize {
+        if let Some(len) = dict.get("Length").and_then(Obj::as_int) {
+            if len >= 0 {
+                let end = start.saturating_add(len as usize);
+                if end <= self.bytes.len() {
+                    let mut probe = end;
+                    while probe < self.bytes.len() && is_ws(self.bytes[probe]) {
+                        probe += 1;
+                    }
+                    if self.bytes[probe..].starts_with(b"endstream") {
+                        return end;
+                    }
+                }
+            }
+        }
+        match find_from(&self.bytes, start, b"endstream") {
+            Some(pos) => {
+                let mut end = pos;
+                if end > start && self.bytes[end - 1] == b'\n' {
+                    end -= 1;
+                }
+                if end > start && self.bytes[end - 1] == b'\r' {
+                    end -= 1;
+                }
+                end
+            }
+            None => self.bytes.len(),
+        }
+    }
+
+    fn decode_stream(&mut self, stream: &StreamObj) -> Result<Vec<u8>, Error> {
+        let filters: Vec<String> = match stream.dict.get("Filter") {
+            None | Some(Obj::Null) => Vec::new(),
+            Some(Obj::Name(name)) => vec![name.clone()],
+            Some(Obj::Array(items)) => items
+                .iter()
+                .filter_map(|v| v.as_name().map(str::to_owned))
+                .collect(),
+            Some(_) => return Err(invalid("PDF /Filter is neither a name nor an array")),
+        };
+        let parms: Vec<Option<BTreeMap<String, Obj>>> = match stream.dict.get("DecodeParms") {
+            None | Some(Obj::Null) => Vec::new(),
+            Some(Obj::Dict(d)) => vec![Some(d.clone())],
+            Some(Obj::Array(items)) => items.iter().map(|v| v.as_dict().cloned()).collect(),
+            Some(_) => Vec::new(),
+        };
+        let mut data = stream.raw.clone();
+        for (index, filter) in filters.iter().enumerate() {
+            data = match filter.as_str() {
+                "FlateDecode" | "Fl" => {
+                    let mut out = flate_decode(&data, MAX_STREAM_BYTES)?;
+                    if let Some(parm) = parms.get(index).and_then(|p| p.as_ref()) {
+                        if let Some(predictor) = parm.get("Predictor").and_then(Obj::as_int) {
+                            if predictor >= 10 {
+                                let columns = parm
+                                    .get("Columns")
+                                    .and_then(Obj::as_int)
+                                    .unwrap_or(1)
+                                    .clamp(1, 1 << 20) as usize;
+                                let colors = parm
+                                    .get("Colors")
+                                    .and_then(Obj::as_int)
+                                    .unwrap_or(1)
+                                    .clamp(1, 32) as usize;
+                                let bpc = parm
+                                    .get("BitsPerComponent")
+                                    .and_then(Obj::as_int)
+                                    .unwrap_or(8)
+                                    .clamp(1, 16) as usize;
+                                out = png_unpredict(&out, columns, colors, bpc)?;
+                            }
+                        }
+                    }
+                    out
+                }
+                "ASCIIHexDecode" | "AHx" => ascii_hex_decode(&data, MAX_STREAM_BYTES)?,
+                "ASCII85Decode" | "A85" => ascii85_decode(&data, MAX_STREAM_BYTES)?,
+                "Crypt" => {
+                    return Err(Error {
+                        code: "encrypted_pdf",
+                        message: "PDF stream is encrypted (/Crypt filter); no text layer was read."
+                            .into(),
+                        exit_code: 3,
+                    })
+                }
+                other => {
+                    return Err(unsupported(format!(
+                        "PDF stream filter /{other} is not supported; image and font codecs are never decoded for text extraction"
+                    )))
+                }
+            };
+            self.decoded_total = self.decoded_total.saturating_add(data.len());
+            if self.decoded_total > MAX_TOTAL_DECODED {
+                return Err(budget("Total decoded PDF bytes exceed budget"));
+            }
+        }
+        Ok(data)
+    }
+
+    fn reconstruct(&mut self) -> Result<(), Error> {
+        self.reconstructed = true;
+        self.xref.clear();
+        let mut search = 0usize;
+        let mut found = 0usize;
+        while found < MAX_OBJECTS {
+            let Some(pos) = find_from(&self.bytes, search, b"obj") else {
+                break;
+            };
+            search = pos + 3;
+            if pos == 0 || !is_ws(self.bytes[pos - 1]) {
+                continue;
+            }
+            // Walk backwards over `num gen `.
+            let mut i = pos;
+            if i == 0 {
+                continue;
+            }
+            i -= 1;
+            while i > 0 && is_ws(self.bytes[i]) {
+                i -= 1;
+            }
+            let gen_end = i + 1;
+            let gen_start = {
+                let mut s = i + 1;
+                while s > 0 && self.bytes[s - 1].is_ascii_digit() {
+                    s -= 1;
+                }
+                s
+            };
+            if gen_start == gen_end {
+                continue;
+            }
+            let mut s = gen_start;
+            while s > 0 && is_ws(self.bytes[s - 1]) {
+                s -= 1;
+            }
+            let num_end = s;
+            let num_start = {
+                let mut t = s;
+                while t > 0 && self.bytes[t - 1].is_ascii_digit() {
+                    t -= 1;
+                }
+                t
+            };
+            if num_start == num_end {
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&self.bytes[num_start..num_end]) else {
+                continue;
+            };
+            let Ok(number) = text.parse::<u64>() else {
+                continue;
+            };
+            if number > u64::from(u32::MAX) {
+                continue;
+            }
+            self.xref
+                .entry(number as u32)
+                .or_insert(XrefEntry::Offset(num_start));
+            found += 1;
+        }
+        if found == 0 {
+            return Err(invalid("PDF contains no recoverable indirect objects"));
+        }
+        // Prefer a real trailer dictionary; otherwise locate the catalog.
+        if let Some(pos) = find_last(&self.bytes, b"trailer") {
+            let mut lx = Lexer::new(&self.bytes);
+            lx.i = pos + 7;
+            lx.skip_ws();
+            if let Ok(Obj::Dict(dict)) = lx.object(0) {
+                for (k, v) in dict {
+                    if k == "Root" || k == "Encrypt" || k == "Size" || k == "Info" {
+                        self.trailer.entry(k).or_insert(v);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn find_catalog(&mut self) -> Result<(), Error> {
+        let numbers: Vec<u32> = self.xref.keys().copied().collect();
+        for number in numbers {
+            if let Ok(obj) = self.get(number) {
+                let Some(dict) = obj.as_dict() else {
+                    continue;
+                };
+                if dict.get("Type").and_then(Obj::as_name) == Some("Catalog") {
+                    self.trailer.insert("Root".into(), Obj::Ref(number));
+                    return Ok(());
+                }
+                if let Obj::Stream(stream) = &obj {
+                    if let Some(inner) = stream.dict.get("Root") {
+                        self.trailer.insert("Root".into(), inner.clone());
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err(invalid("PDF has no document catalog (/Root)"))
+    }
+
+    fn get(&mut self, number: u32) -> Result<Obj, Error> {
+        if let Some(hit) = self.cache.get(&number) {
+            return Ok(hit.clone());
+        }
+        let entry = self.xref.get(&number).copied();
+        let obj = match entry {
+            Some(XrefEntry::Offset(offset)) => {
+                let ok = offset < self.bytes.len();
+                if !ok {
+                    return Err(invalid("PDF object offset is outside the file"));
+                }
+                let (parsed, obj) = self.parse_indirect_at(offset)?;
+                if parsed != number {
+                    // Stale xref offsets are common after producer edits; fall
+                    // back to a bounded scan for this object only.
+                    match self.scan_for_object(number) {
+                        Some(found) => found,
+                        None => obj,
+                    }
+                } else {
+                    obj
+                }
+            }
+            Some(XrefEntry::Compressed(stream_number, index)) => {
+                self.object_from_stream(stream_number, index)?
+            }
+            None => match self.scan_for_object(number) {
+                Some(obj) => obj,
+                None => {
+                    return Err(invalid(format!(
+                        "PDF object {number} is missing from the cross-reference table"
+                    )))
+                }
+            },
+        };
+        if self.cache.len() > MAX_OBJECTS {
+            self.cache.clear();
+        }
+        self.cache.insert(number, obj.clone());
+        Ok(obj)
+    }
+
+    fn scan_for_object(&mut self, number: u32) -> Option<Obj> {
+        let needle = format!("{number} 0 obj");
+        let pos = find_from(&self.bytes, 0, needle.as_bytes())?;
+        let (_, obj) = self.parse_indirect_at(pos).ok()?;
+        Some(obj)
+    }
+
+    fn object_from_stream(&mut self, stream_number: u32, index: u32) -> Result<Obj, Error> {
+        let stream_obj = self.get(stream_number)?;
+        let Obj::Stream(stream) = stream_obj else {
+            return Err(invalid(
+                "PDF object stream reference does not point at a stream",
+            ));
+        };
+        let count = stream
+            .dict
+            .get("N")
+            .and_then(Obj::as_int)
+            .ok_or_else(|| invalid("PDF object stream has no /N"))?;
+        let first = stream
+            .dict
+            .get("First")
+            .and_then(Obj::as_int)
+            .ok_or_else(|| invalid("PDF object stream has no /First"))?;
+        if count < 0 || first < 0 {
+            return Err(invalid("PDF object stream header is invalid"));
+        }
+        let data = self.decode_stream(&stream)?;
+        if first as usize > data.len() {
+            return Err(invalid("PDF object stream /First is past the stream end"));
+        }
+        let mut header = Lexer::new(&data[..first as usize]);
+        let mut offsets = Vec::new();
+        for _ in 0..count {
+            header.skip_ws();
+            let Some(obj_number) = header.number_or_ref()?.as_int() else {
+                break;
+            };
+            header.skip_ws();
+            let Some(offset) = header.number_or_ref()?.as_int() else {
+                break;
+            };
+            offsets.push((obj_number, offset));
+        }
+        let Some((_, offset)) = offsets.get(index as usize) else {
+            return Err(invalid("PDF object stream index is out of range"));
+        };
+        let start = first
+            .checked_add(*offset)
+            .filter(|v| *v >= 0 && (*v as usize) < data.len())
+            .ok_or_else(|| invalid("PDF object stream member offset is invalid"))?;
+        let mut lx = Lexer::new(&data);
+        lx.i = start as usize;
+        lx.skip_ws();
+        lx.object(0)
+    }
+
+    fn resolve(&mut self, obj: &Obj) -> Result<Obj, Error> {
+        let mut current = obj.clone();
+        for _ in 0..MAX_REF_DEPTH {
+            match current {
+                Obj::Ref(number) => current = self.get(number)?,
+                other => return Ok(other),
+            }
+        }
+        Err(budget("PDF indirect reference chain is too deep"))
+    }
+
+    fn resolve_dict(
+        &mut self,
+        dict: &BTreeMap<String, Obj>,
+        key: &str,
+    ) -> Option<BTreeMap<String, Obj>> {
+        let value = get(dict, key)?.clone();
+        let resolved = self.resolve(&value).ok()?;
+        resolved.as_dict().cloned()
+    }
+}
+
+fn find_from(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || start >= haystack.len() {
+        return None;
+    }
+    haystack[start..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| p + start)
+}
+fn find_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+// ── Fonts ───────────────────────────────────────────────────────────────────
+
+fn win_ansi(b: u8) -> char {
+    match b {
+        0x20..=0x7e => b as char,
+        0xa0..=0xff => char::from_u32(u32::from(b)).unwrap_or('\u{fffd}'),
+        0x80 => '€',
+        0x82 => '‚',
+        0x83 => 'ƒ',
+        0x84 => '„',
+        0x85 => '…',
+        0x86 => '†',
+        0x87 => '‡',
+        0x88 => 'ˆ',
+        0x89 => '‰',
+        0x8a => 'Š',
+        0x8b => '‹',
+        0x8c => 'Œ',
+        0x8e => 'Ž',
+        0x91 => '‘',
+        0x92 => '’',
+        0x93 => '“',
+        0x94 => '”',
+        0x95 => '•',
+        0x96 => '–',
+        0x97 => '—',
+        0x98 => '˜',
+        0x99 => '™',
+        0x9a => 'š',
+        0x9b => '›',
+        0x9c => 'œ',
+        0x9e => 'ž',
+        0x9f => 'Ÿ',
+        _ => '\u{fffd}',
+    }
+}
+
+fn utf16be_to_string(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        units.push(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    String::from_utf16_lossy(&units)
+}
+
+#[derive(Default)]
+struct FontDecoder {
+    map: HashMap<u32, String>,
+    /// Per-code advance in 1/1000 text-space units.
+    widths: HashMap<u32, f64>,
+    default_width: f64,
+    code_bytes: usize,
+}
+
+impl FontDecoder {
+    /// Advance for a shown string in 1/1000 text-space units.
+    fn advance(&self, bytes: &[u8]) -> f64 {
+        if self.code_bytes <= 1 {
+            return bytes
+                .iter()
+                .map(|b| {
+                    self.widths
+                        .get(&u32::from(*b))
+                        .copied()
+                        .unwrap_or(self.default_width)
+                })
+                .sum();
+        }
+        bytes
+            .chunks(2)
+            .map(|pair| {
+                if pair.len() < 2 {
+                    return self.default_width;
+                }
+                let code = u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+                self.widths
+                    .get(&code)
+                    .copied()
+                    .unwrap_or(self.default_width)
+            })
+            .sum()
+    }
+}
+
+fn parse_cmap(data: &[u8], decoder: &mut FontDecoder) -> Result<(), Error> {
+    // CMaps are PostScript, so the section markers are bare keywords rather
+    // than PDF names. Locate them by byte search and parse only the operands.
+    let mut code_bytes = 0usize;
+    let mut cursor = 0usize;
+    while cursor < data.len() {
+        let Some(pos) = find_from(data, cursor, b"begin") else {
+            break;
+        };
+        let marker = &data[pos + 5..];
+        let (section, terminator): (&[u8], &[u8]) = if marker.starts_with(b"codespacerange") {
+            (b"codespacerange", b"endcodespacerange")
+        } else if marker.starts_with(b"bfchar") {
+            (b"bfchar", b"endbfchar")
+        } else if marker.starts_with(b"bfrange") {
+            (b"bfrange", b"endbfrange")
+        } else {
+            cursor = pos + 5;
+            continue;
+        };
+        let mut lx = Lexer::new(data);
+        lx.i = pos + 5 + section.len();
+        loop {
+            lx.skip_ws();
+            if lx.i >= data.len() || lx.starts_with(terminator) {
+                cursor = lx.i + terminator.len();
+                break;
+            }
+            match terminator {
+                b"endcodespacerange" => {
+                    let Ok(Obj::Str(low)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    lx.skip_ws();
+                    let Ok(Obj::Str(_high)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    code_bytes = code_bytes.max(low.len());
+                }
+                b"endbfchar" => {
+                    let Ok(Obj::Str(src)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    lx.skip_ws();
+                    let Ok(Obj::Str(dst)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    code_bytes = code_bytes.max(src.len());
+                    decoder
+                        .map
+                        .insert(big_endian_code(&src), utf16be_to_string(&dst));
+                }
+                _ => {
+                    let Ok(Obj::Str(low)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    lx.skip_ws();
+                    let Ok(Obj::Str(high)) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    lx.skip_ws();
+                    let Ok(target) = lx.object(0) else {
+                        cursor = lx.i;
+                        break;
+                    };
+                    code_bytes = code_bytes.max(low.len()).max(high.len());
+                    let lo = big_endian_code(&low);
+                    let hi = big_endian_code(&high);
+                    if hi < lo || hi - lo > 65_535 {
+                        continue;
+                    }
+                    match target {
+                        Obj::Str(dst) => {
+                            // A range destination is a prefix whose final
+                            // character increments; earlier characters are a
+                            // shared prefix and must not be repeated.
+                            let base = utf16be_to_string(&dst);
+                            let mut chars: Vec<char> = base.chars().collect();
+                            let last = chars.pop().unwrap_or('\u{fffd}');
+                            let prefix: String = chars.into_iter().collect();
+                            for offset in 0..=(hi - lo) {
+                                let bumped =
+                                    char::from_u32(last as u32 + offset).unwrap_or('\u{fffd}');
+                                let mut text = prefix.clone();
+                                text.push(bumped);
+                                decoder.map.insert(lo + offset, text);
+                            }
+                        }
+                        Obj::Array(items) => {
+                            for (offset, item) in items.iter().enumerate() {
+                                if let Obj::Str(dst) = item {
+                                    decoder
+                                        .map
+                                        .insert(lo + offset as u32, utf16be_to_string(dst));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    decoder.code_bytes = code_bytes.clamp(1, 2);
+    Ok(())
+}
+
+fn big_endian_code(bytes: &[u8]) -> u32 {
+    let mut code = 0u32;
+    for &b in bytes.iter().take(4) {
+        code = (code << 8) | u32::from(b);
+    }
+    code
+}
+
+fn is_cjk_face(name: &str) -> bool {
+    const HINTS: &[&str] = &[
+        "simsun",
+        "simhei",
+        "simkai",
+        "simfang",
+        "song",
+        "hei",
+        "ming",
+        "kai",
+        "fang",
+        "yahei",
+        "stsong",
+        "sthei",
+        "stkaiti",
+        "msung",
+        "mono cjk",
+        "source han",
+        "noto sans cjk",
+        "noto serif cjk",
+        "dengxian",
+        "fangsong",
+        "nsimsun",
+        "cns11643",
+        "identity",
+    ];
+    let lower = name.to_ascii_lowercase();
+    HINTS.iter().any(|hint| lower.contains(hint))
+}
+
+/// `/W` is either `[c [w1 w2 ...]]` or `[c_first c_last w]`.
+fn parse_cid_widths(entries: &[Obj], decoder: &mut FontDecoder) {
+    let mut index = 0usize;
+    while index < entries.len() {
+        let Some(start) = entries[index].as_int() else {
+            index += 1;
+            continue;
+        };
+        if start < 0 || start > u32::MAX as i64 {
+            index += 1;
+            continue;
+        }
+        match entries.get(index + 1) {
+            Some(Obj::Array(list)) => {
+                for (offset, width) in list.iter().enumerate() {
+                    if let Some(value) = width.as_real() {
+                        decoder.widths.insert(start as u32 + offset as u32, value);
+                    }
+                }
+                index += 2;
+            }
+            Some(end) => {
+                let Some(end) = end.as_int() else {
+                    index += 1;
+                    continue;
+                };
+                let Some(width) = entries.get(index + 2).and_then(Obj::as_real) else {
+                    index += 1;
+                    continue;
+                };
+                if end >= start && end - start <= 65_535 {
+                    for code in start..=end {
+                        decoder.widths.insert(code as u32, width);
+                    }
+                }
+                index += 3;
+            }
+            None => break,
+        }
+    }
+}
+
+fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder, Error> {
+    let subtype = font.get("Subtype").and_then(Obj::as_name).unwrap_or("");
+    let base_font = font.get("BaseFont").and_then(Obj::as_name).unwrap_or("");
+    // Simple fonts frequently ship without `/Widths`. A CJK face then needs a
+    // full-width default, otherwise every glyph looks half as wide as it is
+    // and the gap heuristic invents a space between adjacent characters.
+    let cjk_face = is_cjk_face(base_font);
+    let mut decoder = FontDecoder {
+        map: HashMap::new(),
+        widths: HashMap::new(),
+        default_width: if subtype == "Type0" || cjk_face {
+            1000.0
+        } else {
+            500.0
+        },
+        code_bytes: 1,
+    };
+    if let Some(descriptor) = font.get("FontDescriptor").cloned() {
+        if let Ok(Obj::Dict(fields)) = pdf.resolve(&descriptor) {
+            if let Some(missing) = fields
+                .get("MissingWidth")
+                .and_then(Obj::as_real)
+                .filter(|v| *v > 0.0)
+            {
+                decoder.default_width = missing;
+            }
+        }
+    }
+    if subtype == "Type0" {
+        decoder.code_bytes = 2;
+    }
+    if let Some(encoding) = font.get("Encoding") {
+        let resolved = pdf.resolve(encoding)?;
+        if let Some(name) = resolved.as_name() {
+            if name == "Identity-H" || name == "Identity-V" {
+                decoder.code_bytes = 2;
+            }
+        }
+    }
+    if let Some(widths) = font.get("Widths").and_then(Obj::as_array) {
+        let first = font
+            .get("FirstChar")
+            .and_then(Obj::as_int)
+            .unwrap_or(0)
+            .clamp(0, 255) as u32;
+        for (index, width) in widths.iter().enumerate() {
+            if let Some(value) = width.as_real() {
+                decoder.widths.insert(first + index as u32, value);
+            }
+        }
+    }
+    if let Some(descendants) = font.get("DescendantFonts").and_then(Obj::as_array) {
+        if let Some(first) = descendants.first().cloned() {
+            if let Ok(descendant) = pdf.resolve(&first) {
+                if let Some(dict) = descendant.as_dict() {
+                    if let Some(w) = dict.get("W").and_then(Obj::as_array) {
+                        parse_cid_widths(w, &mut decoder);
+                    }
+                    if let Some(default) =
+                        dict.get("DW").and_then(Obj::as_real).filter(|v| *v > 0.0)
+                    {
+                        decoder.default_width = default;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(to_unicode) = font.get("ToUnicode").cloned() {
+        let resolved = pdf.resolve(&to_unicode)?;
+        if let Obj::Stream(stream) = resolved {
+            let data = pdf.decode_stream(&stream)?;
+            parse_cmap(&data, &mut decoder)?;
+        }
+    }
+    if decoder.map.is_empty() && subtype == "Type0" {
+        // Composite fonts without a CMap cannot be mapped to Unicode. The
+        // caller reports the resulting U+FFFD count as an explicit loss.
+        decoder.code_bytes = 2;
+    }
+    Ok(decoder)
+}
+
+// ── Content streams ─────────────────────────────────────────────────────────
+
+enum Item {
+    Obj(Obj),
+    Op(String),
+}
+
+struct Content<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> Content<'a> {
+    fn new(b: &'a [u8]) -> Self {
+        Self { b, i: 0 }
+    }
+    fn next_item(&mut self) -> Option<Result<Item, Error>> {
+        loop {
+            while self.i < self.b.len() && is_ws(self.b[self.i]) {
+                self.i += 1;
+            }
+            if self.i >= self.b.len() {
+                return None;
+            }
+            if self.b[self.i] == b'%' {
+                while self.i < self.b.len() && !matches!(self.b[self.i], b'\r' | b'\n') {
+                    self.i += 1;
+                }
+                continue;
+            }
+            break;
+        }
+        let c = self.b[self.i];
+        if c.is_ascii_alphabetic() || matches!(c, b'\'' | b'"' | b'*') {
+            let start = self.i;
+            while self.i < self.b.len() {
+                let c = self.b[self.i];
+                if c.is_ascii_alphanumeric() || matches!(c, b'*' | b'\'' | b'"') {
+                    self.i += 1;
+                } else {
+                    break;
+                }
+            }
+            let text = std::str::from_utf8(&self.b[start..self.i])
+                .unwrap_or("")
+                .to_owned();
+            return Some(Ok(Item::Op(text)));
+        }
+        let mut lx = Lexer {
+            b: self.b,
+            i: self.i,
+            nodes: 0,
+        };
+        let obj = match lx.object(0) {
+            Ok(obj) => obj,
+            Err(e) => return Some(Err(e)),
+        };
+        self.i = lx.i;
+        Some(Ok(Item::Obj(obj)))
+    }
+}
+
+#[derive(Default)]
+struct PageText {
+    text: String,
+    undecodable: usize,
+    /// A geometric gap was seen, but whether it is a word space depends on the
+    /// characters on both sides, which is only known once the next run shows.
+    pending_space: bool,
+}
+
+/// Characters that never have a word space inserted between them in CJK
+/// typesetting, including full-width punctuation.
+fn is_cjk_ish(c: char) -> bool {
+    let code = c as u32;
+    (0x2e80..=0x9fff).contains(&code)
+        || (0x3000..=0x303f).contains(&code)
+        || (0xff00..=0xffef).contains(&code)
+        || (0x2018..=0x201f).contains(&code)
+        || (0xfe30..=0xfe4f).contains(&code)
+}
+
+fn push_space(page: &mut PageText) {
+    if !page.text.is_empty() && !page.text.ends_with(' ') && !page.text.ends_with('\n') {
+        page.pending_space = true;
+    }
+}
+fn push_newline(page: &mut PageText) {
+    page.pending_space = false;
+    while page.text.ends_with(' ') {
+        page.text.pop();
+    }
+    if !page.text.is_empty() && !page.text.ends_with('\n') {
+        page.text.push('\n');
+    }
+}
+
+/// Materialise a pending geometric gap as a word space unless both sides are
+/// CJK, where such a gap is letter tracking rather than a word boundary.
+fn flush_space(page: &mut PageText, next: &str) {
+    if !page.pending_space {
+        return;
+    }
+    page.pending_space = false;
+    let previous = page.text.chars().last();
+    let following = next.chars().next();
+    match (previous, following) {
+        (Some(a), Some(b)) if is_cjk_ish(a) && is_cjk_ish(b) => {}
+        (Some(_), Some(_)) => page.text.push(' '),
+        _ => {}
+    }
+}
+
+fn interpret_content(
+    data: &[u8],
+    fonts: &BTreeMap<String, FontDecoder>,
+    page: &mut PageText,
+) -> Result<(), Error> {
+    let mut c = Content::new(data);
+    let mut operands: Vec<Obj> = Vec::new();
+    let mut ops = 0usize;
+    let mut current_font: Option<String> = None;
+    let mut font_size = 0.0f64;
+    let mut leading = 0.0f64;
+    // Line matrix origin and the pen position after the last shown run, both
+    // in unscaled text space. Gaps are measured against the pen, not against
+    // the previous operator: producers that place each glyph with its own Td
+    // must not gain a space per glyph.
+    let mut line_x = 0.0f64;
+    let mut line_y = 0.0f64;
+    let mut pen_x = 0.0f64;
+    // Baseline of the run that produced the current page text. Blocks and
+    // runs share a baseline when only the font or span changes, so a new BT at
+    // the same y must not start a new line.
+    let mut cursor_y = f64::NAN;
+
+    while let Some(item) = c.next_item() {
+        ops += 1;
+        if ops > MAX_CONTENT_OPS {
+            return Err(budget("PDF content stream operator budget exceeded"));
+        }
+        if page.text.len() > MAX_OUTPUT_CHARS {
+            return Err(budget("Extracted PDF text exceeds character budget"));
+        }
+        match item? {
+            Item::Obj(obj) => {
+                if operands.len() >= 64 {
+                    operands.remove(0);
+                }
+                operands.push(obj);
+            }
+            Item::Op(op) => {
+                match op.as_str() {
+                    "BT" => {
+                        line_x = 0.0;
+                        line_y = 0.0;
+                        pen_x = 0.0;
+                    }
+                    // ET only closes the block: whether a new line starts is
+                    // decided by the next run's baseline, not by the operator.
+                    "ET" => {}
+                    "Tf" => {
+                        if let Some(Obj::Name(name)) = operands.iter().rev().nth(1) {
+                            current_font = Some(name.clone());
+                        }
+                        font_size = operands
+                            .iter()
+                            .next_back()
+                            .and_then(Obj::as_real)
+                            .unwrap_or(font_size);
+                    }
+                    "TL" => {
+                        leading = operands
+                            .iter()
+                            .next_back()
+                            .and_then(Obj::as_real)
+                            .unwrap_or(leading);
+                    }
+                    "Td" | "TD" => {
+                        let ty = operands
+                            .iter()
+                            .next_back()
+                            .and_then(Obj::as_real)
+                            .unwrap_or(0.0);
+                        let tx = operands
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .and_then(Obj::as_real)
+                            .unwrap_or(0.0);
+                        if op == "TD" {
+                            leading = -ty;
+                        }
+                        let scale = font_size.abs().max(1.0);
+                        let previous_pen = pen_x;
+                        line_x += tx;
+                        line_y += ty;
+                        if page.text.is_empty() {
+                            // First run: nothing to separate yet.
+                        } else if cursor_y.is_nan() || (line_y - cursor_y).abs() > scale * 0.5 {
+                            push_newline(page);
+                        } else if line_x - previous_pen > scale * 0.2 {
+                            push_space(page);
+                        }
+                        pen_x = line_x;
+                        cursor_y = line_y;
+                    }
+                    "T*" => {
+                        line_y -= leading;
+                        push_newline(page);
+                        pen_x = line_x;
+                        cursor_y = line_y;
+                    }
+                    "Tm" => {
+                        let a = operands
+                            .iter()
+                            .rev()
+                            .nth(4)
+                            .and_then(Obj::as_real)
+                            .unwrap_or(1.0);
+                        let x = operands
+                            .iter()
+                            .rev()
+                            .nth(2)
+                            .and_then(Obj::as_real)
+                            .unwrap_or(0.0);
+                        let y = operands
+                            .iter()
+                            .next_back()
+                            .and_then(Obj::as_real)
+                            .unwrap_or(0.0);
+                        let scale = font_size.abs().max(1.0) * a.abs().max(0.01);
+                        let previous_pen = pen_x;
+                        if page.text.is_empty() {
+                        } else if cursor_y.is_nan() || (y - cursor_y).abs() > scale * 0.5 {
+                            push_newline(page);
+                        } else if x - previous_pen > scale * 0.2 {
+                            push_space(page);
+                        }
+                        line_x = x;
+                        line_y = y;
+                        pen_x = x;
+                        cursor_y = y;
+                    }
+                    "Tj" | "'" | "\"" => {
+                        if op != "Tj" {
+                            line_y -= leading;
+                            push_newline(page);
+                            pen_x = line_x;
+                        }
+                        if let Some(Obj::Str(bytes)) = operands.last() {
+                            let decoder = current_font.as_ref().and_then(|f| fonts.get(f));
+                            let shown = show_decoded(decoder, page, bytes);
+                            pen_x += run_advance(decoder, bytes, font_size, &shown);
+                        }
+                    }
+                    "TJ" => {
+                        if let Some(Obj::Array(items)) = operands.last() {
+                            for item in items {
+                                match item {
+                                    Obj::Str(bytes) => {
+                                        let decoder =
+                                            current_font.as_ref().and_then(|f| fonts.get(f));
+                                        let shown = show_decoded(decoder, page, bytes);
+                                        pen_x += run_advance(decoder, bytes, font_size, &shown);
+                                    }
+                                    Obj::Int(v) => {
+                                        if *v < -200 {
+                                            push_space(page);
+                                        }
+                                        pen_x -= *v as f64 / 1000.0 * font_size;
+                                    }
+                                    Obj::Real(v) => {
+                                        if *v < -200.0 {
+                                            push_space(page);
+                                        }
+                                        pen_x -= *v / 1000.0 * font_size;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    "BI" => skip_inline_image(&mut c),
+                    _ => {}
+                }
+                operands.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Advance of a shown run. Fonts that declare `/Widths` (or CID `/W`) are
+/// measured from those tables; fonts that declare none fall back to a per
+/// character-class estimate so that full-width CJK glyphs are not mistaken for
+/// half-width Latin ones (which would inject a space at every CJK boundary).
+fn run_advance(decoder: Option<&FontDecoder>, bytes: &[u8], font_size: f64, shown: &str) -> f64 {
+    let per_mille = match decoder {
+        Some(font) if !font.widths.is_empty() => font.advance(bytes),
+        _ => shown
+            .chars()
+            .map(|c| {
+                let code = c as u32;
+                if code >= 0x2e80 {
+                    1000.0
+                } else if c == ' ' {
+                    278.0
+                } else {
+                    500.0
+                }
+            })
+            .sum(),
+    };
+    per_mille / 1000.0 * font_size
+}
+
+fn show_decoded(decoder: Option<&FontDecoder>, page: &mut PageText, bytes: &[u8]) -> String {
+    match decoder {
+        Some(d) => {
+            let (text, undecodable) = decode_with(d, bytes);
+            flush_space(page, &text);
+            page.text.push_str(&text);
+            page.undecodable += undecodable;
+            text
+        }
+        None => {
+            page.undecodable += bytes.len();
+            let text: String = bytes.iter().map(|b| win_ansi(*b)).collect();
+            flush_space(page, &text);
+            page.text.push_str(&text);
+            text
+        }
+    }
+}
+
+fn decode_with(d: &FontDecoder, bytes: &[u8]) -> (String, usize) {
+    let mut out = String::new();
+    let mut undecodable = 0usize;
+    if d.code_bytes <= 1 {
+        for &b in bytes {
+            match d.map.get(&u32::from(b)) {
+                Some(text) => out.push_str(text),
+                None => out.push(win_ansi(b)),
+            }
+        }
+        return (out, undecodable);
+    }
+    for pair in bytes.chunks(2) {
+        if pair.len() < 2 {
+            undecodable += 1;
+            out.push('\u{fffd}');
+            break;
+        }
+        let code = u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+        match d.map.get(&code) {
+            Some(text) => out.push_str(text),
+            None => {
+                undecodable += 1;
+                out.push('\u{fffd}');
+            }
+        }
+    }
+    (out, undecodable)
+}
+
+fn skip_inline_image(c: &mut Content) {
+    while c.i < c.b.len() {
+        if c.b[c.i] == b'I' && c.b.get(c.i + 1) == Some(&b'D') {
+            c.i += 2;
+            break;
+        }
+        c.i += 1;
+    }
+    while c.i + 1 < c.b.len() {
+        if c.b[c.i] == b'E'
+            && c.b[c.i + 1] == b'I'
+            && (c.i == 0 || is_ws(c.b[c.i - 1]))
+            && (c.i + 2 >= c.b.len() || is_ws(c.b[c.i + 2]))
+        {
+            c.i += 2;
+            return;
+        }
+        c.i += 1;
+    }
+    c.i = c.b.len();
+}
+
+// ── Page walk ───────────────────────────────────────────────────────────────
+
+struct PageRef {
+    dict: BTreeMap<String, Obj>,
+    resources: Option<BTreeMap<String, Obj>>,
+}
+
+fn collect_pages(
+    pdf: &mut Pdf,
+    node: Obj,
+    inherited: Option<BTreeMap<String, Obj>>,
+    out: &mut Vec<PageRef>,
+    depth: usize,
+) -> Result<(), Error> {
+    if depth > MAX_DEPTH {
+        return Err(budget("PDF page tree depth exceeded"));
+    }
+    if out.len() > MAX_PAGES {
+        return Err(budget("PDF page count exceeds budget"));
+    }
+    let resolved = pdf.resolve(&node)?;
+    let Some(dict) = resolved.as_dict().cloned() else {
+        return Ok(());
+    };
+    let kind = dict.get("Type").and_then(Obj::as_name).unwrap_or("");
+    let resources = pdf
+        .resolve_dict(&dict, "Resources")
+        .or_else(|| inherited.clone());
+    match kind {
+        "Page" => out.push(PageRef { dict, resources }),
+        "Pages" => {
+            let kids = dict.get("Kids").and_then(Obj::as_array).unwrap_or(&[]);
+            let kids = kids.to_vec();
+            for kid in kids {
+                collect_pages(pdf, kid, resources.clone(), out, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn page_text(pdf: &mut Pdf, page: &PageRef) -> Result<PageText, Error> {
+    let mut fonts: BTreeMap<String, FontDecoder> = BTreeMap::new();
+    if let Some(resources) = &page.resources {
+        if let Some(font_dict) = pdf.resolve_dict(resources, "Font") {
+            for (name, value) in font_dict {
+                let Ok(resolved) = pdf.resolve(&value) else {
+                    continue;
+                };
+                if let Some(dict) = resolved.as_dict() {
+                    if let Ok(decoder) = load_font(pdf, dict) {
+                        fonts.insert(name, decoder);
+                    }
+                }
+            }
+        }
+    }
+    let Some(contents) = page.dict.get("Contents") else {
+        return Ok(PageText::default());
+    };
+    let contents = contents.clone();
+    let resolved = pdf.resolve(&contents)?;
+    let mut data = Vec::new();
+    match resolved {
+        Obj::Stream(stream) => data = pdf.decode_stream(&stream)?,
+        Obj::Array(items) => {
+            for item in items {
+                let resolved = pdf.resolve(&item)?;
+                if let Obj::Stream(stream) = resolved {
+                    let part = pdf.decode_stream(&stream)?;
+                    data.extend_from_slice(&part);
+                    data.push(b'\n');
+                }
+                if data.len() > MAX_STREAM_BYTES {
+                    return Err(budget("Concatenated PDF content streams exceed budget"));
+                }
+            }
+        }
+        _ => {}
+    }
+    let mut page = PageText::default();
+    interpret_content(&data, &fonts, &mut page)?;
+    Ok(page)
+}
+
+fn normalize(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end();
+        let collapsed = {
+            let mut out = String::with_capacity(trimmed.len());
+            let mut space = false;
+            for ch in trimmed.chars() {
+                if ch == ' ' {
+                    if !space {
+                        out.push(' ');
+                    }
+                    space = true;
+                } else {
+                    out.push(ch);
+                    space = false;
+                }
+            }
+            out
+        };
+        lines.push(collapsed);
+    }
+    let mut out = String::new();
+    let mut blank = 0usize;
+    for line in lines {
+        if line.is_empty() {
+            blank += 1;
+            if blank > 1 || out.is_empty() {
+                continue;
+            }
+            out.push('\n');
+        } else {
+            blank = 0;
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    while out.ends_with('\n') {
+        out.pop();
+    }
+    out
+}
+
+// ── Public report types ─────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub page: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Document {
+    pub page_count: u32,
+    pub pages_with_text: u32,
+    /// `text_based` | `scanned` | `mixed`
+    pub pdf_type: &'static str,
+    pub needs_ocr: bool,
+    pub pages_needing_ocr: Vec<u32>,
+    pub undecodable_codes: usize,
+    pub reconstructed_xref: bool,
+    /// Pages joined by a blank line. Stored order, not reading order.
+    pub text: String,
+    pub pages: Vec<Page>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExtractionReport {
+    #[serde(flatten)]
+    pub report: Report,
+    pub document: Option<Document>,
+}
+
+fn fail(report: &mut Report, error: Error) {
+    report.status = "failed";
+    report.exit_code = error.exit_code;
+    report.diagnostics.push(Diagnostic {
+        code: error.code.into(),
+        message: error.message,
+    });
+}
+
+pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
+    extract_opened(policy, path, policy.open(path))
+}
+
+pub(crate) fn extract_opened(
+    policy: &Policy,
+    path: &Path,
+    file: Result<File, Error>,
+) -> ExtractionReport {
+    let start = Instant::now();
+    let mut report = Report::new(path);
+    report.engine = "fileforge-pdf-text";
+    report.fidelity = "stored_text_layer_approximate_reading_order";
+    let result = (|| {
+        let file = file?;
+        let size = file.metadata().map_err(Error::io)?.len();
+        report.input.size_bytes = Some(size);
+        let limit = policy.max_bytes.min(MAX_INPUT_BYTES);
+        if size > limit {
+            return Err(budget("PDF exceeds the text-extraction input byte budget"));
+        }
+        let mut bytes = Vec::new();
+        let read = file.take(limit + 1).read_to_end(&mut bytes);
+        report.input.bytes_probed = bytes.len();
+        read.map_err(Error::io)?;
+        if bytes.len() as u64 > limit {
+            return Err(budget("PDF exceeds the actual read byte budget"));
+        }
+        report.input.detected_format = Some(Format::Pdf);
+        report.input.pdf_header = pdf_header(&bytes);
+        report.input.evidence = Some("bounded_pdf_text_layer_parse");
+
+        let mut pdf = Pdf::load(bytes)?;
+        let root = pdf
+            .trailer
+            .get("Root")
+            .cloned()
+            .ok_or_else(|| invalid("PDF has no catalog reference"))?;
+        let catalog = pdf.resolve(&root)?;
+        let catalog = catalog
+            .as_dict()
+            .cloned()
+            .ok_or_else(|| invalid("PDF catalog is not a dictionary"))?;
+        let pages_ref = catalog
+            .get("Pages")
+            .cloned()
+            .ok_or_else(|| invalid("PDF catalog has no /Pages tree"))?;
+        let mut refs = Vec::new();
+        collect_pages(&mut pdf, pages_ref, None, &mut refs, 0)?;
+        if refs.is_empty() {
+            return Err(invalid("PDF page tree contains no pages"));
+        }
+
+        let mut pages = Vec::with_capacity(refs.len());
+        let mut needing_ocr = Vec::new();
+        let mut undecodable = 0usize;
+        let mut with_text = 0u32;
+        let mut joined = String::new();
+        for (index, page) in refs.iter().enumerate() {
+            let number = index as u32 + 1;
+            let extracted = page_text(&mut pdf, page)?;
+            let text = normalize(&extracted.text);
+            undecodable += extracted.undecodable;
+            if text.is_empty() {
+                needing_ocr.push(number);
+            } else {
+                with_text += 1;
+                if !joined.is_empty() {
+                    joined.push_str("\n\n");
+                }
+                joined.push_str(&text);
+            }
+            pages.push(Page { page: number, text });
+        }
+        let page_count = pages.len() as u32;
+        let pdf_type = if needing_ocr.is_empty() {
+            "text_based"
+        } else if with_text == 0 {
+            "scanned"
+        } else {
+            "mixed"
+        };
+        if undecodable > 0 {
+            report.fidelity = "lossy_partial_content";
+            report.warnings.push(Diagnostic {
+                code: "pdf_text_undecodable".into(),
+                message: format!(
+                    "{undecodable} glyph code(s) had no Unicode mapping (identity CID fonts without /ToUnicode) and were emitted as U+FFFD. Text is partial, not a faithful transcription."
+                ),
+            });
+        }
+        if pdf.reconstructed {
+            report.warnings.push(Diagnostic {
+                code: "pdf_xref_reconstructed".into(),
+                message: "The cross-reference table was unusable and object offsets were recovered by scanning; page order follows recovered objects.".into(),
+            });
+        }
+        if page_count > 0 && with_text < page_count {
+            report.warnings.push(Diagnostic {
+                code: "pdf_pages_need_ocr".into(),
+                message: format!(
+                    "{} of {page_count} page(s) contain no text-showing operators; those pages need OCR and are reported in pages_needing_ocr rather than returned as empty text.",
+                    needing_ocr.len()
+                ),
+            });
+        }
+        Ok(Document {
+            page_count,
+            pages_with_text: with_text,
+            pdf_type,
+            needs_ocr: with_text == 0,
+            pages_needing_ocr: needing_ocr,
+            undecodable_codes: undecodable,
+            reconstructed_xref: pdf.reconstructed,
+            text: joined,
+            pages,
+        })
+    })();
+    match result {
+        Ok(document) => {
+            report.status = "success";
+            report.exit_code = 0;
+            report.duration_ms = start.elapsed().as_millis();
+            ExtractionReport {
+                report,
+                document: Some(document),
+            }
+        }
+        Err(error) => {
+            fail(&mut report, error);
+            report.duration_ms = start.elapsed().as_millis();
+            ExtractionReport {
+                report,
+                document: None,
+            }
+        }
+    }
+}
+
+fn pdf_header(bytes: &[u8]) -> Option<crate::pdf::HeaderEvidence> {
+    crate::pdf::header_evidence(&bytes[..bytes.len().min(16)])
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a minimal but structurally valid PDF with a classic xref table.
+    fn synth(objects: &[&str], root: u32) -> Vec<u8> {
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (index, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", index + 1));
+        }
+        let xref = out.len();
+        out.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+        out.push_str("0000000000 65535 f \n");
+        for offset in &offsets {
+            out.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        out.push_str(&format!(
+            "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        ));
+        out.into_bytes()
+    }
+
+    fn simple_pdf(show: &str) -> Vec<u8> {
+        let content = format!("BT /F1 12 Tf 72 720 Td ({show}) Tj ET");
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                content
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_string()];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        synth(&refs, 1)
+    }
+
+    fn extract_bytes(bytes: Vec<u8>) -> ExtractionReport {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.pdf"), &bytes).unwrap();
+        let policy = Policy::new(dir.path(), 64 * 1024 * 1024).unwrap();
+        extract(&policy, Path::new("a.pdf"))
+    }
+
+    #[test]
+    fn extracts_simple_win_ansi_text() {
+        let report = extract_bytes(simple_pdf("Hello Forge"));
+        assert_eq!(
+            report.report.exit_code, 0,
+            "{:?}",
+            report.report.diagnostics
+        );
+        let document = report.document.unwrap();
+        assert_eq!(document.page_count, 1);
+        assert_eq!(document.text, "Hello Forge");
+        assert_eq!(document.pdf_type, "text_based");
+        assert!(!document.needs_ocr);
+    }
+
+    #[test]
+    fn page_without_text_is_flagged_for_ocr() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_string(),
+            "<< /Length 4 >>\nstream\nq Q\nendstream".to_string(),
+        ];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let report = extract_bytes(synth(&refs, 1));
+        assert_eq!(report.report.exit_code, 0);
+        let document = report.document.unwrap();
+        assert!(document.needs_ocr);
+        assert_eq!(document.pdf_type, "scanned");
+        assert_eq!(document.pages_needing_ocr, vec![1]);
+    }
+
+    #[test]
+    fn encrypted_documents_are_rejected_not_decrypted() {
+        let mut bytes = simple_pdf("secret");
+        let text = String::from_utf8_lossy(&bytes).replace(
+            "/Root 1 0 R",
+            "/Root 1 0 R /Encrypt << /Filter /Standard /V 2 >>",
+        );
+        bytes = text.into_bytes();
+        // startxref offsets shift; reconstruction must still find the trailer.
+        let report = extract_bytes(bytes);
+        assert_eq!(report.report.exit_code, 3);
+        assert_eq!(report.report.diagnostics[0].code, "encrypted_pdf");
+    }
+
+    #[test]
+    fn non_pdf_container_is_not_guessed() {
+        let report = extract_bytes(b"PK\x03\x04 not a pdf".to_vec());
+        assert_eq!(report.report.exit_code, 3);
+        assert_eq!(
+            report.report.diagnostics[0].code,
+            "ooxml_container_mismatch"
+        );
+    }
+
+    #[test]
+    fn to_unicode_cmap_maps_two_byte_codes() {
+        let cmap = "/CIDInit /ProcSet findresource begin\nbegincmap\n\
+                    1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
+                    2 beginbfchar <0001> <4E2D> <0002> <6587> endbfchar\n\
+                    endcmap\nend\n";
+        let content = "BT /F1 12 Tf 72 720 Td <00010002> Tj ET";
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                content
+            ),
+            "<< /Type /Font /Subtype /Type0 /BaseFont /SimSun /Encoding /Identity-H /ToUnicode 6 0 R >>"
+                .to_string(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", cmap.len(), cmap)];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let report = extract_bytes(synth(&refs, 1));
+        assert_eq!(
+            report.report.exit_code, 0,
+            "{:?}",
+            report.report.diagnostics
+        );
+        assert_eq!(report.document.unwrap().text, "中文");
+    }
+
+    #[test]
+    fn tj_array_gaps_become_spaces() {
+        let content = "BT /F1 12 Tf 72 720 Td [(Hello) -400 (World)] TJ ET";
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                content
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let report = extract_bytes(synth(&refs, 1));
+        assert_eq!(report.document.unwrap().text, "Hello World");
+    }
+
+    #[test]
+    fn object_stream_and_xref_stream_are_read() {
+        // Object 1 (catalog) and 2 (pages) live inside object stream 4.
+        let object_one = "<< /Type /Catalog /Pages 2 0 R >>";
+        let object_two = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+        let members = format!("{object_one} {object_two}");
+        let first = format!("1 0 2 {} ", object_one.len() + 1);
+        let objstm_data = format!("{first}{members}");
+        let content = "BT /F1 9 Tf 10 10 Td (Compressed) Tj ET";
+        let mut out = String::from("%PDF-1.7\n");
+        let obj3 = out.len();
+        out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>\nendobj\n");
+        let obj4 = out.len();
+        out.push_str(&format!(
+            "4 0 obj\n<< /Type /ObjStm /N 2 /First {} /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+            first.len(),
+            objstm_data.len(),
+            objstm_data
+        ));
+        let obj5 = out.len();
+        out.push_str(&format!(
+            "5 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+            content.len(),
+            content
+        ));
+        let xref_at = out.len();
+        // xref stream: W [1 4 2]; entries 0..5.
+        let mut rows: Vec<u8> = Vec::new();
+        let mut row = |kind: u8, field2: u32, field3: u16| {
+            rows.push(kind);
+            rows.extend_from_slice(&field2.to_be_bytes());
+            rows.extend_from_slice(&field3.to_be_bytes());
+        };
+        row(0, 0, 0xffff);
+        row(2, 4, 0);
+        row(2, 4, 1);
+        row(1, obj3 as u32, 0);
+        row(1, obj4 as u32, 0);
+        row(1, obj5 as u32, 0);
+        out.push_str(&format!(
+            "6 0 obj\n<< /Type /XRef /Size 7 /W [1 4 2] /Root 1 0 R /Length {} >>\nstream\n",
+            rows.len()
+        ));
+        let mut bytes = out.into_bytes();
+        bytes.extend_from_slice(&rows);
+        bytes.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{xref_at}\n%%EOF\n").as_bytes(),
+        );
+        let report = extract_bytes(bytes);
+        assert_eq!(
+            report.report.exit_code, 0,
+            "{:?}",
+            report.report.diagnostics
+        );
+        assert_eq!(report.document.unwrap().text, "Compressed");
+    }
+
+    #[test]
+    fn predictor_rows_are_reconstructed() {
+        // Filter type 2 (Up) with a single column of one byte.
+        let data = [2u8, 5, 2, 3];
+        let out = png_unpredict(&data, 1, 1, 8).unwrap();
+        assert_eq!(out, vec![5, 8]);
+    }
+
+    #[test]
+    fn normalization_collapses_runs_and_trailing_blank_lines() {
+        assert_eq!(normalize("a   b\n\n\nc\n"), "a b\n\nc");
+    }
+}

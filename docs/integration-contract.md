@@ -63,12 +63,56 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 | CSV / TSV / 纯 UTF-8 文本 | 支持，需显式指定格式 |
 | Markdown | 只按 UTF-8 纯文本读取，不解析 Markdown 语义 |
 | PNG / JPEG / WebP | 仅 `image` 子命令处理已有位图（需 feature） |
-| PDF | 只有 `%PDF-` 头部证据；`text_extraction:false`、`rendering:false` |
-| 旧 `.doc` / `.xls` / `.ppt`（OLE2） | 不支持读取或转换 |
-| ODF / RTF / EPUB / 加密包 / OOXML Strict | 不支持 |
+| PDF | 支持**文本层**提取（页级文本、页数、`pdf_type`、`needs_ocr`）；**没有渲染、OCR、版面重建** |
+| 旧 `.doc` / `.xls` / `.ppt`（OLE2） | 支持存储文本/单元格/幻灯片文本；无版式、样式、宏、OLE 对象 |
+| ODT / ODS / ODP | 支持 `content.xml` 正文；无版式、样式、公式求值、绘图 |
+| RTF | 支持正文文本；无字体、表格结构、字段求值、嵌入对象 |
+| EPUB | 支持按 spine 顺序读取正文；无样式、图片、渲染 |
+| 加密 PDF / 加密 ODF / 受保护 OOXML / OOXML Strict | 拒绝，不尝试解密（`encrypted_document` / `encrypted_pdf` 等） |
 
 扩展名不决定容器。伪装成 `.xlsx` 的非 ZIP 文件会得到 `ooxml_container_mismatch`（exit 3），
-而不是被当成表格读取。详见[格式能力矩阵](format-matrix.md)。
+而不是被当成表格读取。伪装成 `.docx` 的 OLE2 文件会走旧版 Office 读取路径，而不是被拒绝。
+详见[格式能力矩阵](format-matrix.md)与[存储文本读取契约](stored-text-extraction.md)。
+
+### 用 `document` 一次读完，而不是自己拼格式判断
+
+`document <input> [--to text]` 是面向「我只要文本」的调用方的入口：它先探测容器，再路由到
+拥有该格式的读取器，并以统一信封返回。字段名对齐下游 `ExtractResult` 习惯：
+
+```json
+{
+  "status": "success",
+  "format": "odt",
+  "source": "stored_odf_text",
+  "text": "…",
+  "text_chars": 512,
+  "sections": [{"name": "Body", "text": "…"}],
+  "pages": null,
+  "needs_ocr": false,
+  "pdf_type": null,
+  "pages_needing_ocr": [],
+  "engine": "fileforge-odf",
+  "fidelity": "stored_text_only_no_layout",
+  "input": {"detected_format": "odf", "...": "..."},
+  "diagnostics": [],
+  "warnings": [],
+  "exit_code": 0
+}
+```
+
+- `format` 是**读取到的具体家族**（`odt`/`ods`/`odp`/`doc`/`xls`/`ppt`/…），
+  `input.detected_format` 是**探测能证明的容器**（`odf`/`ole2`/`ooxml_word`/…）。两者不同是正常的：
+  容器层无法区分 ODF 三兄弟，只有读出 `content.xml` 才知道是哪一个。
+- `pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr` **只有 PDF 有值**，其余全部为 `null`/`false`/`[]`，
+  不会用「页数未知但看起来像 1」这类猜测填充。
+- `source` 说明文本从哪条路径来（`pdf_text_layer`、`stored_legacy_text`、`stored_odf_text`、
+  `stored_rtf_text`、`stored_epub_text`、`stored_body_text`、`stored_cell_values`、
+  `stored_slide_text`、`decoded_utf8_text`）。**没有 `ocr`、没有 `cloud` 取值**。
+- `--to text` 输出原始 UTF-8 文本；其余情况输出报告。Markdown 不是读取目标（`--to md` → exit 2），
+  需要 Markdown 请走 `convert`。
+
+`document` 覆盖全部可读格式，但**不改变**任何单格式的预算、校验与拒绝规则；它只是把选择权从
+调用方移到探测结果。批量场景仍应使用 `batch`，并检查 `skipped`。
 
 ## 五、文件发布与 Windows 行为
 
