@@ -65,4 +65,27 @@ OfficeCLI 所读清单的 repository 字段指向不同地址，与实际 RainLi
 - 正式引入前生成锁定依赖树/SBOM、完整第三方 notices，逐个核对非标准/未知许可证与 git/vendor 来源；字体要检查再分发和 PDF 嵌入许可。当前没有完成全传递依赖、RustSec、恶意文件或供应链审计。
 - 每个拟支持平台验证 clean build、选定 MSRV 与实际运行；离线运行测试必须断网，构建时下载与运行时联网分开声明。
 
+<a id="设计借鉴非运行依赖"></a>
+
+## 六、设计借鉴（非运行依赖）
+
+2026-11-09 的真实语料兼容改造参考了同机 `../MiWork` 工程与上述上游的**设计**，
+没有复制代码、没有新增 crate 依赖、没有把任何候选接入运行链路：
+
+| 来源 | 位置 | 借鉴内容 | FileForge 落地 |
+| --- | --- | --- | --- |
+| MiWork | `crates/miwork-types/src/artifacts.rs` | `is_office_lock_sidecar()` 的 `~$` / `.~$` / `.~lock.` / `~wrl` / `.~中文.docx` 识别 | `crates/fileforge-core/src/file_filter.rs` 的锁文件规则 |
+| MiWork | `crates/miwork-kb-graph/src/ignore.rs` | 临时后缀与系统元数据文件清单 | 同一模块的 `TEMP_SUFFIXES` / `SYSTEM_NAMES` |
+| MiWork / AnyDoc | `crates/anydoc/src/package/limits.rs` | 单 entry / 总解压 / entry 数 / XML 深度与节点分别设限 | `ooxml_compat.rs` 的有界上限；XML 深度与节点仍由 `xlsx::xml()` 控制 |
+| MiWork | `crates/miwork-agent-runtime/src/ooxml_zip.rs` | 包内 XML 部件重写的思路 | 只在**内存中的 XML part** 归一化，源文件与 ZIP 字节不变 |
+| 本文件第二节候选 | AnyDoc / office_oxide / officekit | 「包准入 → 必需部件校验 → 扩展处理」分层 | 保持分层，不把扩展处理混入解析器白名单 |
+
+这次改造解决的是「严格子集对真实元数据整体失败」，不是引入通用转换引擎；
+因此 [ADR-0001](decisions/ADR-0001-dependency-selection.md) 的「不静默 fallback」仍然成立：
+所有省略都进入 `report.losses` 并降级 `fidelity`，`strict` 仍是 library 默认。
+完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
+
+本节不是对 MiWork 的兼容性认证、许可证审查或代码溯源证明；MiWork 是本地参考工程，
+不在 FileForge 的依赖图中。
+
 最终决策见 [ADR-0001](decisions/ADR-0001-dependency-selection.md)。

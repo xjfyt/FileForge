@@ -2,6 +2,8 @@
 
 `extract <input> --format docx` 显式读取受限 Transitional DOCX 的**已存储正文文字**，按 XML 顺序返回段落和简单矩形表格。它不是 Word 可见文本提取、布局渲染、完整 DOCX 转换或 OOXML 验证器；扩展名不参与选择，`inspect` 的 Word 家族候选也不调用此提取器。
 
+**准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略不含正文的扩展/元数据（`w:pPr/w:rPr`、`extLst`、`tblPrEx` 等），并把 VML/DrawingML 文本框文字线性化为 `w:t`；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。含正文的未知结构仍整体失败。`--ooxml-compatibility strict` 保持本文其余部分描述的历史严格子集。另默认排除 `~$` 等临时/锁文件。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
+
 **结构性文本检查收紧。** 本格式原有结构检查位置只允许 XML 空白（空格、TAB、CR、LF），裸 NBSP、U+2028 等非 XML 空白，包括实体/CDATA 写法，返回 `invalid_docx`，不再静默丢弃。此范围包括已检查的正文、已启用的页眉页脚、表格、受支持声明和关系容器；未选内容也在原有完整输入检查范围内。这是对旧版错误接纳输入的兼容性收紧，旧版成功不证明结构有效。实际 `w:t` 文字与属性值仍按原规则保留，XML 空白仍可用于格式化。既有子元素白名单、预算和其他格式的行为不变；原先仅做 XML 解析的辅助部件不会因此新增语义检查，也不构成完整 schema 验证。
 
 ```sh

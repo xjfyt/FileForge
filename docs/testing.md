@@ -45,6 +45,13 @@ Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction
 - `crates/fileforge-cli/tests/cli.rs`
 - `crates/fileforge-core/src/windows.rs` 中的 Windows 专用测试
 - `crates/fileforge-core/src/container.rs` 中的容器测试
+- `crates/fileforge-core/src/file_filter.rs`、`ooxml_compat.rs`：锁文件/临时文件识别、显式兼容策略的结构保护、文本框线性化与预算边界
+- `crates/fileforge-cli/tests/ooxml_compat.rs`：6 个契约用例，覆盖 strict/lossy 对照、`losses`/`fidelity`、VML 文本框保留、坐标数字不算正文、单文件与 batch 的临时文件排除、`--include-transient`、非 ZIP 容器分类、两种策略下的 `--max-bytes` 安全预算、`capabilities` 声明
+
+`crates/fileforge-cli/tests/docx.rs` 与 `pptx.rs` 的 `run()` 辅助函数显式传入
+`--ooxml-compatibility strict`：这两套用例锁定历史 fail-closed 子集，不能因 CLI 默认
+改为 `lossy` 而悄悄改变断言。新增默认策略的断言集中放在 `ooxml_compat.rs`，见
+[兼容策略契约](ooxml-compatibility.md#验收)。
 
 <a id="可选-sha-256-检查"></a>
 

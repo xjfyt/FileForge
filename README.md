@@ -28,6 +28,8 @@
 
 - 显式提取 PPTX 本地段落、简单表格及声明为 PNG/JPEG 的内部图片引用（不验证图片载荷、不解码/导出/OCR），按 presentation 关系顺序保留空白/隐藏页；不合并母版/版式文字，不解析可见性/继承，不渲染，局部不支持内容整体失败；`--slides 1,3-5` 可在完整解析后按源序号筛选（不是隐私/预算边界），`--to text` 可选 raw/JSON 或实验性不覆盖文件输出，保留固定页/图片标记并提供精确内容 SHA-256。
 
+- **真实 Office 语料兼容策略**：`--ooxml-compatibility <strict|lossy>`（CLI 默认 `lossy`，library 默认 `strict`）。lossy 只省略已声明且不含正文文本的扩展/元数据与惰性外部关系，逐项写入 `report.losses`、降级 `fidelity=lossy_partial_content`；含正文的未知结构仍整体失败，安全检查一律不放宽。另默认按叶子文件名自动排除 `~$`、`.~`、`.tmp/.part/.swp`、`Thumbs.db` 等临时/锁文件：单文件返回 `transient_file_excluded`，`batch` 写入 `skipped`，`--include-transient` 可显式关闭。全程不移动、改名或删除文件。详见[兼容策略契约](docs/ooxml-compatibility.md)。
+
 - 可选 `image-processing` 提供有界静态 PNG/JPEG/WebP 处理子集，包括受限 PNG 变换及显式图片转码；`native-webp` 额外启用原生 WebP 编码并隐含 `image-processing`。这不是音视频解码、动画处理或任意图片格式支持，具体色型、metadata、尺寸与损失边界见[图片工作流](skills/fileforge/references/images.md)。
 - **默认构建不启用 `image-processing`、`native-webp` 或 `mcp`。** 普通图片前缀探测不等于启用图片解码；可选 MCP 是另行启用的八工具、不写文件子集，不开放图片处理。MCP 检测到请求已取消时可在工作启动前拒绝执行，SDK 会抑制已取消请求的响应；已开始的同步核心工作仍继续，占用 worker 配额直到完成，不是硬取消或硬超时。见[构建方式](#快速开始)与[MCP 合同](docs/mcp-stdio.md)。
 
@@ -140,7 +142,9 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ta
 | `convert <input> --format pptx --to md [--slides 1,3-5]` | 源页序围栏段落、转义 GFM 表格、固定图片占位；支持同参数 `verify` | 包含隐藏/空白页；非视觉还原、不净化提示注入；[契约](docs/pptx-extraction.md#pptx--保守-markdown-文本子集) |
 | `convert <input> --format docx --to html` | 正文段落与简单表格到离线独立 HTML；支持同路线 `verify` | 全部文本转义，无活动外链或嵌入，不恢复分页/样式/编号；[契约](docs/docx-extraction.md#docx--独立离线-html) |
 | `verify <input> --format <format> --to <format> --against <artifact>` | 只读重生成受支持路线并逐字节核对已有文件，不发布产物 | 19 个源/目标组合及路线选项见[合同](docs/architecture.md#十五确定性转换产物核对)；XLSX 明确选表或仅对 HTML/MD 显式 all-sheets；不是语义/视觉/Office 验证 |
-| `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描 |
+| `batch <inputs...> --jobs <n>` | 批量探测 | 1–1024 个显式输入，1–32 个请求工作线程；不递归扫描；临时/锁文件进入 `skipped` |
+| 全局 `--ooxml-compatibility <strict\|lossy>` | 切换 OOXML 准入策略 | CLI 默认 `lossy`；`strict` 保持历史 fail-closed 子集；[契约](docs/ooxml-compatibility.md#策略对照) |
+| 全局 `--include-transient` | 关闭临时/锁文件自动排除 | 默认排除；显式放行后仍走正常内容检查；[契约](docs/ooxml-compatibility.md#临时文件) |
 
 未指定输出文件时，`convert` 普通模式的 stdout 只有完整转换内容，处理失败时保持为空，诊断写 stderr。`--json` 模式正常输出一份 JSON 文档到 stdout；应用错误也以 JSON 报告。`--help`/`--version` 仍为文本。无法写 stdout 时，只能向 stderr 输出错误并退出 `1`，不能保证有完整 JSON。普通文本模式仅供阅读，自动化应解析 JSON。
 
@@ -149,12 +153,12 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ta
 | `0` | 探测、子集提取、支持的转换/规划、verify 字节相等或能力/格式查询成功；探测成功不表示文件有效 |
 | `1` | I/O 或内部错误；全失败 batch 中存在非安全错误 |
 | `2` | 参数、批量边界或提取语法错误 |
-| `3` | 输入探测成功，但没有显式支持的转换路线；或 CSV/TSV 输入不是有效 UTF-8、XLSX/DOCX 特性不受支持 |
-| `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝 |
+| `3` | 输入探测成功，但没有显式支持的转换路线；或 CSV/TSV 输入不是有效 UTF-8、OOXML 特性不受支持、临时/锁文件被排除（`transient_file_excluded`）、扩展名与容器不符（`ooxml_container_mismatch`） |
+| `4` | 安全策略拒绝，包括提取预算超限、不支持/含歧义/超预算的 ZIP 元数据；或 batch 全部为安全拒绝（兼容策略不放宽此项） |
 | `5` | batch 部分成功、部分失败 |
 | `6` | verify 完整比较后字节不匹配；不是读取/解析/预算失败 |
 
-提取输入上限为 `min(--max-bytes, 4 MiB)`，CLI 序列化 JSON（含最终换行）上限为 16 MiB。语法或预算失败不返回部分表格/工作簿/文档；完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)、[XLSX 子集提取](docs/xlsx-extraction.md)和[DOCX 正文子集提取](docs/docx-extraction.md)。
+OOXML 提取输入上限为 `min(--max-bytes, 4 MiB)`（`strict`）或 `min(--max-bytes, 64 MiB)`（`lossy`，CLI 默认）；`--max-bytes` 只降低不提高。CLI 序列化 JSON（含最终换行）上限为 16 MiB。`strict` 下语法或预算失败不返回部分表格/工作簿/文档；`lossy` 成功时是**显式声明的部分内容**（`fidelity=lossy_partial_content` + `losses`），不是完整还原，含正文文本的未知结构仍整体失败。完整解析不保证 stdout 写入原子性。方言、编码、报告和数据保留规则见[CSV/TSV 提取](docs/delimited-extraction.md)、[XLSX 子集提取](docs/xlsx-extraction.md)、[DOCX 正文子集提取](docs/docx-extraction.md)与[OOXML 兼容策略](docs/ooxml-compatibility.md)。
 
 批量结果中的每项有独立退出码，整体退出码不可代替逐项判断。JSON 路径可能是 UTF-8 字符串或操作系统相关的原始路径编码对象，不能假定始终为字符串；当前 schema 为发布前契约。详情见[架构与报告契约](docs/architecture.md)。
 
@@ -205,6 +209,8 @@ cargo test --workspace --locked
 - [DOCX 存储正文、Markdown 与限制](docs/docx-extraction.md)
 - [PPTX 本地文本、页序与省略范围](docs/pptx-extraction.md)
 - [ZIP/OOXML 预算、限制与 smoke 示例](docs/container-inspection.md)
+- [OOXML 兼容策略、损失契约与临时文件排除](docs/ooxml-compatibility.md)
+- [上游选型审计](docs/upstreams.md)
 - [风险与安全边界](docs/risks.md)
 - [测试与验收](docs/testing.md)
 - [六目标原生产物与最低系统验证](docs/six-target-build.md)

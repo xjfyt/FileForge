@@ -42,3 +42,20 @@ POC 中 AnyDoc/office_oxide 的内容提取可用性初步成立；libreoffice-p
 短期功能少于宣传式全格式转换器，但避免把数据丢失隐藏在成功响应中。内容提取可以先行，版式渲染继续独立研发/选型。维护多个窄 adapter 会增加测试成本，却允许替换上游而不改变 CLI 报告契约。
 
 本 ADR 不宣称已经通过许可证全量扫描、跨平台 CI、MSRV 实测或生产语料验收。更换候选版本、启用网络/OCR、引入外部进程、扩大格式或保真等级时需重新记录证据和决策。
+
+<a id="兼容策略补充"></a>
+
+## 五、补充（2026-11-09）：显式兼容策略不改变本决策
+
+真实语料验收发现严格子集对 Office/WPS 附带的非正文元数据整体失败。新增的
+`--ooxml-compatibility lossy` **不是**新的转换引擎，也**不是**静默 fallback：
+
+- 不新增运行依赖，不引入外部进程、网络、OCR 或渲染。
+- 只省略已声明且不含正文文本的结构；含正文的未知结构仍整体失败。
+- 每一类省略进入 `report.losses`，成功结果降级为 `fidelity=lossy_partial_content`
+  并附 `ooxml_compatibility_policy` 警告；外部关系目标从不 fetch。
+- ZIP 元数据、CRC、宏/VBA、路径越界、XML 与输入预算等安全检查不放宽。
+- library `Policy::new()` 仍默认 `strict`；CLI 默认值改变属于显式、可关闭的准入策略。
+
+因此本 ADR 第 1、3、6 条继续有效。契约与借鉴来源见
+[OOXML 兼容策略](../ooxml-compatibility.md) 与 [上游审计 §六](../upstreams.md#设计借鉴非运行依赖)。

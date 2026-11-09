@@ -4,6 +4,8 @@
 
 另有独立的[XLSX → CSV/TSV/HTML 转换命令](xlsx-table-conversion.md)，要求选定一张表并生成有界矩形，使用缓存而非公式。本文 `extract` 的稀疏输出与预算保持不变。
 
+**准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略不含单元格文本的扩展/元数据与悬挂的显示样式元数据，并把外部超链接关系保留为惰性目标；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。输入不以 ZIP 本地头开始时返回 `ooxml_container_mismatch`（扩展名不决定容器）。`--ooxml-compatibility strict` 保持历史严格子集。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
+
 <a id="使用与报告"></a>
 
 ## 一、使用与报告

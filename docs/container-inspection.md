@@ -4,6 +4,8 @@
 
 本文仅描述 `inspect`。显式 `extract --format xlsx|docx|pptx` 会另外执行有界解压、CRC 与所需 XML/关系检查，但仍不是完整 OOXML 验证，见[XLSX 提取契约](xlsx-extraction.md)、[DOCX 提取契约](docx-extraction.md)和[PPTX 提取契约](pptx-extraction.md)。
 
+提取器的**准入策略**与本文的 ZIP 元数据检查是两层：CLI 默认 `--ooxml-compatibility lossy` 只在通过本层安全准入后，对内存中的 XML part 做显式声明的归一化；它不放松本文的中央目录、本地头、预算、CRC、宏/VBA、路径越界等任何检查。输入不以 `PK\x03\x04` 开始时，提取器直接返回 `ooxml_container_mismatch`，而不是把它当作「ZIP 元数据被安全拒绝」。另默认按叶子文件名排除 `~$`/临时系统文件。详见 [OOXML 兼容策略](ooxml-compatibility.md)。
+
 `inspect --sha256` 在上述检查成功后额外读取完整原始容器字节计算 SHA-256；这不是载荷 CRC 或 XML 验证，哈希 I/O 也不计入下列元数据读取预算。详见[哈希边界](architecture.md#三可选完整输入-sha-256)。
 
 <a id="三个家族候选"></a>
