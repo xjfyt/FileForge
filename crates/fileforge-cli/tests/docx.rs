@@ -1,9 +1,14 @@
 #![cfg(any(unix, windows))]
 use std::process::{Command, Output};
 fn run(root: &std::path::Path, args: &[&str]) -> Output {
+    // This suite pins the historical fail-closed DOCX subset. The CLI default
+    // is the explicitly-declared `lossy` policy, so opt back into `strict`
+    // here; lossy behaviour has its own dedicated tests below.
     Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .arg("--root")
         .arg(root)
+        .arg("--ooxml-compatibility")
+        .arg("strict")
         .args(args)
         .output()
         .unwrap()

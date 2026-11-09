@@ -3,8 +3,10 @@ mod file_output;
 mod image_cli;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fileforge_core::delimited::{self, Delimiter};
+use fileforge_core::ooxml_compat::{OoxmlCompatibility, MAX_COMPAT_INPUT_BYTES};
 use fileforge_core::{
-    batch, inspect_with_options, plan, InspectOptions, Policy, DEFAULT_MAX_BYTES, SCHEMA_VERSION,
+    batch_with_policy, inspect_with_options, plan, BatchOptions, InspectOptions, Policy,
+    PolicyOptions, DEFAULT_MAX_BYTES, SCHEMA_VERSION,
 };
 use fileforge_core::{
     delimited_markdown, delimited_table, docx, docx_html, html, plain_text, pptx, pptx_html,
@@ -34,13 +36,39 @@ struct Cli {
     #[arg(skip)]
     root_explicit: bool,
     /// Maximum bytes per input file, including both verify source and --against artifact.
-    /// Full extraction/conversion source has a 4 MiB cap; verify artifacts also have a 16 MiB cap.
-    /// read-text windows have no separate file-size cap; explicit increases allow local reads of larger files.
+    /// OOXML extraction uses min(--max-bytes, 4 MiB) in strict mode and min(--max-bytes, 64 MiB) in lossy mode.
+    /// Verify artifacts also have a 16 MiB cap; read-text windows have no separate file-size cap.
     /// The read-text source buffer remains at most 1 MiB+3 bytes regardless of file size; reports are separately bounded.
     #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, value_parser = clap::value_parser!(u64).range(1..))]
     max_bytes: u64,
+    /// OOXML admission policy. `strict` keeps the historical fail-closed subset;
+    /// `lossy` omits declared non-text metadata, records every omission in
+    /// report.losses and downgrades fidelity. Security checks are never relaxed.
+    #[arg(long, global = true, value_enum, default_value = "lossy")]
+    ooxml_compatibility: OoxmlCompatibilityArg,
+    /// Do not auto-exclude Office owner-lock / temporary files. By default they
+    /// are skipped in batch (listed in `skipped`) and reported as
+    /// `transient_file_excluded` for a single explicit input.
+    #[arg(long, global = true)]
+    include_transient: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum OoxmlCompatibilityArg {
+    /// Historical strict subset: any out-of-subset structure fails extraction.
+    Strict,
+    /// Omit declared non-text metadata; record every omission in losses.
+    Lossy,
+}
+impl OoxmlCompatibilityArg {
+    fn into_core(self) -> OoxmlCompatibility {
+        match self {
+            Self::Strict => OoxmlCompatibility::Strict,
+            Self::Lossy => OoxmlCompatibility::Lossy,
+        }
+    }
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum ExtractionFormat {
@@ -473,6 +501,8 @@ fn run(cli: Cli) -> io::Result<u8> {
     match &cli.command {
         Command::Capabilities => {
             let mut value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "pdf_header_evidence", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_plain_utf8_text_extraction_and_conversion", "bounded_local_utf8_text_windows", "bounded_streaming_utf8_literal_search", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "bounded_docx_selected_text_markdown_output", "bounded_pptx_subset_extraction", "bounded_pptx_selected_text_output", "opt_in_sha256_inspection", "bounded_csv_tsv_html_conversion", "bounded_csv_tsv_explicit_text_xlsx_conversion", "bounded_csv_tsv_markdown_conversion", "bounded_docx_body_html_conversion", "bounded_pptx_slide_html_conversion", "bounded_pptx_slide_markdown_conversion", "bounded_xlsx_table_conversion", "bounded_xlsx_selected_markdown_conversion", "bounded_xlsx_all_sheets_html_conversion", "bounded_xlsx_all_sheets_markdown_conversion", "exact_conversion_byte_verification"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "pptx_extraction_limits": {"max_input_bytes": pptx::MAX_INPUT_BYTES, "max_json_bytes": pptx::MAX_JSON_BYTES, "max_slides": pptx::MAX_SLIDES, "max_shapes": pptx::MAX_SHAPES, "max_paragraphs": pptx::MAX_PARAGRAPHS, "max_table_cells": pptx::MAX_TABLE_CELLS, "max_output_bytes": pptx::MAX_OUTPUT_BYTES, "max_relationships": pptx::MAX_RELATIONSHIPS, "max_relationship_bytes": pptx::MAX_RELATIONSHIP_BYTES, "max_picture_metadata_bytes": pptx::MAX_PICTURE_METADATA_BYTES, "max_xml_nodes": pptx::MAX_XML_NODES, "max_xml_retained_bytes": pptx::MAX_XML_RETAINED_BYTES}, "pptx_support": {"representation": "slide_local_stored_text_and_picture_references", "outputs": ["slides", "text"], "pictures": {"representation": "untrusted_picture_reference_metadata", "declared_content_types": ["image/png", "image/jpeg"], "image_payload_verified": false, "image_decoded": false, "ocr_performed": false, "image_exported": false, "rendering_performed": false, "alt_text_scope": "structured_metadata_only", "plain_text_marker": "generated_not_source_alt", "external_images": "unsupported"}, "slide_order": "presentation_relationship_order", "block_order": "shape_xml_order", "includes_hidden_and_blank_slides": true, "rendering_performed": false, "template_text_inherited": false, "visual_reading_order_resolved": false, "slide_local_unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "not_complete_presentation_content": true}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_numbering_definitions_per_collection": docx::numbering::MAX_NUMBERING_DEFINITIONS, "max_numbering_metadata_bytes": docx::numbering::MAX_NUMBERING_METADATA_BYTES, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks", "numbering", "layout_breaks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "numbering": {"interpretation": "declared_only_labels_and_effective_styles_unresolved", "direct_paragraph_declarations": true, "primary_style_declarations": true, "effective_styles_computed": false, "list_counters_computed": false, "list_labels_generated": false, "paragraph_index": "zero_based_including_table_cell_paragraphs"}, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "verification": {"scope": "exact_generated_bytes", "routes": [{"from": ["csv", "tsv"], "to": ["html"]}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_sheet_required": true}], "explicit_source_format_required": true, "max_artifact_bytes": verify::MAX_ARTIFACT_BYTES, "artifact_limit_also_uses_max_bytes": true, "max_report_bytes": MAX_VERIFY_REPORT_BYTES, "mismatch_exit_code": 6, "writes_files": false, "emits_generated_content": false, "semantic_equivalence": false, "stable_snapshot": false}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [{"from": ["csv", "tsv"], "to": "html", "explicit_format_required": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_output_bytes": html::MAX_HTML_BYTES, "max_json_bytes": html::MAX_JSON_BYTES}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_format_required": true, "explicit_sheet_required": true, "scope":"single_selected_sheet", "optional_range": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_rows": xlsx_table::MAX_ROWS, "max_columns": xlsx_table::MAX_COLUMNS, "max_cells": xlsx_table::MAX_CELLS, "max_output_bytes": xlsx_table::MAX_OUTPUT_BYTES, "max_json_bytes": xlsx_table::MAX_JSON_BYTES, "default_value_policy": "reject_formula_like", "preserve_policy": "explicit_with_warning", "value_policy_scope": "csv_tsv_markdown_text_values", "formula_calculation": false, "missing_formula_caches": "reject"}], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "Only the explicit routes listed in conversions are implemented; all-sheets XLSX HTML includes hidden data; stdout by default, experimental Linux/Windows/macOS output files require supported kernel/filesystem; no general media decoding (optional image-processing admits a narrow PNG subset), general archive extraction or full structural validation", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX/PPTX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            value["ooxml_compatibility"] = json!({"command":"--ooxml-compatibility <strict|lossy>","default":"lossy","strict":{"max_input_bytes":xlsx::MAX_INPUT_BYTES,"unknown_markup":"fails_entire_extraction"},"lossy":{"max_input_bytes":MAX_COMPAT_INPUT_BYTES,"max_part_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_PART_BYTES,"max_decoded_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_DECODED_BYTES,"omits_only_declared_non_text_markup":true,"text_bearing_unknown_markup":"still_fails_entire_extraction","external_targets":"inert_never_fetched","loss_codes":["ooxml_omitted_markup","ooxml_omitted_relationship","ooxml_external_target_inert","ooxml_omitted_shape","ooxml_omitted_orphan_part","ooxml_textbox_linearized"],"warning_code":"ooxml_compatibility_policy","fidelity":"lossy_partial_content","security_checks_relaxed":false,"source_and_zip_unmodified":true}});
+            value["transient_file_exclusion"] = json!({"command":"--include-transient","default_excludes":true,"scope":"leaf_filename_only","batch":"skipped_array_with_reason","single_input":"transient_file_excluded_exit_3","file_operations":"none","reasons":["office_lock_sidecar","fileforge_atomic_staging","temporary_file","system_metadata_file"]});
             value["image_transcode_geometry"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","crop":"--crop x,y,width,height (EXIF-oriented visual pixels)","rotate":[90,180,270],"flip":["horizontal","vertical"],"order":["icc_to_srgb","exif_orientation","crop","rotate_clockwise","flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"target_bytes_compatible":false,"max_geometry_pixels":4194304,"max_geometry_side":4096,"retained_samples_exact":true,"hidden_rgb_preserved":true,"no_overwrite":true,"hard_memory_or_time_bound":false});
             value["image_transcode_resize"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","required_pair":["--max-width","--max-height"],"algorithm_flag":"--resize-algorithm","algorithms":["lanczos3","nearest"],"default_algorithm":"lanczos3","source_formats":["png","jpeg","webp"],"target_formats":["png","jpeg","webp"],"max_output_pixels":4194304,"max_output_side":4096,"max_output_bytes":8388608,"source_admission_unchanged":true,"allow_upscale":false,"fit":"inside_box_floor_minimum_one_pixel","order":["source_admission","icc_to_srgb","exif_orientation","optional_crop_rotate_flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"lossless_resampling":false,"hard_memory_or_time_bound":false});
             value["png_processing"] = json!({"available":cfg!(feature="image-processing"),"feature":"image-processing","command":"image","format":"png","operations":["info","reencode","optimize","rotate","crop","resize"],"subset":"static non-interlaced grayscale/indexed 1/2/4/8-bit and RGB/gray-alpha/RGBA8; tRNS expanded; transforms output RGB/RGBA8 while optimize retains representation; preserve sRGB/gAMA/cHRM/pHYs/tEXt; reject ICC/EXIF/other chunks; cross-format PNG sources remain metadata-free RGB/RGBA8","max_input_bytes":8388608,"max_output_bytes":8388608,"max_side":4096,"max_pixels":4194304,"policy_max_bytes_also_applies":true,"optimization":{"backend":"oxipng","backend_version":"10.2.1","effort_min":0,"effort_max":6,"default_effort":2,"soft_timeout_seconds":5,"no_larger_than_input":true,"quality_parameter":false,"stored_samples_and_color_type_verified":true,"metadata_policy":"preserve_color_text_and_density_swap_density_axes_on_quarter_turn_no_privacy_cleanup","hard_memory_or_time_bound":false},"jpeg":false,"resize":true,"resizing":{"algorithms":["lanczos3","nearest"],"default_algorithm":"lanczos3","fit":"inside_box_floor_minimum_one_pixel","default_allow_upscale":false,"alpha":"lanczos3_linear_light_premultiplied_explicit_or_assumed_srgb_reject_gamma_only","visual_lossless":false},"sanitized":false,"hard_memory_or_time_bound":false});
@@ -899,7 +929,14 @@ fn run(cli: Cli) -> io::Result<u8> {
             | Command::ReadText { .. }
             | Command::SearchText { .. }
     );
-    let policy = match Policy::new(&cli.root, cli.max_bytes) {
+    let policy = match Policy::with_options(
+        &cli.root,
+        cli.max_bytes,
+        PolicyOptions {
+            include_transient: cli.include_transient,
+            ooxml_compatibility: cli.ooxml_compatibility.into_core(),
+        },
+    ) {
         Ok(policy) => policy,
         Err(error) => {
             if converting && !cli.json {
@@ -2351,15 +2388,23 @@ fn run(cli: Cli) -> io::Result<u8> {
             )?;
             Ok(report.exit_code)
         }
-        Command::Batch { inputs, jobs } => match batch(&policy, &inputs, usize::from(jobs)) {
+        Command::Batch { inputs, jobs } => match batch_with_policy(
+            &policy,
+            &inputs,
+            usize::from(jobs),
+            BatchOptions {
+                include_transient: cli.include_transient,
+            },
+        ) {
             Ok(report) => {
                 emit(
                     &report,
                     cli.json,
                     &format!(
-                        "{}: {} files inspected with {} workers",
+                        "{}: {} files inspected, {} skipped with {} workers",
                         report.status,
                         report.reports.len(),
+                        report.skipped.len(),
                         report.jobs
                     ),
                 )?;
