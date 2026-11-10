@@ -3,6 +3,8 @@ mod file_output;
 mod image_cli;
 mod reformat;
 mod render;
+#[cfg(windows)]
+mod windows_job;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fileforge_core::delimited::{self, Delimiter};
 use fileforge_core::ooxml_compat::{OoxmlCompatibility, MAX_COMPAT_INPUT_BYTES};
@@ -275,6 +277,9 @@ enum Command {
         /// PDF only: return readable pages and explicit diagnostics for failed pages. Requires --json.
         #[arg(long)]
         allow_partial_pdf_pages: bool,
+        /// PDF only: select original 1-based pages, for example 1,3-5. Requires --json.
+        #[arg(long)]
+        pages: Option<String>,
         /// DOCX only: include separate stored header/footer stories in the full report.
         /// Does not infer pages, section application or visual order. Conflicts with --to.
         #[arg(long)]
@@ -336,6 +341,9 @@ enum Command {
         /// Return a partial PDF report when individual pages fail. Requires --json.
         #[arg(long)]
         allow_partial_pdf_pages: bool,
+        /// PDF only: select original 1-based pages, for example 1,3-5. Requires --json.
+        #[arg(long)]
+        pages: Option<String>,
     },
     /// CSV/TSV -> XLSX: fixed Sheet1 explicit text cells, mandatory output file, no formula/type inference.
     /// Consumer display/empty cells/OOXML escapes may differ; copy/paste or later CSV export can activate formula-like text.
@@ -649,7 +657,8 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "sections": "page_per_pdf_page, sheet_per_worksheet, slide_per_slide, chapter_per_spine_item",
                 "section_omission_flag": "--no-sections",
                 "max_workbook_text_bytes": fileforge_core::document::MAX_WORKBOOK_TEXT_BYTES,
-                "pdf_only_fields": ["pages", "needs_ocr", "pdf_type", "pages_needing_ocr"],
+                "pdf_only_fields": ["pages", "pages_selected", "needs_ocr", "pdf_type", "pages_needing_ocr"],
+                "pdf_page_selection": {"flag":"--pages","requires_json":true,"example":"1,3-5","order":"original","max_spec_bytes":fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES},
                 "partial_pdf_pages": {"flag":"--allow-partial-pdf-pages","requires_json":true,"default":false,"partial_exit_code":5},
                 "read_targets": ["text"],
                 "markdown_target": "not_a_read_target_use_convert",
@@ -902,6 +911,7 @@ fn run(cli: Cli) -> io::Result<u8> {
         encoding,
         delimiter,
         allow_partial_pdf_pages,
+        pages,
         sheet,
         sheet_index,
         range,
@@ -918,6 +928,17 @@ fn run(cli: Cli) -> io::Result<u8> {
                 Err(fileforge_core::Error {
                     code: "invalid_arguments",
                     message: "--allow-partial-pdf-pages requires --json and --format pdf".into(),
+                    exit_code: 2,
+                }),
+                cli.json,
+                |_| String::new(),
+            );
+        }
+        if pages.is_some() && (!cli.json || !matches!(format, ExtractionFormat::Pdf)) {
+            return emit_local_job(
+                Err(fileforge_core::Error {
+                    code: "invalid_arguments",
+                    message: "extract --pages requires --json and --format pdf".into(),
                     exit_code: 2,
                 }),
                 cli.json,
@@ -2550,6 +2571,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             format: ExtractionFormat::Pdf,
             to,
             allow_partial_pdf_pages,
+            pages,
             ..
         } => {
             let result = fileforge_core::pdf_text::extract_with_options(
@@ -2557,6 +2579,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 &input,
                 fileforge_core::pdf_text::ExtractOptions {
                     allow_partial_pages: allow_partial_pdf_pages,
+                    pages: pages.as_deref(),
                 },
             );
             if matches!(to, Some(DocumentTarget::Text)) && !cli.json {
@@ -2684,9 +2707,14 @@ fn run(cli: Cli) -> io::Result<u8> {
             to,
             no_sections,
             allow_partial_pdf_pages,
+            pages,
         } => {
             if allow_partial_pdf_pages && !cli.json {
                 eprintln!("invalid_arguments: --allow-partial-pdf-pages requires --json");
+                return Ok(2);
+            }
+            if pages.is_some() && !cli.json {
+                eprintln!("invalid_arguments: document --pages requires --json");
                 return Ok(2);
             }
             if matches!(to, Some(DocumentTarget::Md)) {
@@ -2706,6 +2734,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 fileforge_core::document::DocumentOptions {
                     allow_partial_pdf_pages,
                     omit_sections: no_sections || raw_text,
+                    pages: pages.as_deref(),
                 },
             );
             if raw_text {

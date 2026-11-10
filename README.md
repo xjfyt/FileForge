@@ -17,7 +17,7 @@
 - **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/`/Prev` 链/对象流，`FlateDecode`（含 PNG predictor）、`LZWDecode`、`RunLengthDecode`、`ASCIIHex`、`ASCII85`，`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
 - **旧版 Office 存储文本提取**（`extract --format doc|xls|ppt`）：OLE2/CFB 容器 + Word 97 片段表、BIFF8 记录流（含 SST 跨行分段与 RK 解码）、PowerPoint 记录树（只取幻灯片容器内的文本原子，跳过母版/备注）。无版式、样式、宏与 OLE 对象。
 - **ODF / RTF / EPUB 存储文本提取**（`extract --format odt|ods|odp|rtf|epub`）：ODF 读 `content.xml`（`text:s`/`tab`/`line-break` 有明确字符含义，表格按制表符展开，批注与修订不入正文）；RTF 按控制字状态机跳过字体表/样式表/图片/域指令等目的地，`\uN` 与 `\'hh` 两种转义都支持；EPUB 按 OPF spine 顺序读章节正文。三者都不渲染、不取图、不联网。
-- **统一读取命令 `document <input> [--to text]`** 按容器路由到本地读取器，返回文本、来源、章节及页码证据。对单页损坏的 PDF，显式传 `--json --allow-partial-pdf-pages` 可保留可读页并获得失败页诊断。 [存储文本读取契约](docs/stored-text-extraction.md)
+- **统一读取命令 `document <input> [--to text]`** 按容器路由到本地读取器，返回文本、来源、章节及页码证据。PDF 可用 `--json document INPUT --pages 1,3-5` 读取原始页码对应的正文，再用 `--allow-partial-pdf-pages` 保留可读页和失败页诊断。 [存储文本读取契约](docs/stored-text-extraction.md)
 - 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
@@ -41,6 +41,8 @@
 **尚未实现：** 任意格式互转、音视频解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、通用硬超时及执行中工作的强制取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
 **Office → PNG、JPG 或 PDF** 使用 `render`。调用方显式选择 WordCraft、DeckCraft 或 LibreOffice。已有 PDF 可直接选 Poppler 生成页图。结果包含页码、像素尺寸、SHA-256 和 `manifest.json`。传入 `--trusted-input` 后，引擎以调用方权限执行。 [渲染路线](docs/integration-contract.md#二页图与-pdf-渲染)
+
+XLSX 使用 LibreOffice 时可用 `--sheet "表名" --range B2:D8` 打印可见工作表或区域。Linux 和 macOS 的引擎安装、格式回归、进程清理和资源测量步骤见 [本地跨平台验收](docs/platform-local-validation.md)。
 
 ```powershell
 fileforge --root C:\docs --json render demo.pptx --backend deckcraft `

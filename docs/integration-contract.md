@@ -34,12 +34,19 @@ fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
 - 使用绝对路径配置 `--office-exe` 和 `--poppler-bin`。`poppler` 后端直接读取 PDF，不传 `--office-exe`。
 - OOXML 输入按容器和主内容类型识别。带宏的 OOXML 包和模板类型不在 DOCX/PPTX 渲染路线内。
 - PDF 导出包含整篇。PNG 和 JPG 使用导出后 PDF 的 1 基页码，PDF 输入则使用原文件的页码。`--max-side` 控制最长边的像素数。
-- Calc 按工作簿的打印设置分页，隐藏工作表不会被强制导出，页码不是工作表序号。精确工作表或 A1 范围的打印导出由宿主另行路由。
+- Calc 按工作簿的打印设置分页。对 XLSX 可用 `--sheet "精确表名"` 只打印该可见工作表，再加 `--range B2:D8` 覆盖原打印区并移除重复打印标题。省略区域会保留该表的原打印设置。回执的 `xlsx_print_selection` 记录选择。该路线支持由普通工作表组成的未签名 XLSX，处理私有副本，保留其他表供公式引用。页眉、页脚及跨越区域边界的对象仍受 Calc 排版规则控制。
 - `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`outputs` 只列本次产物。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
 - `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
 - 字体和版式取决于实际引擎、安装版本和本地字库。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
-- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多 256 页，最终产物合计 256 MiB。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。Windows 超时只终止直接子进程。
+- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多 256 页，最终产物合计 256 MiB。XLSX 打印区域最多 100 万格。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
+- `rendering.process_lifetime` 和 `reformat.process_lifetime` 报告清理策略。Windows 把引擎挂起加入私有 Job 后再运行，超时、成功和引擎非零退出均确认 Job 已清空。无法加入 Job 时拒绝启动。无法确认清理时返回 `render_process_cleanup_failed`，不发布成功回执。Unix 在超时或监控失败时终止引擎所在进程组。 [本地跨平台验收](platform-local-validation.md) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+
+```sh
+fileforge --root /trusted/in --json render costs.xlsx --backend libreoffice \
+  --office-exe /tools/soffice --output-dir /trusted/out --trusted-input \
+  --sheet '费用 甲' --range B2:D8 --to pdf
+```
 
 ### MiWork 和其他智能体接入
 

@@ -99,6 +99,10 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 
 ### PDF 逐页部分读取
 
+`--json document INPUT --pages 1,3-5` 与 `--json extract INPUT --format pdf --pages 1,3-5` 按原始页码选择正文。页码从 1 开始，接受单页和闭区间，拒绝重复、重叠、逆序及越界。回执按文档页序返回 `pages_selected`，并保留原始总页数。选择子集时，`pdf_type=undetermined`，宿主应以 `pages_needing_ocr` 逐页判断。单次只需合并正文时，`document --no-sections` 会省略逐页文本副本。
+
+选页仍读取受限原始文件并验证交叉引用和完整页树，跳过未选页的内容流解码。它可以与部分模式组合，此时退出 5 只反映本次选中页里的解码失败。显式选齐所有页时可返回整篇文本层分类。
+
 `--json document INPUT --allow-partial-pdf-pages` 和 `--json extract INPUT --format pdf --allow-partial-pdf-pages` 可以保留已读页。只在交叉引用与页树可核对时恢复单页失败。成功检查的无文字页仍列入 `pages_needing_ocr`，损坏页列入 `pages_undecodable` 并附逐页诊断。部分报告为 `status=partial`、退出 5、`pdf_type=undetermined`，原始总页数和页码保留。
 
 部分模式只恢复已定位到页面的内容流、字体或局部结构错误。交叉引用修复、混合 `/XRefStm`、缺失对象、加密、页树错误、所有页解码失败和文档级预算拒绝都会整体失败。默认读取仍保留既有的交叉引用修复路径。

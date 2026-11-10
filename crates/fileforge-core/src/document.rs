@@ -44,6 +44,8 @@ pub struct DocumentText {
     /// One-based page numbers without a text layer, ascending.
     pub pages_needing_ocr: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages_selected: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages_undecodable: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub page_diagnostics: Vec<pdf_text::PageDiagnostic>,
@@ -66,6 +68,7 @@ struct Parts {
     needs_ocr: bool,
     pdf_type: Option<String>,
     pages_needing_ocr: Vec<u32>,
+    pages_selected: Vec<u32>,
     pages_undecodable: Vec<u32>,
     page_diagnostics: Vec<pdf_text::PageDiagnostic>,
 }
@@ -81,6 +84,7 @@ impl Parts {
             needs_ocr: false,
             pdf_type: None,
             pages_needing_ocr: Vec::new(),
+            pages_selected: Vec::new(),
             pages_undecodable: Vec::new(),
             page_diagnostics: Vec::new(),
         }
@@ -100,6 +104,7 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         needs_ocr: parts.needs_ocr,
         pdf_type: parts.pdf_type,
         pages_needing_ocr: parts.pages_needing_ocr,
+        pages_selected: parts.pages_selected,
         pages_undecodable: parts.pages_undecodable,
         page_diagnostics: parts.page_diagnostics,
         engine: report.engine,
@@ -140,6 +145,7 @@ fn rejected(
         needs_ocr: false,
         pdf_type: None,
         pages_needing_ocr: Vec::new(),
+        pages_selected: Vec::new(),
         pages_undecodable: Vec::new(),
         page_diagnostics: Vec::new(),
         engine: "fileforge-document",
@@ -158,14 +164,16 @@ fn pdf(
     path: &Path,
     probe: Input,
     start: Instant,
-    options: DocumentOptions,
+    options: DocumentOptions<'_>,
 ) -> DocumentText {
-    let result = pdf_text::extract_with_options(
+    let result = pdf_text::extract_for_document(
         policy,
         path,
         pdf_text::ExtractOptions {
             allow_partial_pages: options.allow_partial_pdf_pages,
+            pages: options.pages,
         },
+        !options.omit_sections,
     );
     let mut parts = Parts::stored("pdf_text_layer", "pdf", String::new());
     if let Some(document) = result.document {
@@ -174,6 +182,7 @@ fn pdf(
         parts.needs_ocr = document.needs_ocr;
         parts.pdf_type = Some(document.pdf_type.to_owned());
         parts.pages_needing_ocr = document.pages_needing_ocr;
+        parts.pages_selected = document.pages_selected;
         parts.pages_undecodable = document.pages_undecodable;
         parts.page_diagnostics = document.page_diagnostics;
         if !options.omit_sections {
@@ -401,9 +410,11 @@ fn delimited_text(
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct DocumentOptions {
+pub struct DocumentOptions<'a> {
     pub allow_partial_pdf_pages: bool,
     pub omit_sections: bool,
+    /// A one-based selector for PDF inputs, such as `1,3-5`.
+    pub pages: Option<&'a str>,
 }
 
 /// Read `path` as whatever document it actually is.
@@ -414,7 +425,7 @@ pub fn extract(policy: &Policy, path: &Path) -> DocumentText {
 pub fn extract_with_options(
     policy: &Policy,
     path: &Path,
-    options: DocumentOptions,
+    options: DocumentOptions<'_>,
 ) -> DocumentText {
     let start = Instant::now();
     // The probe settles the container family (OOXML, OpenDocument, EPUB) before
@@ -444,6 +455,15 @@ pub fn extract_with_options(
         );
     }
     let input = probe.input;
+    if options.pages.is_some() && format != Some(Format::Pdf) {
+        return rejected(
+            input,
+            "invalid_arguments".into(),
+            "Page selection requires a PDF input".into(),
+            2,
+            start,
+        );
+    }
     match format {
         Some(Format::Pdf) => pdf(policy, path, input, start, options),
         Some(Format::OoxmlWord) => word(policy, path, input, start, options.omit_sections),

@@ -271,6 +271,18 @@ def binary_cases():
         )
         return "readable, undecodable and empty pages remain distinct"
 
+    def selected_pdf(report):
+        success(report)
+        expect(
+            report["pages"] == 3 and report["pages_selected"] == [1, 3]
+            and report["pdf_type"] == "undetermined"
+            and report["pages_needing_ocr"] == [3]
+            and [section["name"] for section in report["sections"]] == ["Page 1", "Page 3"]
+            and "GOOD_PAGE" in report["text"],
+            "selected report lost original page numbering or included the damaged page",
+        )
+        return "selected original pages skipped a damaged unselected content stream"
+
     # Eleven MiB of logical text from less than 250 KiB of XML. Nonempty
     # delimiters keep the amplification visible after whitespace normalization.
     paragraphs = ("<x:p>A" + '<x:s x:c="1024"/>' * 1024 + "B</x:p>") * 11
@@ -323,6 +335,11 @@ def binary_cases():
     mixed = pdf_with_pages(pages)
     add("pdf_strict_damaged_page", mixed, "extract", "--format", "pdf", check=failure(3, "unsupported_pdf"))
     add("pdf_partial_keeps_original_pages", mixed, "document", "--allow-partial-pdf-pages", check=partial_pdf)
+    add("pdf_select_skips_unrequested_damage", mixed, "document", "--pages", "3,1", check=selected_pdf)
+    add(
+        "pdf_select_rejects_duplicate_pages", mixed, "extract", "--format", "pdf",
+        "--pages", "1,1", check=failure(2, "invalid_pdf_page_selection"),
+    )
     add(
         "pdf_partial_rejects_bad_tree", pdf_with_pages(pages, declared_count=4),
         "extract", "--format", "pdf", "--allow-partial-pdf-pages", check=failure(2, "invalid_pdf"),

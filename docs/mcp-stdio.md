@@ -46,7 +46,9 @@ belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
   identify the file from its contents and return the unified stored-text report,
   including PDF page count, text-layer classification, pages that need OCR and
   any reported extraction losses. Set `include_sections:true` for per-page or
-  per-section text. The tool shares the same launch root, single worker and 128
+  per-section text. For PDFs, `"pages":"1,3-5"` limits content decoding to the
+  requested pages and reports their original numbers in `pages_selected`.
+  The tool shares the same launch root, single worker and 128
   KiB serialized-report limit. Rendering and external format conversion use
   separate CLI commands. OCR and model execution belong to the host.
 

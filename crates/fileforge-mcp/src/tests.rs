@@ -168,11 +168,33 @@ fn document_tool_reads_pdf_with_explicit_consent_and_optional_sections() {
             let report = &response["result"]["structuredContent"];
             assert_eq!(report["format"], "pdf");
             assert_eq!(report["pages"], 1);
+            assert!(report.get("pages_selected").is_none());
             assert!(report["text"].as_str().unwrap().contains("MARKER_PDF_731"));
             assert_eq!(
                 report["sections"].as_array().unwrap().len(),
                 usize::from(include)
             );
+        }
+        for (pages, expected_error) in [("1", false), ("2", true)] {
+            let response = client
+                .call(
+                    "fileforge_document",
+                    json!({"input":"sample.pdf","accept_stored_content":true,"pages":pages}),
+                )
+                .await;
+            assert_eq!(response["result"]["isError"], expected_error);
+            let report = &response["result"]["structuredContent"];
+            if expected_error {
+                assert_eq!(report["exit_code"], 2);
+                assert_eq!(
+                    report["diagnostics"][0]["code"],
+                    "invalid_pdf_page_selection"
+                );
+            } else {
+                assert_eq!(report["pages_selected"], json!([1]));
+                assert_eq!(report["sections"], json!([]));
+                assert!(report["text"].as_str().unwrap().contains("MARKER_PDF_731"));
+            }
         }
     });
 }

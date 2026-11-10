@@ -176,6 +176,7 @@ pub(super) fn capabilities() -> Value {
         "routes": routes,
         "required_flag": "--trusted-input",
         "external_processes": true,
+        "process_lifetime": super::render::process_lifetime(),
         "sandboxed": false,
         "pandoc_reader_writer_sandbox": true,
         "automatic_fallback": false,

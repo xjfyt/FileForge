@@ -81,6 +81,12 @@ pub(super) struct RenderArgs {
     trusted_input: bool,
     #[arg(long, value_enum, default_value = "png")]
     to: Target,
+    /// Exact visible worksheet name. LibreOffice XLSX only.
+    #[arg(long)]
+    sheet: Option<String>,
+    /// Print an in-bounds A1 cell or rectangle such as A1:B10. Requires --sheet.
+    #[arg(long, requires = "sheet")]
+    range: Option<String>,
     /// One-based pages of the exported PDF, e.g. 1,3-5. PNG/JPG only.
     #[arg(long)]
     pages: Option<String>,
@@ -107,13 +113,14 @@ pub(super) fn capabilities() -> Value {
         "extract_image_contract": "original_embedded_bytes_structure_only",
         "external_process_or_network_used": cfg!(any(unix, windows)),
         "external_processes": true,
+        "process_lifetime": process_lifetime(),
         "sandboxed": false,
         "automatic_fallback": false,
         "required_flag": "--trusted-input",
         "backends": [
             {"name": "wordcraft", "from": ["doc", "docx"], "to": ["png", "jpg", "pdf"], "strict_flag": "--wordcraft-strict"},
             {"name": "deckcraft", "from": ["pptx"], "to": ["png", "jpg", "pdf"]},
-            {"name": "libreoffice", "from": ["doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf"], "to": ["png", "jpg", "pdf"], "spreadsheet_page_policy": "calc_print_layout"},
+            {"name": "libreoffice", "from": ["doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf"], "to": ["png", "jpg", "pdf"], "spreadsheet_page_policy": "calc_print_layout", "xlsx_print_selection": {"sheet_flag": "--sheet", "range_flag": "--range", "max_area_cells": fileforge_core::xlsx::print::MAX_PRINT_CELLS}},
             {"name": "poppler", "from": ["pdf"], "to": ["png", "jpg"]}
         ],
         "dependency_probe_performed": false,
@@ -343,6 +350,16 @@ fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
     )
 }
 
+pub(super) fn process_lifetime() -> &'static str {
+    if cfg!(windows) {
+        "windows_job_object"
+    } else if cfg!(unix) {
+        "unix_process_group_on_timeout"
+    } else {
+        "direct_process_only"
+    }
+}
+
 pub(super) fn run_process(
     mut command: Command,
     label: &str,
@@ -364,50 +381,70 @@ pub(super) fn run_process(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command.spawn().map_err(|err| {
+    let start_error = |err| {
         error(
             "render_process_start_failed",
             format!("Could not start {label}: {err}"),
             1,
         )
-    })?;
-    let result = loop {
+    };
+    #[cfg(windows)]
+    let (mut child, job) = super::windows_job::Job::spawn(&mut command).map_err(start_error)?;
+    #[cfg(not(windows))]
+    let mut child = command.spawn().map_err(start_error)?;
+    let (result, exited) = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) if status.success() => break (Ok(()), true),
             Ok(Some(status)) => {
-                return Err(error(
-                    "render_process_failed",
-                    format!("{label} exited with {status}"),
-                    1,
-                ))
+                break (
+                    Err(error(
+                        "render_process_failed",
+                        format!("{label} exited with {status}"),
+                        1,
+                    )),
+                    true,
+                )
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
             Ok(None) => {
-                break error(
-                    "render_timeout",
-                    format!("{label} exceeded the render deadline"),
-                    1,
+                break (
+                    Err(error(
+                        "render_timeout",
+                        format!("{label} exceeded the render deadline"),
+                        1,
+                    )),
+                    false,
                 )
             }
-            Err(err) => break io_error(err),
+            Err(err) => break (Err(io_error(err)), false),
         }
     };
-    #[cfg(unix)]
+    #[cfg(windows)]
     {
-        // The child is the leader of the process group we created above.
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        job.finish().map_err(|err| {
+            error(
+                "render_process_cleanup_failed",
+                format!("Could not confirm that {label} stopped: {err}"),
+                1,
+            )
+        })?;
+        if !exited {
+            child.wait().map_err(io_error)?;
         }
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    Err(result)
+    #[cfg(not(windows))]
+    if !exited {
+        #[cfg(unix)]
+        {
+            // The child is the leader of the process group we created above.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 fn profile_uri(path: &Path) -> Result<String, Error> {
@@ -712,6 +749,9 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     if args.wordcraft_strict && args.backend != Backend::Wordcraft {
         return Err(invalid("--wordcraft-strict requires --backend wordcraft"));
     }
+    if args.sheet.is_some() && args.backend != Backend::Libreoffice {
+        return Err(invalid("--sheet and --range require --backend libreoffice"));
+    }
     if args.to == Target::Pdf
         && (args.pages.is_some() || args.max_side.is_some() || args.backend == Backend::Poppler)
     {
@@ -747,12 +787,29 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         .prefix("fileforge-render-work-")
         .tempdir_in(temp_root)
         .map_err(io_error)?;
-    let (format, input, input_sha256) = staged_input(
-        policy,
-        &args.input,
-        max_bytes.min(MAX_INPUT_BYTES),
-        scratch.path(),
-    )?;
+    let input_cap = max_bytes.min(MAX_INPUT_BYTES);
+    let ((format, input, input_sha256), selection) = if let Some(sheet) = args.sheet.as_deref() {
+        // Prepare directly from the bounded snapshot. The engine only needs the
+        // rewritten archive, so do not stage a second full copy of the source.
+        let bytes = read_bounded(policy.open(&args.input)?, input_cap)?;
+        if detect(&bytes) != Format::Zip {
+            return Err(error(
+                "unsupported_xlsx_print_selection",
+                "--sheet and --range require XLSX input",
+                3,
+            ));
+        }
+        let selected = scratch.path().join("selected.xlsx");
+        let output = File::create_new(&selected).map_err(io_error)?;
+        let selection =
+            fileforge_core::xlsx::print::prepare(&bytes, sheet, args.range.as_deref(), output)?;
+        (("xlsx", selected, sha256_bytes(&bytes)), Some(selection))
+    } else {
+        (
+            staged_input(policy, &args.input, input_cap, scratch.path())?,
+            None,
+        )
+    };
     match (args.backend, format) {
         (Backend::Wordcraft, "doc" | "docx")
         | (Backend::Deckcraft, "pptx")
@@ -770,7 +827,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         }
     }
 
-    let pdf = scratch.path().join("input.pdf");
+    let pdf = input.with_extension("pdf");
     if let Some(office) = office {
         let mut command = Command::new(office);
         match args.backend {
@@ -860,6 +917,9 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     if matches!(format, "xls" | "xlsx" | "ods") {
         warnings.push(json!({"code": "calc_print_layout", "message": "Calc applies workbook print settings, including print areas, page breaks and sheet visibility. The page count describes printed pages."}));
     }
+    if selection.is_some() {
+        warnings.push(json!({"code": "xlsx_print_selection", "message": "Selection applies to a private workbook copy. Calc may evaluate formulas that refer outside the selection and include print headers, footers and objects that intersect the print area."}));
+    }
     if args.to == Target::Jpg {
         warnings.push(json!({"code": "jpeg_marker_structure_only", "message": "JPEG validation checks marker structure and dimensions. The compressed pixels were not decoded."}));
     }
@@ -871,6 +931,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "wordcraft_strict": (args.backend == Backend::Wordcraft).then_some(args.wordcraft_strict),
         "rasterizer": (args.to != Target::Pdf).then_some("poppler"),
         "input": {"path": args.input, "format": format, "sha256": input_sha256},
+        "xlsx_print_selection": selection,
         "output_format": args.to.extension(),
         "output_dir": output.path(),
         "page_count": count,

@@ -18,7 +18,8 @@
 use crate::{Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::ops::Range;
@@ -35,6 +36,7 @@ pub const MAX_STREAM_BYTES: usize = 32 * 1024 * 1024;
 /// Decoded bytes across the whole document.
 pub const MAX_TOTAL_DECODED: usize = 128 * 1024 * 1024;
 pub const MAX_PAGES: usize = 5000;
+pub const MAX_PAGE_SELECTION_BYTES: usize = MAX_PAGES * 10;
 pub const MAX_OBJECTS: usize = 200_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_CONTENT_OPS: usize = 5_000_000;
@@ -74,12 +76,12 @@ fn is_local_decode_error(error: &Error) -> bool {
 }
 
 fn optional_object<T>(
-    allow_partial_pages: bool,
+    strict_structure: bool,
     result: Result<T, Error>,
 ) -> Result<Option<T>, Error> {
     match result {
         Ok(value) => Ok(Some(value)),
-        Err(error) if !allow_partial_pages && is_local_decode_error(&error) => Ok(None),
+        Err(error) if !strict_structure && is_local_decode_error(&error) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -140,10 +142,6 @@ impl Obj {
             _ => None,
         }
     }
-}
-
-fn get<'a>(dict: &'a BTreeMap<String, Obj>, key: &str) -> Option<&'a Obj> {
-    dict.get(key)
 }
 
 // ── Lexer ───────────────────────────────────────────────────────────────────
@@ -780,14 +778,14 @@ struct Pdf {
     content_ops: usize,
     cmap_budget: CmapBudget,
     reconstructed: bool,
-    allow_partial_pages: bool,
+    strict_structure: bool,
     /// Lazily built `number -> offset` map from a whole-file scan. Built at most
     /// once; a per-object rescan would be quadratic on a damaged file.
     scanned: Option<BTreeMap<u32, usize>>,
 }
 
 impl Pdf {
-    fn load(bytes: Vec<u8>, allow_partial_pages: bool) -> Result<Self, Error> {
+    fn load(bytes: Vec<u8>, strict_structure: bool) -> Result<Self, Error> {
         if !bytes.starts_with(b"%PDF-") {
             return Err(Error {
                 code: "ooxml_container_mismatch",
@@ -808,17 +806,15 @@ impl Pdf {
             content_ops: 0,
             cmap_budget: CmapBudget::default(),
             reconstructed: false,
-            allow_partial_pages,
+            strict_structure,
             scanned: None,
         };
         match pdf.read_xref_chain() {
             Ok(()) if !pdf.xref.is_empty() => {}
-            Ok(()) if allow_partial_pages => {
+            Ok(()) if strict_structure => {
                 return Err(invalid("PDF cross-reference table is empty"))
             }
-            Err(error) if allow_partial_pages || !is_local_decode_error(&error) => {
-                return Err(error)
-            }
+            Err(error) if strict_structure || !is_local_decode_error(&error) => return Err(error),
             _ => pdf.reconstruct()?,
         }
         if pdf.trailer.contains_key("Encrypt") {
@@ -829,7 +825,7 @@ impl Pdf {
                 exit_code: 3,
             });
         }
-        if !allow_partial_pages && !pdf.trailer.contains_key("Root") {
+        if !strict_structure && !pdf.trailer.contains_key("Root") {
             pdf.find_catalog()?;
         }
         Ok(pdf)
@@ -881,9 +877,9 @@ impl Pdf {
                 let Obj::Dict(dict) = lx.object(0)? else {
                     return Err(invalid("PDF trailer is not a dictionary"));
                 };
-                if self.allow_partial_pages && dict.contains_key("XRefStm") {
+                if self.strict_structure && dict.contains_key("XRefStm") {
                     return Err(unsupported(
-                        "Hybrid PDF cross-reference tables are not supported in partial-page mode",
+                        "PDF page selection and recovery do not support hybrid cross-reference tables",
                     ));
                 }
                 // `/Prev` is read from *this* trailer. The merged map below only
@@ -918,17 +914,16 @@ impl Pdf {
                 let number = (start + index) as u32;
                 match kind {
                     b'n' if off > 0
-                        && (!self.allow_partial_pages
-                            || (off as u64) < self.bytes.len() as u64) =>
+                        && (!self.strict_structure || (off as u64) < self.bytes.len() as u64) =>
                     {
                         self.xref
                             .entry(number)
                             .or_insert(XrefEntry::Offset(off as usize));
                     }
-                    b'f' if self.allow_partial_pages => {
+                    b'f' if self.strict_structure => {
                         self.xref.entry(number).or_insert(XrefEntry::Free);
                     }
-                    _ if self.allow_partial_pages => {
+                    _ if self.strict_structure => {
                         return Err(invalid("PDF xref entry has an invalid kind or offset"))
                     }
                     _ => {}
@@ -970,7 +965,7 @@ impl Pdf {
             Some(items) => items.iter().map(|v| v.as_int().unwrap_or(0)).collect(),
             None => vec![0, size],
         };
-        if self.allow_partial_pages && !index.len().is_multiple_of(2) {
+        if self.strict_structure && !index.len().is_multiple_of(2) {
             return Err(invalid("PDF xref stream /Index has an incomplete range"));
         }
         let data = self.decode_stream(&stream)?;
@@ -992,7 +987,7 @@ impl Pdf {
             }
             for i in 0..*count {
                 if pos + row > data.len() {
-                    if self.allow_partial_pages {
+                    if self.strict_structure {
                         return Err(invalid("Truncated PDF xref stream"));
                     }
                     break;
@@ -1007,11 +1002,11 @@ impl Pdf {
                 let kind = if widths[0] == 0 { 1 } else { fields[0] };
                 let number = (*start + i) as u32;
                 match kind {
-                    0 if self.allow_partial_pages => {
+                    0 if self.strict_structure => {
                         self.xref.entry(number).or_insert(XrefEntry::Free);
                     }
                     1 => {
-                        if self.allow_partial_pages
+                        if self.strict_structure
                             && (fields[1] == 0 || fields[1] >= self.bytes.len() as u64)
                         {
                             return Err(invalid(
@@ -1025,7 +1020,7 @@ impl Pdf {
                         }
                     }
                     2 => {
-                        if self.allow_partial_pages
+                        if self.strict_structure
                             && (fields[1] > u64::from(u32::MAX) || fields[2] > u64::from(u32::MAX))
                         {
                             return Err(invalid(
@@ -1088,7 +1083,7 @@ impl Pdf {
                 }
                 let end = match self.stream_end(start, &dict) {
                     Some(end) => end,
-                    None if self.allow_partial_pages => {
+                    None if self.strict_structure => {
                         return Err(invalid("PDF stream has no endstream marker"))
                     }
                     None => self.bytes.len(),
@@ -1123,7 +1118,7 @@ impl Pdf {
                     }
                 }
             }
-            if self.allow_partial_pages {
+            if self.strict_structure {
                 return None;
             }
         }
@@ -1148,7 +1143,7 @@ impl Pdf {
                     return Err(budget("PDF stream filter count exceeds budget"));
                 }
                 let filters: Vec<_> = items.iter().filter_map(Obj::as_name).collect();
-                if self.allow_partial_pages
+                if self.strict_structure
                     && filters.len() != items.len()
                     && !filters.contains(&"Crypt")
                 {
@@ -1315,7 +1310,7 @@ impl Pdf {
                 }
                 let (parsed, obj) = self.parse_indirect_at(offset)?;
                 if parsed != number {
-                    if self.allow_partial_pages {
+                    if self.strict_structure {
                         return Err(self.xref_error(invalid(
                             "PDF cross-reference entry points at a different object",
                         )));
@@ -1337,7 +1332,7 @@ impl Pdf {
             Some(XrefEntry::Free) => {
                 return Err(self.xref_error(invalid(format!("PDF object {number} has been freed"))))
             }
-            None if self.allow_partial_pages => {
+            None if self.strict_structure => {
                 return Err(self.xref_error(invalid(format!(
                     "PDF object {number} is missing from the cross-reference table"
                 ))))
@@ -1359,7 +1354,7 @@ impl Pdf {
     }
 
     fn xref_error(&self, mut error: Error) -> Error {
-        if self.allow_partial_pages && is_local_decode_error(&error) {
+        if self.strict_structure && is_local_decode_error(&error) {
             error.code = "invalid_pdf_xref";
         }
         error
@@ -1421,7 +1416,7 @@ impl Pdf {
         let Some((object_number, offset)) = offsets.get(index as usize) else {
             return Err(invalid("PDF object stream index is out of range"));
         };
-        if self.allow_partial_pages && *object_number != i64::from(number) {
+        if self.strict_structure && *object_number != i64::from(number) {
             return Err(invalid(
                 "PDF xref stream index points at a different object",
             ));
@@ -1452,14 +1447,22 @@ impl Pdf {
         dict: &BTreeMap<String, Obj>,
         key: &str,
     ) -> Result<Option<BTreeMap<String, Obj>>, Error> {
-        let Some(value) = get(dict, key) else {
+        let Some(value) = dict.get(key) else {
             return Ok(None);
         };
-        let resolved = optional_object(self.allow_partial_pages, self.resolve(value))?;
+        self.resolve_dictionary(value, key)
+    }
+
+    fn resolve_dictionary(
+        &mut self,
+        value: &Obj,
+        key: &str,
+    ) -> Result<Option<BTreeMap<String, Obj>>, Error> {
+        let resolved = optional_object(self.strict_structure, self.resolve(value))?;
         match resolved {
             None | Some(Obj::Null) => Ok(None),
             Some(Obj::Dict(dict)) => Ok(Some(dict)),
-            Some(_) if self.allow_partial_pages => {
+            Some(_) if self.strict_structure => {
                 Err(invalid(format!("PDF /{key} is not a dictionary")))
             }
             Some(other) => Ok(other.as_dict().cloned()),
@@ -1636,7 +1639,7 @@ fn parse_cmap(
     data: &[u8],
     decoder: &mut FontDecoder,
     total: &mut CmapBudget,
-    allow_partial_pages: bool,
+    strict_structure: bool,
 ) -> Result<(), Error> {
     // CMaps are PostScript, so the section markers are bare keywords rather
     // than PDF names. Locate them by byte search and parse only the operands.
@@ -1672,13 +1675,13 @@ fn parse_cmap(
             }
             match terminator {
                 b"endcodespacerange" => {
-                    let Some(Obj::Str(low)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(low)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Some(Obj::Str(_high)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(_high)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
@@ -1686,13 +1689,13 @@ fn parse_cmap(
                     code_bytes = code_bytes.max(low.len());
                 }
                 b"endbfchar" => {
-                    let Some(Obj::Str(src)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(src)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Some(Obj::Str(dst)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(dst)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
@@ -1703,19 +1706,19 @@ fn parse_cmap(
                     decoder.map.insert(big_endian_code(&src), text);
                 }
                 _ => {
-                    let Some(Obj::Str(low)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(low)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Some(Obj::Str(high)) = optional_object(allow_partial_pages, lx.object(0))?
+                    let Some(Obj::Str(high)) = optional_object(strict_structure, lx.object(0))?
                     else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Some(target) = optional_object(allow_partial_pages, lx.object(0))? else {
+                    let Some(target) = optional_object(strict_structure, lx.object(0))? else {
                         cursor = lx.i;
                         break;
                     };
@@ -1863,7 +1866,7 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
     };
     if let Some(descriptor) = font.get("FontDescriptor").cloned() {
         if let Some(Obj::Dict(fields)) =
-            optional_object(pdf.allow_partial_pages, pdf.resolve(&descriptor))?
+            optional_object(pdf.strict_structure, pdf.resolve(&descriptor))?
         {
             if let Some(missing) = fields
                 .get("MissingWidth")
@@ -1899,8 +1902,7 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
     }
     if let Some(descendants) = font.get("DescendantFonts").and_then(Obj::as_array) {
         if let Some(first) = descendants.first().cloned() {
-            if let Some(descendant) = optional_object(pdf.allow_partial_pages, pdf.resolve(&first))?
-            {
+            if let Some(descendant) = optional_object(pdf.strict_structure, pdf.resolve(&first))? {
                 if let Some(dict) = descendant.as_dict() {
                     if let Some(w) = dict.get("W").and_then(Obj::as_array) {
                         parse_cid_widths(w, &mut decoder);
@@ -1922,9 +1924,9 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
                 &data,
                 &mut decoder,
                 &mut pdf.cmap_budget,
-                pdf.allow_partial_pages,
+                pdf.strict_structure,
             )?;
-        } else if pdf.allow_partial_pages && !matches!(resolved, Obj::Null) {
+        } else if pdf.strict_structure && !matches!(resolved, Obj::Null) {
             return Err(invalid("PDF font /ToUnicode is not a stream"));
         }
     }
@@ -2339,17 +2341,50 @@ fn skip_inline_image(c: &mut Content) {
 
 type Resources = Rc<BTreeMap<String, Obj>>;
 
+struct InheritedResources {
+    declaration: Obj,
+    parent: Option<Rc<InheritedResources>>,
+    resolved: OnceCell<Option<Resources>>,
+}
+
+fn resolve_inherited_resources(
+    pdf: &mut Pdf,
+    resources: Option<&InheritedResources>,
+) -> Result<Option<Resources>, Error> {
+    let Some(resources) = resources else {
+        return Ok(None);
+    };
+    if let Some(resolved) = resources.resolved.get() {
+        return Ok(resolved.clone());
+    }
+    let inherited = resolve_inherited_resources(pdf, resources.parent.as_deref())?;
+    let resolved = pdf
+        .resolve_dictionary(&resources.declaration, "Resources")?
+        .map(Rc::new)
+        .or(inherited);
+    let _ = resources.resolved.set(resolved.clone());
+    Ok(resolved)
+}
+
 struct PageRef {
     contents: Option<Obj>,
-    resources: Result<Option<Resources>, Error>,
+    resources: Option<Obj>,
+    inherited: Option<Rc<InheritedResources>>,
+}
+
+#[derive(Default)]
+struct PageWalk<'a> {
+    selection: Option<&'a [u32]>,
+    page_count: u32,
+    pages: Vec<(u32, PageRef)>,
+    seen: HashSet<u32>,
 }
 
 fn collect_pages(
     pdf: &mut Pdf,
     node: Obj,
-    inherited: Option<Resources>,
-    out: &mut Vec<PageRef>,
-    seen: &mut HashSet<u32>,
+    inherited: Option<Rc<InheritedResources>>,
+    walk: &mut PageWalk<'_>,
     depth: usize,
 ) -> Result<(), Error> {
     if depth > MAX_DEPTH {
@@ -2359,44 +2394,63 @@ fn collect_pages(
     if pdf.page_tree_nodes > MAX_OBJECTS {
         return Err(budget("PDF page tree node budget exceeded"));
     }
-    if pdf.allow_partial_pages {
+    if pdf.strict_structure {
         let Obj::Ref(number) = &node else {
             return Err(invalid("PDF page tree entry is not an indirect reference"));
         };
-        if !seen.insert(*number) {
+        if !walk.seen.insert(*number) {
             return Err(invalid("PDF page tree contains a cycle or duplicate entry"));
         }
     }
     let resolved = pdf.resolve(&node)?;
     let mut dict = match resolved {
         Obj::Dict(dict) => dict,
-        Obj::Stream(stream) if !pdf.allow_partial_pages => stream.dict.clone(),
-        _ if pdf.allow_partial_pages => {
+        Obj::Stream(stream) if !pdf.strict_structure => stream.dict.clone(),
+        _ if pdf.strict_structure => {
             return Err(invalid("PDF page tree entry is not a dictionary"))
         }
         _ => return Ok(()),
     };
+    let resources = dict.remove("Resources");
     let kind = dict.get("Type").and_then(Obj::as_name).unwrap_or("");
-    if pdf.allow_partial_pages && depth == 0 && kind != "Pages" {
+    if pdf.strict_structure && depth == 0 && kind != "Pages" {
         return Err(invalid("PDF catalog /Pages does not point at a page tree"));
     }
-    let resources = pdf
-        .resolve_dict(&dict, "Resources")
-        .map(|resolved| resolved.map(Rc::new).or(inherited));
     match kind {
         "Page" => {
-            if out.len() == MAX_PAGES {
+            if walk.page_count as usize == MAX_PAGES {
                 return Err(budget("PDF page count exceeds budget"));
             }
-            out.push(PageRef {
-                contents: dict.remove("Contents"),
-                resources,
-            });
+            walk.page_count += 1;
+            if walk
+                .selection
+                .is_none_or(|pages| pages.binary_search(&walk.page_count).is_ok())
+            {
+                walk.pages.push((
+                    walk.page_count,
+                    PageRef {
+                        contents: dict.remove("Contents"),
+                        resources,
+                        inherited,
+                    },
+                ));
+            }
         }
         "Pages" => {
-            let resources = resources?;
+            let resources = if let Some(declaration) = resources {
+                Some(Rc::new(InheritedResources {
+                    declaration,
+                    parent: inherited,
+                    resolved: OnceCell::new(),
+                }))
+            } else {
+                inherited
+            };
+            if walk.selection.is_none() {
+                resolve_inherited_resources(pdf, resources.as_deref())?;
+            }
             let children = dict.remove("Kids");
-            let children = if pdf.allow_partial_pages {
+            let children = if pdf.strict_structure {
                 let kids = children.ok_or_else(|| invalid("PDF page tree has no /Kids array"))?;
                 Some(pdf.resolve(&kids)?)
             } else {
@@ -2404,22 +2458,22 @@ fn collect_pages(
             };
             let kids = match children {
                 Some(Obj::Array(kids)) => kids,
-                _ if pdf.allow_partial_pages => {
+                _ if pdf.strict_structure => {
                     return Err(invalid("PDF page tree /Kids is not an array"))
                 }
                 _ => Vec::new(),
             };
-            let start = out.len();
+            let start = walk.page_count;
             for kid in kids {
-                collect_pages(pdf, kid, resources.clone(), out, seen, depth + 1)?;
+                collect_pages(pdf, kid, resources.clone(), walk, depth + 1)?;
             }
-            if pdf.allow_partial_pages
-                && !matches!(dict.get("Count"), Some(Obj::Int(n)) if *n == (out.len() - start) as i64)
+            if pdf.strict_structure
+                && !matches!(dict.get("Count"), Some(Obj::Int(n)) if *n == i64::from(walk.page_count - start))
             {
                 return Err(invalid("PDF page tree /Count does not match its pages"));
             }
         }
-        _ if pdf.allow_partial_pages => {
+        _ if pdf.strict_structure => {
             return Err(invalid("PDF page tree entry has an invalid /Type"))
         }
         _ => {}
@@ -2427,22 +2481,33 @@ fn collect_pages(
     Ok(())
 }
 
-fn page_text(pdf: &mut Pdf, page: PageRef) -> Result<PageText, Error> {
+fn page_text(
+    pdf: &mut Pdf,
+    page: PageRef,
+    inherited: Option<Resources>,
+) -> Result<PageText, Error> {
     let mut fonts: BTreeMap<String, FontDecoder> = BTreeMap::new();
-    if let Some(resources) = page.resources? {
+    let resources = match page.resources {
+        Some(declaration) => pdf
+            .resolve_dictionary(&declaration, "Resources")?
+            .map(Rc::new)
+            .or(inherited),
+        None => inherited,
+    };
+    if let Some(resources) = resources {
         if let Some(font_dict) = pdf.resolve_dict(&resources, "Font")? {
             for (name, value) in font_dict {
-                let Some(resolved) = optional_object(pdf.allow_partial_pages, pdf.resolve(&value))?
+                let Some(resolved) = optional_object(pdf.strict_structure, pdf.resolve(&value))?
                 else {
                     continue;
                 };
                 if let Some(dict) = resolved.as_dict() {
                     if let Some(decoder) =
-                        optional_object(pdf.allow_partial_pages, load_font(pdf, dict))?
+                        optional_object(pdf.strict_structure, load_font(pdf, dict))?
                     {
                         fonts.insert(name, decoder);
                     }
-                } else if pdf.allow_partial_pages && !matches!(resolved, Obj::Null) {
+                } else if pdf.strict_structure && !matches!(resolved, Obj::Null) {
                     return Err(invalid("PDF font resource is not a dictionary"));
                 }
             }
@@ -2467,7 +2532,7 @@ fn page_text(pdf: &mut Pdf, page: PageRef) -> Result<PageText, Error> {
                         data.extend_from_slice(&part);
                         data.push(b'\n');
                     }
-                    _ if pdf.allow_partial_pages => {
+                    _ if pdf.strict_structure => {
                         return Err(invalid("PDF /Contents array entry is not a stream"))
                     }
                     _ => {}
@@ -2475,7 +2540,7 @@ fn page_text(pdf: &mut Pdf, page: PageRef) -> Result<PageText, Error> {
             }
         }
         Obj::Null => {}
-        _ if pdf.allow_partial_pages => {
+        _ if pdf.strict_structure => {
             return Err(invalid("PDF /Contents is neither a stream nor an array"))
         }
         _ => {}
@@ -2531,10 +2596,13 @@ pub struct PageDiagnostic {
 pub struct Document {
     pub page_count: u32,
     pub pages_with_text: u32,
-    /// `text_based` | `scanned` | `mixed` | `undetermined` for partial results.
+    /// `text_based` | `scanned` | `mixed` | `undetermined` for incomplete coverage.
     pub pdf_type: &'static str,
     pub needs_ocr: bool,
     pub pages_needing_ocr: Vec<u32>,
+    /// One-based pages requested by an explicit selector, in document order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages_selected: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages_undecodable: Vec<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2554,9 +2622,47 @@ pub struct ExtractionReport {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ExtractOptions {
+pub struct ExtractOptions<'a> {
     /// Allow page-local parse failures to leave a clearly marked partial result.
     pub allow_partial_pages: bool,
+    /// An explicit one-based selection, such as `1,3-5`.
+    pub pages: Option<&'a str>,
+}
+
+fn invalid_selection() -> Error {
+    Error {
+        code: "invalid_pdf_page_selection",
+        message:
+            "Use distinct one-based PDF page numbers or ranges within the document, such as 1,3-5"
+                .into(),
+        exit_code: 2,
+    }
+}
+
+fn page_selection(spec: &str) -> Result<Vec<u32>, Error> {
+    if spec.len() > MAX_PAGE_SELECTION_BYTES {
+        return Err(budget("PDF page selection exceeds byte budget"));
+    }
+    let parse = |s: &str| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|&page| page > 0 && page <= MAX_PAGES as u32 && s == page.to_string())
+            .ok_or_else(invalid_selection)
+    };
+    let mut pages = BTreeSet::new();
+    for range in spec.split(',') {
+        let (first, last) = match range.split_once('-') {
+            Some((first, last)) => (parse(first)?, parse(last)?),
+            None => {
+                let page = parse(range)?;
+                (page, page)
+            }
+        };
+        if first > last || (first..=last).any(|page| !pages.insert(page)) {
+            return Err(invalid_selection());
+        }
+    }
+    Ok(pages.into_iter().collect())
 }
 
 fn fail(report: &mut Report, error: Error) {
@@ -2575,9 +2681,25 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
 pub fn extract_with_options(
     policy: &Policy,
     path: &Path,
-    options: ExtractOptions,
+    options: ExtractOptions<'_>,
 ) -> ExtractionReport {
-    extract_opened_with_options(policy, path, options, policy.open(path))
+    extract_opened_with_options(policy, path, options, policy.open(path), true)
+}
+
+/// The document text envelope can omit sections before page strings are retained.
+pub(crate) fn extract_for_document(
+    policy: &Policy,
+    path: &Path,
+    options: ExtractOptions<'_>,
+    retain_page_records: bool,
+) -> ExtractionReport {
+    extract_opened_with_options(
+        policy,
+        path,
+        options,
+        policy.open(path),
+        retain_page_records,
+    )
 }
 
 pub(crate) fn extract_opened(
@@ -2585,20 +2707,22 @@ pub(crate) fn extract_opened(
     path: &Path,
     file: Result<File, Error>,
 ) -> ExtractionReport {
-    extract_opened_with_options(policy, path, ExtractOptions::default(), file)
+    extract_opened_with_options(policy, path, ExtractOptions::default(), file, true)
 }
 
 fn extract_opened_with_options(
     policy: &Policy,
     path: &Path,
-    options: ExtractOptions,
+    options: ExtractOptions<'_>,
     file: Result<File, Error>,
+    retain_page_records: bool,
 ) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-pdf-text";
     report.fidelity = "stored_text_layer_approximate_reading_order";
     let result = (|| {
+        let selection = options.pages.map(page_selection).transpose()?;
         let file = file?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
@@ -2617,14 +2741,15 @@ fn extract_opened_with_options(
         report.input.pdf_header = pdf_header(&bytes);
         report.input.evidence = Some("bounded_pdf_text_layer_parse");
 
-        let mut pdf = Pdf::load(bytes, options.allow_partial_pages)?;
+        let strict_structure = options.allow_partial_pages || selection.is_some();
+        let mut pdf = Pdf::load(bytes, strict_structure)?;
         let root = pdf
             .trailer
             .get("Root")
             .cloned()
             .ok_or_else(|| invalid("PDF has no catalog reference"))?;
         let catalog = pdf.resolve(&root)?;
-        if options.allow_partial_pages
+        if strict_structure
             && !matches!(&catalog, Obj::Dict(dict) if dict.get("Type").and_then(Obj::as_name) == Some("Catalog"))
         {
             return Err(invalid("PDF trailer /Root is not a catalog dictionary"));
@@ -2637,22 +2762,46 @@ fn extract_opened_with_options(
             .get("Pages")
             .cloned()
             .ok_or_else(|| invalid("PDF catalog has no /Pages tree"))?;
-        let mut refs = Vec::new();
-        collect_pages(&mut pdf, pages_ref, None, &mut refs, &mut HashSet::new(), 0)?;
-        if refs.is_empty() {
+        let mut walk = PageWalk {
+            selection: selection.as_deref(),
+            ..PageWalk::default()
+        };
+        collect_pages(&mut pdf, pages_ref, None, &mut walk, 0)?;
+        let PageWalk {
+            page_count,
+            pages: refs,
+            seen,
+            ..
+        } = walk;
+        if page_count == 0 {
             return Err(invalid("PDF page tree contains no pages"));
         }
+        if let Some(selection) = &selection {
+            if selection.last().is_some_and(|&last| last > page_count) {
+                return Err(invalid_selection());
+            }
+            // Drop page dictionaries from the cache after validating the tree.
+            // Only selected page declarations remain in `refs`.
+            for number in seen {
+                pdf.cache.remove(&number);
+            }
+        }
 
-        let page_count = refs.len() as u32;
-        let mut pages = Vec::with_capacity(refs.len());
+        let selected_count = refs.len() as u32;
+        let full_selection = selected_count == page_count;
+        let mut pages = if retain_page_records {
+            Vec::with_capacity(refs.len())
+        } else {
+            Vec::new()
+        };
         let mut needing_ocr = Vec::new();
         let mut page_diagnostics = Vec::new();
         let mut undecodable = 0usize;
         let mut with_text = 0u32;
         let mut joined = String::new();
-        for (index, page) in refs.into_iter().enumerate() {
-            let number = index as u32 + 1;
-            let extracted = match page_text(&mut pdf, page) {
+        for (number, page) in refs {
+            let inherited = resolve_inherited_resources(&mut pdf, page.inherited.as_deref())?;
+            let extracted = match page_text(&mut pdf, page, inherited) {
                 Ok(extracted) => extracted,
                 Err(error) if options.allow_partial_pages && is_local_decode_error(&error) => {
                     page_diagnostics.push(PageDiagnostic {
@@ -2674,15 +2823,23 @@ fn extract_opened_with_options(
                 if joined.len() + separator + text.len() > MAX_OUTPUT_CHARS {
                     return Err(budget("Joined PDF text exceeds the document byte budget"));
                 }
+                if !retain_page_records && joined.is_empty() {
+                    joined = text;
+                    continue;
+                }
                 if !joined.is_empty() {
                     joined.push_str("\n\n");
                 }
                 joined.push_str(&text);
             }
-            pages.push(Page { page: number, text });
+            if retain_page_records {
+                pages.push(Page { page: number, text });
+            }
         }
-        if pages.is_empty() {
-            let first = &page_diagnostics[0];
+        if with_text == 0 && needing_ocr.is_empty() {
+            let first = page_diagnostics
+                .first()
+                .ok_or_else(|| invalid("PDF page selection yielded no pages"))?;
             return Err(Error {
                 code: first.code,
                 message: format!(
@@ -2697,7 +2854,7 @@ fn extract_opened_with_options(
             });
         }
         let partial = !page_diagnostics.is_empty();
-        let pdf_type = if partial {
+        let pdf_type = if partial || !full_selection {
             "undetermined"
         } else if needing_ocr.is_empty() {
             "text_based"
@@ -2724,20 +2881,23 @@ fn extract_opened_with_options(
             });
         }
         if !needing_ocr.is_empty() {
+            let message = if full_selection {
+                format!("{} of {page_count} page(s) contain no text-showing operators; those pages need OCR and are reported in pages_needing_ocr rather than returned as empty text.", needing_ocr.len())
+            } else {
+                format!("{} of {selected_count} selected PDF page(s) yielded no stored text; see pages_needing_ocr for their original page numbers.", needing_ocr.len())
+            };
             report.warnings.push(Diagnostic {
                 code: "pdf_pages_need_ocr".into(),
-                message: format!(
-                    "{} of {page_count} page(s) contain no text-showing operators; those pages need OCR and are reported in pages_needing_ocr rather than returned as empty text.",
-                    needing_ocr.len()
-                ),
+                message,
             });
         }
         Ok(Document {
             page_count,
             pages_with_text: with_text,
             pdf_type,
-            needs_ocr: !partial && with_text == 0,
+            needs_ocr: full_selection && !partial && with_text == 0,
             pages_needing_ocr: needing_ocr,
+            pages_selected: selection.unwrap_or_default(),
             pages_undecodable: page_diagnostics.iter().map(|item| item.page).collect(),
             page_diagnostics,
             undecodable_codes: undecodable,
@@ -2821,16 +2981,177 @@ mod tests {
         extract_bytes_with_options(bytes, ExtractOptions::default())
     }
 
-    fn extract_bytes_with_options(bytes: Vec<u8>, options: ExtractOptions) -> ExtractionReport {
+    fn extract_bytes_with_options(bytes: Vec<u8>, options: ExtractOptions<'_>) -> ExtractionReport {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.pdf"), &bytes).unwrap();
         let policy = Policy::new(dir.path(), 64 * 1024 * 1024).unwrap();
         extract_with_options(&policy, Path::new("a.pdf"), options)
     }
 
-    const PARTIAL: ExtractOptions = ExtractOptions {
+    const PARTIAL: ExtractOptions<'static> = ExtractOptions {
         allow_partial_pages: true,
+        pages: None,
     };
+
+    fn selection_pdf() -> Vec<u8> {
+        let text = "BT /F1 12 Tf (First) Tj ET";
+        let stream = format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len());
+        synth(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /Resources << /Font << /F1 9 0 R >> >> >>",
+            "<< /Type /Page /Contents 7 0 R >>",
+            "<< /Type /Pages /Kids [8 0 R] /Count 1 /Resources 99 0 R >>",
+            "<< /Type /Page >>",
+            "<< /Type /Page /Contents 10 0 R >>",
+            &stream,
+            "<< /Type /Page /Contents 98 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length 1 /Filter /DCTDecode >>\nstream\nx\nendstream",
+        ], 1)
+    }
+
+    #[test]
+    fn page_selection_validates_ranges_and_preserves_document_order() {
+        assert_eq!(page_selection("5,1-3").unwrap(), [1, 2, 3, 5]);
+        assert_eq!(page_selection("1-5000").unwrap().len(), MAX_PAGES);
+        for invalid in [
+            "", "0", "01", "+1", " 1", "1,", "4-2", "1,1", "1-3,2", "1-2-3", "5001",
+        ] {
+            assert_eq!(
+                page_selection(invalid).unwrap_err().code,
+                "invalid_pdf_page_selection"
+            );
+        }
+        assert_eq!(
+            page_selection(&"1".repeat(MAX_PAGE_SELECTION_BYTES + 1))
+                .unwrap_err()
+                .code,
+            "security_rejected"
+        );
+    }
+
+    #[test]
+    fn selected_pages_skip_unrequested_contents_and_resource_branches() {
+        let bytes = selection_pdf();
+        assert!(extract_bytes(bytes.clone()).document.is_none());
+        let report = extract_bytes_with_options(
+            bytes.clone(),
+            ExtractOptions {
+                pages: Some("3,1"),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            (report.report.status, report.report.exit_code),
+            ("success", 0)
+        );
+        let doc = report.document.unwrap();
+        assert_eq!(doc.page_count, 4);
+        assert_eq!(doc.pages_selected, [1, 3]);
+        assert_eq!(
+            doc.pages.iter().map(|page| page.page).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert_eq!(doc.pages_with_text, 1);
+        assert_eq!(doc.text, "First");
+        assert!(doc.pages_undecodable.is_empty());
+        assert_eq!(doc.pages_needing_ocr, [3]);
+        assert_eq!(doc.pdf_type, "undetermined");
+        assert!(!doc.needs_ocr);
+
+        let report = extract_bytes_with_options(
+            bytes.clone(),
+            ExtractOptions {
+                pages: Some("4,1"),
+                ..PARTIAL
+            },
+        );
+        assert_eq!(
+            (report.report.status, report.report.exit_code),
+            ("partial", 5)
+        );
+        let doc = report.document.unwrap();
+        assert_eq!(doc.pages_selected, [1, 4]);
+        assert_eq!(doc.pages_undecodable, [4]);
+        assert!(doc.pages_needing_ocr.is_empty());
+        assert_eq!(doc.pages[0].page, 1);
+
+        let bad_ref = extract_bytes_with_options(
+            bytes.clone(),
+            ExtractOptions {
+                pages: Some("1-2"),
+                ..PARTIAL
+            },
+        );
+        assert!(bad_ref.document.is_none());
+        assert_eq!(bad_ref.report.diagnostics[0].code, "invalid_pdf_xref");
+
+        let bounds = extract_bytes_with_options(
+            bytes.clone(),
+            ExtractOptions {
+                pages: Some("5"),
+                ..Default::default()
+            },
+        );
+        assert!(bounds.document.is_none());
+        assert_eq!(
+            bounds.report.diagnostics[0].code,
+            "invalid_pdf_page_selection"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("selected.pdf");
+        std::fs::write(dir.path().join(path), bytes).unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        let result = crate::document::extract_with_options(
+            &policy,
+            path,
+            crate::document::DocumentOptions {
+                pages: Some("1,3"),
+                omit_sections: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.text, "First");
+        assert_eq!(result.pages, Some(4));
+        assert_eq!(result.pages_selected, [1, 3]);
+        assert!(result.sections.is_empty());
+    }
+
+    #[test]
+    fn page_selection_requires_full_tree_and_input_admission() {
+        let bytes = selection_pdf();
+        let options = ExtractOptions {
+            pages: Some("1"),
+            ..PARTIAL
+        };
+        for (bad, code) in [
+            (
+                String::from_utf8(bytes.clone())
+                    .unwrap()
+                    .replace("/Count 1", "/Count 2"),
+                "invalid_pdf",
+            ),
+            (
+                String::from_utf8(bytes.clone())
+                    .unwrap()
+                    .replace("/Root 1 0 R", "/Root 1 0 R /Encrypt << >>"),
+                "encrypted_pdf",
+            ),
+        ] {
+            let result = extract_bytes_with_options(bad.into_bytes(), options);
+            assert!(result.document.is_none());
+            assert_eq!(result.report.diagnostics[0].code, code);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("large.pdf");
+        std::fs::write(dir.path().join(path), &bytes).unwrap();
+        let policy = Policy::new(dir.path(), bytes.len() as u64 - 1).unwrap();
+        let result = extract_with_options(&policy, path, options);
+        assert!(result.document.is_none());
+        assert_eq!(result.report.diagnostics[0].code, "security_rejected");
+    }
 
     #[test]
     fn optional_partial_results_keep_original_page_numbers_and_separate_blanks() {

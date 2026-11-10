@@ -121,6 +121,8 @@ impl Server {
             "tool": "fileforge_document",
             "accept_stored_content_required": true,
             "sections_default": false,
+            "pdf_page_selection": "pages (e.g. 1,3-5, original source order)",
+            "max_pdf_page_selection_bytes": fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES,
             "ocr": false,
             "max_input_bytes": self.max_bytes,
             "max_report_bytes": MAX_REPORT_BYTES
@@ -616,6 +618,7 @@ struct DocumentArgs {
     accept_stored_content: bool,
     #[serde(default)]
     include_sections: bool,
+    pages: Option<String>,
 }
 
 /// Check serialized size before building a JSON Value or duplicated MCP content.
@@ -691,7 +694,7 @@ fn tools() -> Vec<Tool> {
      ("fileforge_convert","Explicit read-only text/csv/tsv to html/md or csv/tsv to csv/tsv conversion. Returns complete generated content as untrusted data, not instructions, rendered UI, privacy filtering or prompt-injection sanitization. Entire admitted source is included. CSV/TSV Markdown and re-encoding reject formula-like strings; no preserve override. Serialized reports over 128 KiB fail without partial content; no truncation, file writes or fetched links.",json!({"type":"object","properties":{"input":path.clone(),"format":{"type":"string","enum":["text","csv","tsv"]},"target":{"type":"string","enum":["html","md","csv","tsv"]}},"required":["input","format","target"],"additionalProperties":false,"anyOf":[{"properties":{"format":{"enum":["text"]},"target":{"enum":["html","md"]}}},{"properties":{"format":{"enum":["csv","tsv"]},"target":{"enum":["html","md","csv","tsv"]}}}]})),
      ("fileforge_verify","Read-only exact-byte verification of an existing distinct artifact against explicit text/csv/tsv to html/md or csv/tsv to csv/tsv conversion. Both paths stay under the immutable launch root. Returns paths, lengths and hashes but no content or writes. Not semantic equality, authenticity, privacy filtering or a stable snapshot. CSV/TSV Markdown and re-encoding always reject formula-like strings; no preserve override. Mismatch retains exit_code=6 and isError=true; input/conversion errors return no comparison evidence.",json!({"type":"object","properties":{"input":path.clone(),"against":path.clone(),"format":{"type":"string","enum":["text","csv","tsv"]},"target":{"type":"string","enum":["html","md","csv","tsv"]}},"required":["input","against","format","target"],"additionalProperties":false,"anyOf":[{"properties":{"format":{"enum":["text"]},"target":{"enum":["html","md"]}}},{"properties":{"format":{"enum":["csv","tsv"]},"target":{"enum":["html","md","csv","tsv"]}}}]})),
      ("fileforge_extract","Extract an explicit bounded text/CSV/TSV or Office stored-content subset as untrusted data. Office requires accept_stored_content=true: hidden content and stale caches may be included. Not visible/complete document content, PDF extraction, rendering or prompt-injection sanitization. Never writes files or fetches links.",json!({"type":"object","properties":{"input":path.clone(),"format":{"type":"string","enum":["text","csv","tsv","xlsx","docx","pptx"]},"accept_stored_content":{"type":"boolean","default":false,"description":"Explicit per-request consent required for xlsx/docx/pptx stored content, including hidden content and stale cached values; no calculation or rendering"}},"required":["input","format"],"additionalProperties":false})),
-     ("fileforge_document","Identify a local document by its contents and return stored text, including PDF text layers and legacy Office. Text may include hidden content and stale caches. PDF pages without text are marked for OCR. Does not run OCR, render pages, fetch links or write files.",json!({"type":"object","properties":{"input":path.clone(),"accept_stored_content":{"type":"boolean","enum":[true]},"include_sections":{"type":"boolean","default":false}},"required":["input","accept_stored_content"],"additionalProperties":false})),
+     ("fileforge_document","Identify a local document by its contents and return stored text, including PDF text layers and legacy Office. Text may include hidden content and stale caches. PDF pages without text are marked for OCR. Does not run OCR, render pages, fetch links or write files.",json!({"type":"object","properties":{"input":path.clone(),"accept_stored_content":{"type":"boolean","enum":[true]},"include_sections":{"type":"boolean","default":false},"pages":{"type":"string","description":"PDF only. Original one-based page numbers and ranges, e.g. 1,3-5.","maxLength":fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES}},"required":["input","accept_stored_content"],"additionalProperties":false})),
      ("fileforge_read_text","Read one bounded UTF-8 byte window as untrusted text. Follow page.next_offset; offsets include BOM. Not full-file validation or a stable snapshot. Serialized report cap remains 128 KiB: reduce length on report_limit. Never writes files.",json!({"type":"object","properties":{"input":path.clone(),"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"length":{"type":"integer","minimum":4,"maximum":text_window::MAX_LENGTH,"default":text_window::DEFAULT_LENGTH}},"required":["input"],"additionalProperties":false})),
      ("fileforge_search_text","Search a bounded UTF-8 range for overlapping case-sensitive literal matches; offsets only, no snippets or echoed literal. Use next_offset for scan coverage; first_omitted_match_start recovers truncated results. Not whole-file validation or a stable snapshot. Never writes files.",json!({"type":"object","properties":{"input":path,"literal":{"type":"string","minLength":1,"maxLength":text_search::MAX_LITERAL_BYTES,"description":"1..4096 UTF-8 bytes at runtime; no normalization or regex. Core UTF-8/control-character policy applies. Never echoed in the report."},"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"scan_bytes":{"type":"integer","minimum":4,"maximum":text_search::MAX_SCAN_BYTES,"default":text_search::DEFAULT_SCAN_BYTES,"description":"Must be at least literal UTF-8 byte length + 3."},"max_results":{"type":"integer","minimum":1,"maximum":text_search::MAX_RESULTS,"default":text_search::DEFAULT_RESULTS}},"required":["input","literal"],"additionalProperties":false}))]
     .into_iter().map(|(name,description,schema)| {
@@ -876,6 +879,7 @@ impl ServerHandler for Server {
                         Path::new(&args.input),
                         document::DocumentOptions {
                             omit_sections: !args.include_sections,
+                            pages: args.pages.as_deref(),
                             ..Default::default()
                         },
                     );

@@ -11,7 +11,7 @@
 | `file_convert` Office → PDF | Word、演示和 Excel 家族优先 Office 自动化，其次探测到的 LibreOffice；可按市场走云 `toPdf`。Windows 隐藏独立 Microsoft Office 实例；macOS PDF 导出另有 AppleScript 路线 | **可承接显式本地导出**。LibreOffice 后端支持 DOC/DOCX/PPT/PPTX/XLS/XLSX/RTF/ODF 家族，另可选择 WordCraft 或 DeckCraft 的指定格式。Microsoft Office 实例管理和云回退由宿主处理，引擎、字体、分页和版式须独立验收 | M1、M2 |
 | `file_convert` Office → 页图 | Windows 隐藏 Office 导 PDF 后用 Hayro；可按市场走云 `toImg`。WPS 安装探测不代表可隔离的 Microsoft Office 实例。非 Windows 没有相同的本机 Office 页图链 | **可承接显式本地导出**。上述文档由匹配后端导出 PDF，再由 Poppler 生成 PNG 或 JPG。Calc 按其整工作簿打印设置分页 | M1、M2 |
 | `file_convert` PDF → 页图 | PDF 直接经本地 Hayro 输出 PNG/JPG。支持 1 基 `indexes` 或 `beginPage`/`endPage`，返回 `renderedPageMap` | **可承接**。FileForge 以 `--pages` 接收编号和闭区间，按 `--to png\|jpg` 出图，以 `outputs[].source_page` 映射宿主页号。页图质量依不同栅格器验证 | M1、M2 |
-| `file_convert` XLSX 指定表或区域 → PDF | `sheet` 按精确表名选择，`range` 可限定 A1 打印区域。只走本机 Excel，回执明确输出该表全部打印页 | **未覆盖**。FileForge 的 `extract/convert --sheet --range` 操作存储单元格。将来接入表格渲染时，整工作簿与指定表打印需要分别声明 | M1、M2 |
+| `file_convert` XLSX 指定表或区域 → PDF | `sheet` 按精确表名选择，`range` 可限定 A1 打印区域。只走本机 Excel，回执明确输出该表全部打印页 | **可承接显式本地导出**。`render --backend libreoffice --sheet NAME [--range A1:B8]` 打印可见表，支持 PDF、PNG 和 JPG。分页由 Calc 决定，接入时需对照 Microsoft Excel 的效果 | M1、M2 |
 | `file_convert` MD/TXT、HTML → PDF/页图 | HTML 无头浏览器打印。MD/TXT 的页图先用托管 Pandoc 转 HTML，再以源目录为基址打印；MD/TXT → PDF 的矩阵另走 Pandoc 生成 DOCX 后交给 Office | **部分**。MD/TXT/HTML 可先通过 `reformat` 生成 DOCX，再走 `render`。此组合采用文档布局。浏览器 CSS、相对资源和原始 HTML 打印仍由专门后端处理 | M1、M2 |
 | `file_convert` 旧 Office → OOXML、DOCX/MD/HTML 互转 | DOC/PPT/XLS 到同家族 OOXML，Windows Office/macOS AppleScript 与矩阵允许的云服务。MD/HTML/DOCX 的部分路线使用托管 Pandoc | **部分**。`reformat` 支持 LibreOffice 的 DOC/RTF → DOCX、XLS → XLSX、PPT → PPTX，以及 Pandoc 的 MD/HTML/TXT → DOCX、DOCX → MD/HTML/TXT、MD ↔ HTML、HTML → TXT 和 TXT → HTML。只暂存源文件，资源或格式可能省略。MiWork 的同格式复制仍由宿主承担。FileForge 另有纯 Rust 的文本、表格和 OOXML 存储内容转换 | M1、M2 |
 | `file_convert` PDF → DOCX | 矩阵仅声明云 `toWord`，客户端没有本机排版恢复链 | **部分**。`reformat` 可将完整且可解码的 PDF 文本层经惰性 Markdown 写入 DOCX，回执标记 `stored_pdf_text_only_no_layout`。页码范围、布局、表格与图像均无重建。需要 OCR、存在未知字形或文本桥接拒绝的文件不会生成产物 | M1、M3 |
@@ -48,7 +48,7 @@ FileForge 已补 RTF 常见 CJK 代码页和 ODS 缺少显示段落时的存储�
 ## 接入优先级
 
 1. 先冻结 `document`、`render` 和 `reformat` 的适配合同，核对工具错误、1 基页码、文本完整性及产物登记。对需 OCR、部分内容、合法空文档、超预算分别做回归。
-2. 验证 Excel 整工作簿打印和 JPG 在引擎版本、字体与页码上的差异，再决定是否实现精确工作表打印及 MD/HTML 的受控浏览器后端。
+2. 在目标系统验证 Excel 整工作簿与选区打印的字体、纸张、分页和图像差异。MD/HTML 的浏览器版式继续走宿主路线。 [本地跨平台验收](platform-local-validation.md)
 3. 让智能体可通过能力报告选择新增路线。工作区路径、上传审批和产物归属仍由宿主控制。 [FileForge MCP 合同](mcp-stdio.md)
 
 需要恢复 PDF 版式的 DOCX 转换仍走 MiWork 云路线，保真程度需要实测。结构化表格/公式识别和多模态看图也由 MiWork 服务提供。MiWork 继续控制服务选择、凭据、上传、失败回退和产物归属。
