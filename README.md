@@ -20,7 +20,7 @@
 - **统一读取命令 `document <input> [--to text]`** 按容器路由到本地读取器，返回文本、来源、章节及页码证据。PDF 可用 `--json document INPUT --pages 1,3-5` 读取原始页码对应的正文，再用 `--allow-partial-pdf-pages` 保留可读页和失败页诊断。 [存储文本读取契约](docs/stored-text-extraction.md)
 - 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
-- 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。
+- 输出带 schema 版本、任务 ID、能力说明、警告、诊断和退出码的 JSON 报告。
 - 对显式文件列表做有界并发探测，并保持结果顺序。
 - 将显式选定 XLSX 工作表/矩形的已存储值转换为 CSV/TSV/HTML；也可显式 `--all-sheets` 生成包含 hidden/veryHidden 表的单个离线 HTML；不计算公式，缺失缓存拒绝，CSV/TSV 默认拒绝公式式文本。
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
@@ -40,7 +40,9 @@
 
 **尚未实现：** 任意格式互转、音视频解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、通用硬超时及执行中工作的强制取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
-**Office → PNG、JPG 或 PDF** 使用 `render`。调用方显式选择 WordCraft、DeckCraft 或 LibreOffice。已有 PDF 可直接选 Poppler 生成页图。结果包含页码、像素尺寸、SHA-256 和 `manifest.json`。传入 `--trusted-input` 后，引擎以调用方权限执行。 [渲染路线](docs/integration-contract.md#二页图与-pdf-渲染)
+常规能力范围放在 `notices`，实际风险、内容损失和失败分别在 `warnings`、`losses`、`diagnostics`。消费方迁移见[集成契约](docs/integration-contract.md#诊断分类与消费方迁移)，本轮本体修复与实测见[质量复测记录](docs/quality-validation-20261110.md)。
+
+**Office → PNG、JPG 或 PDF** 使用 `render`。调用方显式选择 WordCraft、DeckCraft 或 LibreOffice。已有 PDF 可直接选 Poppler 生成页图。默认一次导出全部页面，可省略 `--pages` 或传 `--pages all`；指定页码可导出子集。结果包含 `pages_selected`、页码、像素尺寸、SHA-256 和 `manifest.json`。传入 `--trusted-input` 后，引擎以调用方权限执行。 [渲染路线](docs/integration-contract.md#二页图与-pdf-渲染)
 
 XLSX 使用 LibreOffice 时可用 `--sheet "表名" --range B2:D8` 打印可见工作表或区域。Linux 和 macOS 的引擎安装、格式回归、进程清理和资源测量步骤见 [本地跨平台验收](docs/platform-local-validation.md)。
 
@@ -127,6 +129,8 @@ cargo run --locked -p fileforge-cli -- --root /tmp/fileforge-demo --json plan ta
 ```
 
 `batch` 示例故意包含不存在的文件，预期退出码为 `5`。两个显式 `plan` 示例预期为 `0`，仅验证并返回报告，不生成产物；省略 `--format` 的规划不会自动选择路线。上述 `cargo run` 未传 feature，运行的是默认 CLI，不继承前一次可选特性构建。
+
+想在浏览器里体验，可运行 `./demo/start.sh` 打开 [Streamlit Demo](demo/README.md)。它提供文件选择 / 上传、基础预览、FileForge 读取、解析、转换与下载；PPTX/Office 页图接入已有 `render` 路线，可选页导出 PNG/JPEG，多页打包下载。基础预览保持轻量，渲染仅在显式转换时调用已配置的本地引擎。
 
 <a id="cli-契约"></a>
 

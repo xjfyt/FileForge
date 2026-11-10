@@ -28,7 +28,7 @@
 | `cargo fmt --all -- --check`、`git diff --check` | 通过 |
 | 独立 corpus 黑盒 | 41/41 通过；绘图拒绝用例显式固定 strict，另保留 lossy 损失契约测试 |
 | 本地稳健性黑盒 | 38 通过，0 失败、0 跳过 |
-| Streamlit / bridge 端到端 | 10 通过，未跳过真实 PPTX 渲染 |
+| Streamlit / bridge 端到端 | 11 通过，未跳过真实 PPTX 渲染 |
 | Markdown 本地链接与锚点检查 | 通过 |
 
 Streamlit AppTest 的裸线程启动可能打印 `missing ScriptRunContext`，这是测试框架上下文提示；正常运行页面无该提示。未使用全局 warning 过滤或关闭真实诊断来获得上述结果。
