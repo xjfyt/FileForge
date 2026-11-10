@@ -871,10 +871,14 @@ impl ServerHandler for Server {
                     return extract(&policy, Path::new(&path), format);
                 }
                 Operation::Document(args) => {
-                    let mut report = document::extract(&policy, Path::new(&args.input));
-                    if !args.include_sections {
-                        report.sections.clear();
-                    }
+                    let report = document::extract_with_options(
+                        &policy,
+                        Path::new(&args.input),
+                        document::DocumentOptions {
+                            omit_sections: !args.include_sections,
+                            ..Default::default()
+                        },
+                    );
                     return bounded_report(&report, report.exit_code != 0);
                 }
             };

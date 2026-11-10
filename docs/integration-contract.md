@@ -150,6 +150,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 - `pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr` **只有 PDF 有值**，其余全部为 `null`/`false`/`[]`，
   不会用「页数未知但看起来像 1」这类猜测填充。
 - `needs_ocr=true` 表示全篇无文本层。混合 PDF 通过 `pages_needing_ocr` 标记待识别页。
+- `--json --allow-partial-pdf-pages` 可返回 `status=partial` 与退出码 5。按 `pages_undecodable` 和 `page_diagnostics` 检查缺失页，仍用 `pages_needing_ocr` 判断成功检查的无文字页。
 - `--no-sections` 保留全文和诊断，省略重复的章节正文。MCP `fileforge_document` 默认省略章节，调用时需要 `accept_stored_content:true`。读取结果携带解析器的 `losses`。
 - `source` 说明文本从哪条路径来（`pdf_text_layer`、`stored_legacy_text`、`stored_odf_text`、
   `stored_rtf_text`、`stored_epub_text`、`stored_body_text`、`stored_cell_values`、

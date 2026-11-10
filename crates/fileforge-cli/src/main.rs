@@ -39,8 +39,8 @@ struct Cli {
     root_explicit: bool,
     /// Maximum bytes per input file, including both verify source and --against artifact.
     /// OOXML extraction uses min(--max-bytes, 4 MiB) in strict mode and min(--max-bytes, 64 MiB) in lossy mode.
-    /// Verify artifacts also have a 16 MiB cap; read-text windows have no separate file-size cap.
-    /// The read-text source buffer remains at most 1 MiB+3 bytes regardless of file size; reports are separately bounded.
+    /// Verify artifacts also have a 16 MiB cap. Read-text and search-text check whole-file size against this option.
+    /// A read-text request buffers at most 1 MiB+3 bytes; its report has a separate budget.
     #[arg(long, global = true, default_value_t = DEFAULT_MAX_BYTES, value_parser = clap::value_parser!(u64).range(1..))]
     max_bytes: u64,
     /// OOXML admission policy. `strict` keeps the historical fail-closed subset;
@@ -272,6 +272,9 @@ enum Command {
         /// CSV/TSV only: override the format's default separator.
         #[arg(long, value_enum)]
         delimiter: Option<TableSeparator>,
+        /// PDF only: return readable pages and explicit diagnostics for failed pages. Requires --json.
+        #[arg(long)]
+        allow_partial_pdf_pages: bool,
         /// DOCX only: include separate stored header/footer stories in the full report.
         /// Does not infer pages, section application or visual order. Conflicts with --to.
         #[arg(long)]
@@ -330,6 +333,9 @@ enum Command {
         /// Omit the duplicate per-page, per-sheet or per-chapter text in the report.
         #[arg(long)]
         no_sections: bool,
+        /// Return a partial PDF report when individual pages fail. Requires --json.
+        #[arg(long)]
+        allow_partial_pdf_pages: bool,
     },
     /// CSV/TSV -> XLSX: fixed Sheet1 explicit text cells, mandatory output file, no formula/type inference.
     /// Consumer display/empty cells/OOXML escapes may differ; copy/paste or later CSV export can activate formula-like text.
@@ -644,6 +650,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "section_omission_flag": "--no-sections",
                 "max_workbook_text_bytes": fileforge_core::document::MAX_WORKBOOK_TEXT_BYTES,
                 "pdf_only_fields": ["pages", "needs_ocr", "pdf_type", "pages_needing_ocr"],
+                "partial_pdf_pages": {"flag":"--allow-partial-pdf-pages","requires_json":true,"default":false,"partial_exit_code":5},
                 "read_targets": ["text"],
                 "markdown_target": "not_a_read_target_use_convert",
                 "local_only": true,
@@ -894,6 +901,7 @@ fn run(cli: Cli) -> io::Result<u8> {
         format,
         encoding,
         delimiter,
+        allow_partial_pdf_pages,
         sheet,
         sheet_index,
         range,
@@ -905,6 +913,17 @@ fn run(cli: Cli) -> io::Result<u8> {
         ..
     } = &cli.command
     {
+        if *allow_partial_pdf_pages && (!cli.json || !matches!(format, ExtractionFormat::Pdf)) {
+            return emit_local_job(
+                Err(fileforge_core::Error {
+                    code: "invalid_arguments",
+                    message: "--allow-partial-pdf-pages requires --json and --format pdf".into(),
+                    exit_code: 2,
+                }),
+                cli.json,
+                |_| String::new(),
+            );
+        }
         if (encoding.is_some() || delimiter.is_some())
             && !matches!(format, ExtractionFormat::Csv | ExtractionFormat::Tsv)
         {
@@ -2530,19 +2549,20 @@ fn run(cli: Cli) -> io::Result<u8> {
             input,
             format: ExtractionFormat::Pdf,
             to,
+            allow_partial_pdf_pages,
             ..
         } => {
-            let result = fileforge_core::pdf_text::extract(&policy, &input);
-            if matches!(to, Some(DocumentTarget::Text)) {
+            let result = fileforge_core::pdf_text::extract_with_options(
+                &policy,
+                &input,
+                fileforge_core::pdf_text::ExtractOptions {
+                    allow_partial_pages: allow_partial_pdf_pages,
+                },
+            );
+            if matches!(to, Some(DocumentTarget::Text)) && !cli.json {
                 let Some(document) = &result.document else {
-                    if cli.json {
-                        let encoded = serde_json::to_vec(&result).map_err(io::Error::other)?;
-                        io::stdout().lock().write_all(&encoded)?;
-                        writeln!(io::stdout().lock())?;
-                    } else {
-                        for diagnostic in &result.report.diagnostics {
-                            eprintln!("{}: {}", diagnostic.code, diagnostic.message);
-                        }
+                    for diagnostic in &result.report.diagnostics {
+                        eprintln!("{}: {}", diagnostic.code, diagnostic.message);
                     }
                     return Ok(result.report.exit_code);
                 };
@@ -2663,7 +2683,12 @@ fn run(cli: Cli) -> io::Result<u8> {
             input,
             to,
             no_sections,
+            allow_partial_pdf_pages,
         } => {
+            if allow_partial_pdf_pages && !cli.json {
+                eprintln!("invalid_arguments: --allow-partial-pdf-pages requires --json");
+                return Ok(2);
+            }
             if matches!(to, Some(DocumentTarget::Md)) {
                 let message =
                     "document --to supports only text; Markdown is a conversion target, not a read";
@@ -2674,8 +2699,16 @@ fn run(cli: Cli) -> io::Result<u8> {
                 }
                 return Ok(2);
             }
-            let mut result = fileforge_core::document::extract(&policy, &input);
-            if matches!(to, Some(DocumentTarget::Text)) && !cli.json {
+            let raw_text = matches!(to, Some(DocumentTarget::Text)) && !cli.json;
+            let result = fileforge_core::document::extract_with_options(
+                &policy,
+                &input,
+                fileforge_core::document::DocumentOptions {
+                    allow_partial_pdf_pages,
+                    omit_sections: no_sections || raw_text,
+                },
+            );
+            if raw_text {
                 if result.exit_code == 0 {
                     let mut stdout = io::stdout().lock();
                     stdout.write_all(result.text.as_bytes())?;
@@ -2686,9 +2719,6 @@ fn run(cli: Cli) -> io::Result<u8> {
                     }
                 }
                 return Ok(result.exit_code);
-            }
-            if no_sections {
-                result.sections.clear();
             }
             let Some(encoded) = bounded_json(&result, fileforge_core::document::MAX_JSON_BYTES)
             else {

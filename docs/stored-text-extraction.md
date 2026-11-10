@@ -24,6 +24,7 @@
 ```bash
 fileforge --root <root> document <input> [--to text]
 fileforge --root <root> --json document <input> [--no-sections]
+fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 ```
 
 流程是「探测 → 路由 → 统一信封」：
@@ -44,6 +45,7 @@ fileforge --root <root> --json document <input> [--no-sections]
 | `needs_ocr` | **仅 PDF**，是否全篇无文本层 |
 | `pdf_type` | **仅 PDF**，`text_based` / `scanned` / `mixed` |
 | `pages_needing_ocr` | **仅 PDF**，一基页码升序 |
+| `pages_undecodable` / `page_diagnostics` | 部分 PDF 报告中的失败页原始序号、错误码和说明 |
 | `engine` / `fidelity` | 实际执行的引擎与保真声明 |
 | `input.detected_format` | 探测能证明的容器（`odf`/`ole2`/`ooxml_word`/…），与 `format` 不同是正常的 |
 | `diagnostics` / `warnings` / `losses` | 失败原因、降级说明与逐项解析损失 |
@@ -67,7 +69,7 @@ fileforge --root <root> --json document <input> [--no-sections]
 `--to text` 默认输出裸文本，与 `--json` 一起使用时返回报告。XLSX 的制表符展开限制为 8 MiB，超限可用 `extract --format xlsx` 按表或范围读取稀疏单元格。
 
 退出码沿用全局含义：`1` 是 I/O 失败（路径不存在、权限），`2` 是输入结构损坏，`3` 是
-「识别了但不支持 / 需要 OCR / 已加密」，`4` 是预算或安全检查拒绝。`document` **保留探测阶段的
+「识别了但不支持 / 已加密」，`4` 是预算或安全检查拒绝，`5` 是显式启用的 PDF 部分结果。`document` **保留探测阶段的
 退出码**：文件不存在就是 `1` + `status: failed`，不会因为「读不出正文」被改写成 `3` +
 `unsupported`，否则调用方会把路径错误当成格式不支持而跳过重试。
 
@@ -83,7 +85,7 @@ fileforge --root <root> --json document <input> [--no-sections]
 - **过滤器**：`FlateDecode`（含 PNG predictor 1–15）、`LZWDecode`（`/EarlyChange` 默认 1）、
   `RunLengthDecode`、`ASCIIHexDecode`、`ASCII85Decode`。`DCTDecode`/`JPXDecode`/`CCITTFaxDecode`
   只出现在图像 XObject 上，而文本路径从不解码图像；若**内容流**声明了不支持的过滤器，
-  该文档以 `unsupported_pdf` 整体拒绝，不返回残缺正文。
+  默认以 `unsupported_pdf` 整体拒绝。显式部分读取可报告这种单页故障。
 - **字体与编码**：`ToUnicode` CMap（`codespacerange`/`bfchar`/`bfrange`）、Type0/CID 的
   `/W`、`/DW` 宽度表、`FontDescriptor`/`MissingWidth`、WinAnsi 回退。
 - **排版判定**：内容流算子 `BT/ET/Tf/TL/Td/TD/T*/Tm/Tj/'/"/TJ/BI`；用未缩放的文本空间笔位
@@ -94,6 +96,12 @@ fileforge --root <root> --json document <input> [--no-sections]
 - **分类**：`text_based`（全部页有文本）、`scanned`（全部页无文本）、`mixed`。
   `needs_ocr` 只标记全篇无文本层，混合 PDF 按 `pages_needing_ocr` 选页。
 - **拒绝**：`/Encrypt` 一律拒绝（`encrypted_pdf`），不求凭据、不尝试解密。
+
+### PDF 逐页部分读取
+
+`--json document INPUT --allow-partial-pdf-pages` 和 `--json extract INPUT --format pdf --allow-partial-pdf-pages` 可以保留已读页。只在交叉引用与页树可核对时恢复单页失败。成功检查的无文字页仍列入 `pages_needing_ocr`，损坏页列入 `pages_undecodable` 并附逐页诊断。部分报告为 `status=partial`、退出 5、`pdf_type=undetermined`，原始总页数和页码保留。
+
+部分模式只恢复已定位到页面的内容流、字体或局部结构错误。交叉引用修复、混合 `/XRefStm`、缺失对象、加密、页树错误、所有页解码失败和文档级预算拒绝都会整体失败。默认读取仍保留既有的交叉引用修复路径。
 
 预算：输入 64 MiB、单流 32 MiB、累计解码 128 MiB、5000 页、20 万对象、嵌套 32 层、
 内容算子 500 万、输出 800 万字符、JSON 32 MiB。
@@ -123,8 +131,8 @@ fileforge --root <root> --json document <input> [--no-sections]
   `office:presentation`），再看 `mimetype`——**内容优先于声明**。
 - ODT：`text:h`/`text:p` 为段落，`text:span`/`text:a` 内联并入，`text:s`（按 `text:c` 展开空格）、
   `text:tab`、`text:line-break` 有明确字符含义，表格按行输出为制表符分隔。
-- ODS：每张 `table:table` 一个 section，`table-row`/`table-cell` 展开
-  `number-columns-repeated`/`number-rows-repeated`（单次重复上限 1024）。缺少显示文本时读取有类型的存储值，按预算展开。
+- ODS：每张 `table:table` 一个 section。有效行列重复数按原声明展开，内部空列保留，连续空行按正文归一化合并。零、负数和非数字声明拒绝。缺少显示文本时读取有类型的存储值。
+- ODF 统一在生成前检查累计展开字符预算。ZIP 条目继续校验，正文提取只保留内容、类型及清单数据。 [OASIS 重复属性规范](https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.pdf) · [合成回归](local-robustness.md)
 - ODP：每个 `draw:page` 一个 section，`text:p` 逐段输出；`notes`（备注页）不计入幻灯片正文。
 - 批注（`office:annotation`）与修订记录（`text:tracked-changes`）**不进正文**。
 - `META-INF/manifest.xml` 含 `encryption-data` 时拒绝（`encrypted_document`）。

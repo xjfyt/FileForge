@@ -14,9 +14,6 @@ use std::time::Instant;
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_TEXT_CHARS: usize = 8 * 1024 * 1024;
 pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
-/// A repeated cell/row count is an instruction, not a size; clamp it so a single
-/// attribute cannot expand into a multi-gigabyte table.
-const MAX_REPEAT: usize = 1024;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error {
@@ -96,72 +93,70 @@ impl Flavor {
 
 pub use crate::stored::{Document, ExtractionReport, Section};
 
-/// Byte ceiling while one paragraph is being built.
-///
-/// A character budget cannot be checked in O(1) on a growing `String`, and
-/// re-counting characters on every append would make a large table quadratic.
-/// UTF-8 is at most four bytes per character, so this is a conservative
-/// backstop; the exact limit is enforced once, in [`assemble`].
-const MAX_PARAGRAPH_BYTES: usize = MAX_TEXT_CHARS * 4;
+fn charge(left: &mut usize, count: usize) -> Result<(), Error> {
+    *left = left.checked_sub(count).ok_or_else(budget)?;
+    Ok(())
+}
+
+fn append(out: &mut String, text: &str, left: &mut usize) -> Result<(), Error> {
+    charge(left, text.chars().count())?;
+    out.push_str(text);
+    Ok(())
+}
 
 /// Inline text of one paragraph-level element.
 ///
 /// `text:s` carries a run length instead of spaces, `text:tab` and
 /// `text:line-break` are empty elements standing for a character, and every
 /// other child contributes its own text.
-fn inline(element: &Element, out: &mut String) {
-    if out.len() >= MAX_PARAGRAPH_BYTES {
-        return;
-    }
+fn inline(element: &Element, out: &mut String, left: &mut usize) -> Result<(), Error> {
     for child in &element.children {
         match child {
-            Node::Text(text) => out.push_str(text),
+            Node::Text(text) => append(out, text, left)?,
             Node::Element(inner) => match inner.name.as_str() {
                 "s" => {
-                    let count = inner
-                        .attr("c")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .unwrap_or(1)
-                        .clamp(1, MAX_REPEAT);
+                    let count = repeat(inner, "c")?;
+                    charge(left, count)?;
                     out.extend(std::iter::repeat_n(' ', count));
                 }
-                "tab" => out.push('\t'),
-                "line-break" => out.push('\n'),
+                "tab" => append(out, "\t", left)?,
+                "line-break" => append(out, "\n", left)?,
                 // Comments and change marks are not body content.
                 "annotation" | "tracked-changes" => {}
-                _ => inline(inner, out),
+                _ => inline(inner, out, left)?,
             },
         }
     }
+    Ok(())
 }
 
-fn paragraph(element: &Element) -> String {
-    let mut text = String::new();
-    inline(element, &mut text);
-    text
-}
-
-fn repeat(element: &Element, attribute: &str) -> usize {
-    element
-        .attr(attribute)
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(1)
-        .clamp(1, MAX_REPEAT)
+fn repeat(element: &Element, attribute: &str) -> Result<usize, Error> {
+    let Some(value) = element.attr(attribute) else {
+        return Ok(1);
+    };
+    let value = value.trim_ascii();
+    let digits = value
+        .strip_prefix('+')
+        .unwrap_or(value)
+        .trim_start_matches('0');
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid(format!("{attribute} must be a positive integer")));
+    }
+    digits.parse().map_err(|_| budget())
 }
 
 /// Collect the paragraphs of a Word-processing body in document order.
-fn collect_blocks(
-    element: &Element,
-    out: &mut Vec<String>,
-    table_bytes_left: &mut usize,
-) -> Result<(), Error> {
+fn collect_blocks(element: &Element, out: &mut String, left: &mut usize) -> Result<(), Error> {
     for child in element.elements() {
         match child.name.as_str() {
-            "p" | "h" => out.push(paragraph(child)),
+            "p" | "h" => {
+                inline(child, out, left)?;
+                append(out, "\n", left)?;
+            }
             // A table is one block of tab-delimited rows, not a list of cells.
-            "table" => collect_rows(child, out, false, table_bytes_left)?,
+            "table" => collect_rows(child, out, false, left)?,
             "annotation" | "tracked-changes" => {}
-            _ => collect_blocks(child, out, table_bytes_left)?,
+            _ => collect_blocks(child, out, left)?,
         }
     }
     Ok(())
@@ -169,28 +164,36 @@ fn collect_blocks(
 
 fn collect_rows(
     element: &Element,
-    rows: &mut Vec<String>,
+    rows: &mut String,
     stored_values: bool,
-    bytes_left: &mut usize,
+    left: &mut usize,
 ) -> Result<(), Error> {
     for child in element.elements() {
         match child.name.as_str() {
             "table-row" => {
-                let copies = repeat(child, "number-rows-repeated");
-                let limit = (*bytes_left / copies).checked_sub(1).ok_or_else(budget)?;
-                if rows.len() + copies > markup::MAX_NODES {
-                    return Err(budget());
+                let copies = repeat(child, "number-rows-repeated")?;
+                let row = row_text(child, stored_values, *left / copies)?;
+                if row.trim().is_empty() {
+                    // Normalization retains at most one interior blank line.
+                    // Trailing empty ranges are common in real workbooks.
+                    if !rows.is_empty() && !rows.ends_with("\n\n") {
+                        append(rows, "\n", left)?;
+                    }
+                    continue;
                 }
-                let row = row_text(child, stored_values, limit)?;
-                *bytes_left -= (row.len() + 1) * copies;
+                let count = (row.chars().count() + 1)
+                    .checked_mul(copies)
+                    .ok_or_else(budget)?;
+                charge(left, count)?;
                 for _ in 0..copies {
-                    rows.push(row.clone());
+                    rows.push_str(&row);
+                    rows.push('\n');
                 }
             }
             // A nested table is a separate sheet-like object; keep the outer
             // table's geometry intact and skip it.
             "table" => {}
-            _ => collect_rows(child, rows, stored_values, bytes_left)?,
+            _ => collect_rows(child, rows, stored_values, left)?,
         }
     }
     Ok(())
@@ -208,37 +211,39 @@ fn stored_cell_value(cell: &Element) -> Option<&str> {
     cell.attr(attr)
 }
 
-fn row_text(row: &Element, stored_values: bool, limit: usize) -> Result<String, Error> {
+fn row_text(row: &Element, stored_values: bool, mut left: usize) -> Result<String, Error> {
     let mut line = String::new();
-    let mut tabs = 0;
+    let mut tabs = 0usize;
     for cell in row.elements() {
         if !matches!(cell.name.as_str(), "table-cell" | "covered-table-cell") {
             continue;
         }
+        let copies = repeat(cell, "number-columns-repeated")?;
         let mut text = String::new();
+        let mut cell_left = left / copies;
         for paragraph_element in cell.elements().filter(|e| e.is("p")) {
             if !text.is_empty() {
-                text.push(' ');
+                append(&mut text, " ", &mut cell_left)?;
             }
-            text.push_str(&paragraph(paragraph_element));
+            inline(paragraph_element, &mut text, &mut cell_left)?;
         }
         let value = if text.is_empty() && stored_values && cell.is("table-cell") {
             stored_cell_value(cell).unwrap_or("")
         } else {
             &text
         };
-        let copies = repeat(cell, "number-columns-repeated");
         if value.is_empty() {
-            tabs += copies;
+            tabs = tabs.saturating_add(copies);
             continue;
         }
-        let cell_bytes = value
-            .len()
-            .saturating_mul(copies)
-            .saturating_add(tabs + copies - 1);
-        if cell_bytes > limit - line.len() {
-            return Err(budget());
-        }
+        let count = value
+            .chars()
+            .count()
+            .checked_mul(copies)
+            .and_then(|chars| chars.checked_add(tabs))
+            .and_then(|chars| chars.checked_add(copies - 1))
+            .ok_or_else(budget)?;
+        charge(&mut left, count)?;
         line.extend(std::iter::repeat_n('\t', tabs));
         line.push_str(value);
         for _ in 1..copies {
@@ -251,10 +256,10 @@ fn row_text(row: &Element, stored_values: bool, limit: usize) -> Result<String, 
 }
 
 fn text_sections(body: &Element) -> Result<Vec<Section>, Error> {
-    let mut blocks = Vec::new();
-    let mut table_bytes_left = MAX_PARAGRAPH_BYTES;
-    collect_blocks(body, &mut blocks, &mut table_bytes_left)?;
-    let text = normalize_lines(&blocks.join("\n"), false);
+    let mut blocks = String::new();
+    let mut left = MAX_TEXT_CHARS;
+    collect_blocks(body, &mut blocks, &mut left)?;
+    let text = normalize_lines(&blocks, false);
     Ok(vec![Section {
         name: "Body".into(),
         text,
@@ -263,66 +268,85 @@ fn text_sections(body: &Element) -> Result<Vec<Section>, Error> {
 
 fn spreadsheet_sections(body: &Element) -> Result<Vec<Section>, Error> {
     let mut sections = Vec::new();
-    let mut bytes_left = MAX_PARAGRAPH_BYTES;
+    let mut left = MAX_TEXT_CHARS;
     for table in body.elements().filter(|element| element.is("table")) {
         let name = table.attr("name").unwrap_or("Sheet").to_owned();
-        let mut rows = Vec::new();
-        collect_rows(table, &mut rows, true, &mut bytes_left)?;
-        let text = normalize_lines(&rows.join("\n"), true);
+        let mut rows = String::new();
+        collect_rows(table, &mut rows, true, &mut left)?;
+        let text = normalize_lines(&rows, true);
         sections.push(Section { name, text });
     }
     Ok(sections)
 }
 
-fn presentation_sections(body: &Element) -> Vec<Section> {
+fn presentation_sections(body: &Element) -> Result<Vec<Section>, Error> {
     let mut pages = Vec::new();
     body.descendants("page", &mut pages);
     let mut sections = Vec::with_capacity(pages.len());
+    let mut left = MAX_TEXT_CHARS;
     for (index, page) in pages.iter().enumerate() {
-        let mut paragraphs = Vec::new();
-        collect_page_paragraphs(page, &mut paragraphs);
-        let text = normalize_lines(&paragraphs.join("\n"), false);
+        let mut paragraphs = String::new();
+        collect_page_paragraphs(page, &mut paragraphs, &mut left)?;
+        let text = normalize_lines(&paragraphs, false);
         sections.push(Section {
             name: format!("Slide {}", index + 1),
             text,
         });
     }
-    sections
+    Ok(sections)
 }
 
-fn collect_page_paragraphs(element: &Element, out: &mut Vec<String>) {
+fn collect_page_paragraphs(
+    element: &Element,
+    out: &mut String,
+    left: &mut usize,
+) -> Result<(), Error> {
     for child in element.elements() {
         match child.name.as_str() {
-            "p" | "h" => out.push(paragraph(child)),
+            "p" | "h" => {
+                inline(child, out, left)?;
+                append(out, "\n", left)?;
+            }
             // Speaker notes belong to the notes page, not the slide surface.
             "notes" => {}
-            _ => collect_page_paragraphs(child, out),
+            _ => collect_page_paragraphs(child, out, left)?,
         }
     }
+    Ok(())
 }
 
 fn assemble(flavor: Flavor, sections: Vec<Section>) -> Result<Document, Error> {
-    let text = match flavor {
-        Flavor::Text => sections
-            .iter()
-            .map(|section| section.text.clone())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Flavor::Spreadsheet => sections
-            .iter()
-            .map(|section| format!("## {}\n{}", section.name, section.text))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Flavor::Presentation => sections
-            .iter()
-            .map(|section| format!("--- {} ---\n{}", section.name, section.text))
-            .collect::<Vec<_>>()
-            .join("\n\n"),
-    };
-    let text = normalize_lines(&text, flavor == Flavor::Spreadsheet);
-    if text.chars().count() > MAX_TEXT_CHARS {
-        return Err(budget());
+    let mut text = String::new();
+    let mut left = MAX_TEXT_CHARS;
+    for (index, section) in sections.iter().enumerate() {
+        if index > 0 {
+            let separator = if flavor == Flavor::Presentation {
+                "\n\n"
+            } else {
+                "\n"
+            };
+            append(&mut text, separator, &mut left)?;
+        }
+        match flavor {
+            Flavor::Text => {}
+            Flavor::Spreadsheet => {
+                append(&mut text, "## ", &mut left)?;
+                append(&mut text, &section.name, &mut left)?;
+                append(&mut text, "\n", &mut left)?;
+            }
+            Flavor::Presentation => {
+                append(&mut text, "--- ", &mut left)?;
+                append(&mut text, &section.name, &mut left)?;
+                append(&mut text, " ---\n", &mut left)?;
+            }
+        }
+        append(&mut text, &section.text, &mut left)?;
     }
+    let text = if flavor == Flavor::Text {
+        text
+    } else {
+        normalize_lines(&text, flavor == Flavor::Spreadsheet)
+    };
     if text.trim().is_empty() {
         return Err(unsupported(
             "OpenDocument package contains no stored body text (images or drawings only)",
@@ -336,25 +360,38 @@ fn assemble(flavor: Flavor, sections: Vec<Section>) -> Result<Document, Error> {
 }
 
 fn parse_package(bytes: &[u8]) -> Result<(Flavor, Document), Error> {
-    let parts = crate::xlsx::decode_parts(bytes).map_err(|error| {
+    let mut parts = crate::xlsx::decode_selected_parts(
+        bytes,
+        &["mimetype", "content.xml", "META-INF/manifest.xml"],
+    )
+    .map_err(|error| {
         if error.code == "invalid_xlsx" {
             invalid("OpenDocument package is not a readable ZIP container")
         } else {
             error
         }
     })?;
-    if let Some(manifest) = parts.get("META-INF/manifest.xml") {
-        if manifest
-            .windows(b"encryption-data".len())
-            .any(|window| window == b"encryption-data")
-        {
+    if let Some(manifest) = parts.remove("META-INF/manifest.xml") {
+        let manifest = markup::parse(&manifest).map_err(|error| match error {
+            ParseError::Malformed => invalid("Malformed OpenDocument manifest"),
+            ParseError::Budget => budget(),
+        })?;
+        let mut encrypted_parts = Vec::new();
+        manifest.descendants("encryption-data", &mut encrypted_parts);
+        if manifest.is("encryption-data") || !encrypted_parts.is_empty() {
             return Err(encrypted());
         }
     }
+    let declared = parts.remove("mimetype").and_then(|bytes| {
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(Flavor::from_mimetype)
+    });
     let content = parts
-        .get("content.xml")
+        .remove("content.xml")
         .ok_or_else(|| invalid("OpenDocument package has no content.xml"))?;
-    let root = markup::parse(content).map_err(markup_error)?;
+    let root = markup::parse(&content).map_err(markup_error)?;
+    drop(content);
     let mut bodies = Vec::new();
     root.descendants("body", &mut bodies);
     let body = bodies
@@ -365,12 +402,7 @@ fn parse_package(bytes: &[u8]) -> Result<(Flavor, Document), Error> {
     let found = Flavor::of_body(body);
     let flavor = found
         .map(|(flavor, _)| flavor)
-        .or_else(|| {
-            parts
-                .get("mimetype")
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .and_then(Flavor::from_mimetype)
-        })
+        .or(declared)
         .ok_or_else(|| {
             unsupported(
                 "OpenDocument package is neither a text, spreadsheet nor presentation document",
@@ -380,7 +412,7 @@ fn parse_package(bytes: &[u8]) -> Result<(Flavor, Document), Error> {
     let sections = match flavor {
         Flavor::Text => text_sections(container)?,
         Flavor::Spreadsheet => spreadsheet_sections(container)?,
-        Flavor::Presentation => presentation_sections(container),
+        Flavor::Presentation => presentation_sections(container)?,
     };
     let document = assemble(flavor, sections)?;
     Ok((flavor, document))
@@ -528,6 +560,48 @@ mod tests {
     }
 
     #[test]
+    fn ods_preserves_large_column_repeats_and_collapses_empty_row_runs() {
+        let (_, document) = parse_package(&archive(
+            "application/vnd.oasis.opendocument.spreadsheet",
+            r#"<office:spreadsheet><table:table table:name="Sheet1">
+                <table:table-row><table:table-cell table:number-columns-repeated="1025"><text:p>X</text:p></table:table-cell><table:table-cell><text:p>TAIL</text:p></table:table-cell></table:table-row>
+                <table:table-row table:number-rows-repeated="1048576"><table:table-cell table:number-columns-repeated="16384"/></table:table-row>
+                <table:table-row><table:table-cell><text:p>LAST</text:p></table:table-cell></table:table-row>
+            </table:table></office:spreadsheet>"#,
+        )).unwrap();
+        let mut lines = document.sections[0].text.lines();
+        let fields: Vec<_> = lines.next().unwrap().split('\t').collect();
+        assert_eq!(fields.len(), 1026);
+        assert_eq!(fields[1025], "TAIL");
+        assert_eq!(lines.collect::<Vec<_>>(), ["", "LAST"]);
+    }
+
+    #[test]
+    fn malformed_repeats_fail_and_whitespace_amplification_is_charged_early() {
+        for count in ["0", "-1", "two", "184467440737095516160"] {
+            let xml = format!(
+                r#"<table-row><table-cell number-columns-repeated="{count}"><p>x</p></table-cell></table-row>"#
+            );
+            let row = markup::parse(xml.as_bytes()).unwrap();
+            let expected = if count.starts_with("184") {
+                "security_rejected"
+            } else {
+                "invalid_odf"
+            };
+            assert_eq!(row_text(&row, true, 64).unwrap_err().code, expected);
+        }
+        let body =
+            markup::parse(br#"<text><p>A<s c="3"/>B</p><p>C<s c="3"/>D</p></text>"#).unwrap();
+        let mut out = String::new();
+        let mut left = 10;
+        assert_eq!(
+            collect_blocks(&body, &mut out, &mut left).unwrap_err().code,
+            "security_rejected"
+        );
+        assert_eq!(out, "A   B\nC   ");
+    }
+
+    #[test]
     fn spreadsheet_uses_typed_stored_values_only_when_cell_text_is_empty() {
         let archive = archive(
             "application/vnd.oasis.opendocument.spreadsheet",
@@ -592,6 +666,20 @@ mod tests {
             parse_package(&archive).unwrap_err().code,
             "encrypted_document"
         );
+    }
+
+    #[test]
+    fn manifest_path_named_encryption_data_is_not_an_encryption_marker() {
+        let content = format!("{HEAD}<office:text><text:p>Body</text:p></office:text>{TAIL}");
+        let archive = package(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.text"),
+            ("content.xml", content.as_bytes()),
+            (
+                "META-INF/manifest.xml",
+                b"<manifest><file-entry full-path='encryption-data.txt'/></manifest>",
+            ),
+        ]);
+        assert_eq!(parse_package(&archive).unwrap().1.text, "Body");
     }
 
     #[test]

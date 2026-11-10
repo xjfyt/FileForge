@@ -39,10 +39,14 @@ pub struct DocumentText {
     pub pages: Option<u32>,
     /// True when all PDF pages lack text; mixed PDFs use pages_needing_ocr.
     pub needs_ocr: bool,
-    /// `text_based`, `scanned` or `mixed`, PDF only.
+    /// `text_based`, `scanned`, `mixed` or `undetermined`, PDF only.
     pub pdf_type: Option<String>,
     /// One-based page numbers without a text layer, ascending.
     pub pages_needing_ocr: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages_undecodable: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub page_diagnostics: Vec<pdf_text::PageDiagnostic>,
     pub engine: &'static str,
     pub fidelity: &'static str,
     pub input: Input,
@@ -62,6 +66,8 @@ struct Parts {
     needs_ocr: bool,
     pdf_type: Option<String>,
     pages_needing_ocr: Vec<u32>,
+    pages_undecodable: Vec<u32>,
+    page_diagnostics: Vec<pdf_text::PageDiagnostic>,
 }
 
 impl Parts {
@@ -75,6 +81,8 @@ impl Parts {
             needs_ocr: false,
             pdf_type: None,
             pages_needing_ocr: Vec::new(),
+            pages_undecodable: Vec::new(),
+            page_diagnostics: Vec::new(),
         }
     }
 }
@@ -92,6 +100,8 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         needs_ocr: parts.needs_ocr,
         pdf_type: parts.pdf_type,
         pages_needing_ocr: parts.pages_needing_ocr,
+        pages_undecodable: parts.pages_undecodable,
+        page_diagnostics: parts.page_diagnostics,
         engine: report.engine,
         fidelity: report.fidelity,
         input: probe,
@@ -130,6 +140,8 @@ fn rejected(
         needs_ocr: false,
         pdf_type: None,
         pages_needing_ocr: Vec::new(),
+        pages_undecodable: Vec::new(),
+        page_diagnostics: Vec::new(),
         engine: "fileforge-document",
         fidelity: "no_text_extracted",
         input: probe,
@@ -141,36 +153,60 @@ fn rejected(
     }
 }
 
-fn pdf(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
-    let result = pdf_text::extract(policy, path);
+fn pdf(
+    policy: &Policy,
+    path: &Path,
+    probe: Input,
+    start: Instant,
+    options: DocumentOptions,
+) -> DocumentText {
+    let result = pdf_text::extract_with_options(
+        policy,
+        path,
+        pdf_text::ExtractOptions {
+            allow_partial_pages: options.allow_partial_pdf_pages,
+        },
+    );
     let mut parts = Parts::stored("pdf_text_layer", "pdf", String::new());
-    if let Some(document) = &result.document {
-        parts.text = document.text.clone();
+    if let Some(document) = result.document {
+        parts.text = document.text;
         parts.pages = Some(document.page_count);
         parts.needs_ocr = document.needs_ocr;
         parts.pdf_type = Some(document.pdf_type.to_owned());
-        parts.pages_needing_ocr = document.pages_needing_ocr.clone();
-        parts.sections = document
-            .pages
-            .iter()
-            .map(|page| Section {
-                name: format!("Page {}", page.page),
-                text: page.text.clone(),
-            })
-            .collect();
+        parts.pages_needing_ocr = document.pages_needing_ocr;
+        parts.pages_undecodable = document.pages_undecodable;
+        parts.page_diagnostics = document.page_diagnostics;
+        if !options.omit_sections {
+            parts.sections = document
+                .pages
+                .into_iter()
+                .map(|page| Section {
+                    name: format!("Page {}", page.page),
+                    text: page.text,
+                })
+                .collect();
+        }
     }
     assemble(probe, &result.report, parts, start)
 }
 
-fn word(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
+fn word(
+    policy: &Policy,
+    path: &Path,
+    probe: Input,
+    start: Instant,
+    omit_sections: bool,
+) -> DocumentText {
     let result = docx::extract(policy, path);
     let mut parts = Parts::stored("stored_body_text", "docx", String::new());
-    if let Some(document) = &result.document {
-        parts.text = document.text.clone();
-        parts.sections = vec![Section {
-            name: "Body".into(),
-            text: document.text.clone(),
-        }];
+    if let Some(document) = result.document {
+        if !omit_sections {
+            parts.sections = vec![Section {
+                name: "Body".into(),
+                text: document.text.clone(),
+            }];
+        }
+        parts.text = document.text;
     }
     assemble(probe, &result.report, parts, start)
 }
@@ -200,24 +236,38 @@ fn slide_text(slide: &pptx::Slide) -> String {
     out.trim_end().to_owned()
 }
 
-fn slides(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
+fn slides(
+    policy: &Policy,
+    path: &Path,
+    probe: Input,
+    start: Instant,
+    omit_sections: bool,
+) -> DocumentText {
     let result = pptx::extract(policy, path);
     let mut parts = Parts::stored("stored_slide_text", "pptx", String::new());
-    if let Some(document) = &result.presentation {
-        parts.text = document.text.clone();
-        parts.sections = document
-            .slides
-            .iter()
-            .map(|slide| Section {
-                name: format!("Slide {}", slide.index),
-                text: slide_text(slide),
-            })
-            .collect();
+    if let Some(document) = result.presentation {
+        parts.text = document.text;
+        if !omit_sections {
+            parts.sections = document
+                .slides
+                .iter()
+                .map(|slide| Section {
+                    name: format!("Slide {}", slide.index),
+                    text: slide_text(slide),
+                })
+                .collect();
+        }
     }
     assemble(probe, &result.report, parts, start)
 }
 
-fn cells(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
+fn cells(
+    policy: &Policy,
+    path: &Path,
+    probe: Input,
+    start: Instant,
+    omit_sections: bool,
+) -> DocumentText {
     let result = xlsx::extract(policy, path);
     let mut parts = Parts::stored("stored_cell_values", "xlsx", String::new());
     if let Some(workbook) = &result.workbook {
@@ -239,10 +289,12 @@ fn cells(policy: &Policy, path: &Path, probe: Input, start: Instant) -> Document
             parts.text.push_str(&heading);
             parts.text.push_str(&text);
             parts.text.push('\n');
-            parts.sections.push(Section {
-                name: sheet.name.clone(),
-                text,
-            });
+            if !omit_sections {
+                parts.sections.push(Section {
+                    name: sheet.name.clone(),
+                    text,
+                });
+            }
         }
         parts.text = parts.text.trim_end().to_owned();
     }
@@ -302,19 +354,15 @@ fn stored(
     probe: Input,
     start: Instant,
     result: crate::stored::ExtractionReport,
+    omit_sections: bool,
 ) -> DocumentText {
     let mut parts = Parts::stored(source, "unknown", String::new());
-    if let Some(document) = &result.document {
+    if let Some(document) = result.document {
         parts.format = document.format;
-        parts.text = document.text.clone();
-        parts.sections = document
-            .sections
-            .iter()
-            .map(|section| Section {
-                name: section.name.clone(),
-                text: section.text.clone(),
-            })
-            .collect();
+        parts.text = document.text;
+        if !omit_sections {
+            parts.sections = document.sections;
+        }
     }
     assemble(probe, &result.report, parts, start)
 }
@@ -322,8 +370,8 @@ fn stored(
 fn text_file(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
     let result = plain_text::extract(policy, path);
     let mut parts = Parts::stored("decoded_utf8_text", "text", String::new());
-    if let Some(document) = &result.document {
-        parts.text = document.text.clone();
+    if let Some(document) = result.document {
+        parts.text = document.text;
     }
     assemble(probe, &result.report, parts, start)
 }
@@ -352,8 +400,22 @@ fn delimited_text(
     assemble(probe, &result.report, parts, start)
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DocumentOptions {
+    pub allow_partial_pdf_pages: bool,
+    pub omit_sections: bool,
+}
+
 /// Read `path` as whatever document it actually is.
 pub fn extract(policy: &Policy, path: &Path) -> DocumentText {
+    extract_with_options(policy, path, DocumentOptions::default())
+}
+
+pub fn extract_with_options(
+    policy: &Policy,
+    path: &Path,
+    options: DocumentOptions,
+) -> DocumentText {
     let start = Instant::now();
     // The probe settles the container family (OOXML, OpenDocument, EPUB) before
     // any payload is decoded, so the dispatch below never guesses from a name.
@@ -383,23 +445,39 @@ pub fn extract(policy: &Policy, path: &Path) -> DocumentText {
     }
     let input = probe.input;
     match format {
-        Some(Format::Pdf) => pdf(policy, path, input, start),
-        Some(Format::OoxmlWord) => word(policy, path, input, start),
-        Some(Format::OoxmlSpreadsheet) => cells(policy, path, input, start),
-        Some(Format::OoxmlPresentation) => slides(policy, path, input, start),
+        Some(Format::Pdf) => pdf(policy, path, input, start, options),
+        Some(Format::OoxmlWord) => word(policy, path, input, start, options.omit_sections),
+        Some(Format::OoxmlSpreadsheet) => cells(policy, path, input, start, options.omit_sections),
+        Some(Format::OoxmlPresentation) => {
+            slides(policy, path, input, start, options.omit_sections)
+        }
         Some(Format::Ole2) => stored(
             "stored_legacy_text",
             input,
             start,
             legacy::extract_auto(policy, path),
+            options.omit_sections,
         ),
-        Some(Format::Odf) => stored("stored_odf_text", input, start, odf::extract(policy, path)),
-        Some(Format::Rtf) => stored("stored_rtf_text", input, start, rtf::extract(policy, path)),
+        Some(Format::Odf) => stored(
+            "stored_odf_text",
+            input,
+            start,
+            odf::extract(policy, path),
+            options.omit_sections,
+        ),
+        Some(Format::Rtf) => stored(
+            "stored_rtf_text",
+            input,
+            start,
+            rtf::extract(policy, path),
+            options.omit_sections,
+        ),
         Some(Format::Epub) => stored(
             "stored_epub_text",
             input,
             start,
             epub::extract(policy, path),
+            options.omit_sections,
         ),
         // Plain UTF-8 is read as text; row structure needs an explicit dialect,
         // so CSV and TSV are only split by `extract_delimited`.

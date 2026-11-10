@@ -17,10 +17,13 @@
 //! - Every read is bounded and every budget failure is a hard error.
 use crate::{Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
+use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 /// Source-file ceiling for a text-layer pass. Larger than the OOXML strict
@@ -42,6 +45,7 @@ pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REF_DEPTH: usize = 8;
 /// Cross-reference sections followed through `/Prev` before giving up.
 const MAX_XREF_SECTIONS: usize = 64;
+const MAX_STREAM_FILTERS: usize = 16;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error {
@@ -65,6 +69,21 @@ fn budget(message: impl Into<String>) -> Error {
     }
 }
 
+fn is_local_decode_error(error: &Error) -> bool {
+    matches!(error.code, "invalid_pdf" | "unsupported_pdf")
+}
+
+fn optional_object<T>(
+    allow_partial_pages: bool,
+    result: Result<T, Error>,
+) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if !allow_partial_pages && is_local_decode_error(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 // ── Object model ────────────────────────────────────────────────────────────
 
 #[derive(Clone, Debug)]
@@ -77,14 +96,14 @@ enum Obj {
     Name(String),
     Array(Vec<Obj>),
     Dict(BTreeMap<String, Obj>),
-    Stream(Box<StreamObj>),
+    Stream(Rc<StreamObj>),
     Ref(u32),
 }
 
 #[derive(Clone, Debug)]
 struct StreamObj {
     dict: BTreeMap<String, Obj>,
-    raw: Vec<u8>,
+    raw: Range<usize>,
 }
 
 impl Obj {
@@ -514,9 +533,8 @@ fn png_unpredict(data: &[u8], columns: usize, colors: usize, bpc: usize) -> Resu
     Ok(out)
 }
 
-fn flate_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+fn flate_decode(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<(), Error> {
     use std::io::Read as _;
-    let mut out = Vec::new();
     let mut decoder = flate2::read::ZlibDecoder::new(data);
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -531,11 +549,11 @@ fn flate_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
         }
         out.extend_from_slice(&buf[..read]);
     }
-    Ok(out)
+    Ok(())
 }
 
-fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
-    let mut nibbles = Vec::new();
+fn ascii_hex_decode(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<(), Error> {
+    let mut pending = None;
     for &c in data {
         if c == b'>' {
             break;
@@ -547,19 +565,22 @@ fn ascii_hex_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
             b if is_ws(b) => continue,
             _ => return Err(invalid("Invalid ASCIIHex PDF stream")),
         };
-        nibbles.push(v);
-        if nibbles.len() > limit * 2 {
-            return Err(budget("ASCIIHex PDF stream exceeds byte budget"));
+        if let Some(high) = pending.take() {
+            out.push(high | v);
+        } else {
+            if out.len() == limit {
+                return Err(budget("ASCIIHex PDF stream exceeds byte budget"));
+            }
+            pending = Some(v << 4);
         }
     }
-    if nibbles.len() % 2 == 1 {
-        nibbles.push(0);
+    if let Some(high) = pending {
+        out.push(high);
     }
-    Ok(nibbles.chunks(2).map(|p| (p[0] << 4) | p[1]).collect())
+    Ok(())
 }
 
-fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
+fn ascii85_decode(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<(), Error> {
     let mut group = [0u8; 5];
     let mut n = 0usize;
     let mut iter = data.iter().copied().peekable();
@@ -620,13 +641,15 @@ fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
         let bytes = value.to_be_bytes();
         out.extend_from_slice(&bytes[..n - 1]);
     }
-    Ok(out)
+    if out.len() > limit {
+        return Err(budget("ASCII85 PDF stream exceeds byte budget"));
+    }
+    Ok(())
 }
 
 /// `RunLengthDecode` (PDF 1.0 era): a control byte selects a literal run or a
 /// repeated byte run, and 128 ends the stream.
-fn run_length_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
-    let mut out = Vec::new();
+fn run_length_decode(data: &[u8], limit: usize, out: &mut Vec<u8>) -> Result<(), Error> {
     let mut i = 0usize;
     while i < data.len() {
         let control = data[i];
@@ -652,13 +675,18 @@ fn run_length_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
             return Err(budget("RunLength PDF stream exceeds byte budget"));
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// PDF `LZWDecode`: 9- to 12-bit MSB-first codes, 256 clears the table and 257
 /// ends the data. PDF makes the code width grow one code early
 /// (`/EarlyChange 1`, the default), which is the opposite of TIFF.
-fn lzw_decode(data: &[u8], limit: usize, early_change: bool) -> Result<Vec<u8>, Error> {
+fn lzw_decode(
+    data: &[u8],
+    limit: usize,
+    early_change: bool,
+    out: &mut Vec<u8>,
+) -> Result<(), Error> {
     const CLEAR: u16 = 256;
     const EOD: u16 = 257;
     const MAX_CODES: usize = 4096;
@@ -673,7 +701,6 @@ fn lzw_decode(data: &[u8], limit: usize, early_change: bool) -> Result<Vec<u8>, 
     reset(&mut table);
     let mut width = 9usize;
     let mut previous: Option<Vec<u8>> = None;
-    let mut out: Vec<u8> = Vec::new();
     let total_bits = data.len() * 8;
     let mut bit = 0usize;
 
@@ -731,7 +758,7 @@ fn lzw_decode(data: &[u8], limit: usize, early_change: bool) -> Result<Vec<u8>, 
             width += 1;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 // ── Document ────────────────────────────────────────────────────────────────
@@ -739,6 +766,7 @@ fn lzw_decode(data: &[u8], limit: usize, early_change: bool) -> Result<Vec<u8>, 
 enum XrefEntry {
     Offset(usize),
     Compressed(u32, u32),
+    Free,
 }
 
 struct Pdf {
@@ -747,14 +775,19 @@ struct Pdf {
     trailer: BTreeMap<String, Obj>,
     cache: HashMap<u32, Obj>,
     decoded_total: usize,
+    filter_input_total: usize,
+    page_tree_nodes: usize,
+    content_ops: usize,
+    cmap_budget: CmapBudget,
     reconstructed: bool,
+    allow_partial_pages: bool,
     /// Lazily built `number -> offset` map from a whole-file scan. Built at most
     /// once; a per-object rescan would be quadratic on a damaged file.
     scanned: Option<BTreeMap<u32, usize>>,
 }
 
 impl Pdf {
-    fn load(bytes: Vec<u8>) -> Result<Self, Error> {
+    fn load(bytes: Vec<u8>, allow_partial_pages: bool) -> Result<Self, Error> {
         if !bytes.starts_with(b"%PDF-") {
             return Err(Error {
                 code: "ooxml_container_mismatch",
@@ -770,11 +803,23 @@ impl Pdf {
             trailer: BTreeMap::new(),
             cache: HashMap::new(),
             decoded_total: 0,
+            filter_input_total: 0,
+            page_tree_nodes: 0,
+            content_ops: 0,
+            cmap_budget: CmapBudget::default(),
             reconstructed: false,
+            allow_partial_pages,
             scanned: None,
         };
-        if pdf.read_xref_chain().is_err() || pdf.xref.is_empty() {
-            pdf.reconstruct()?;
+        match pdf.read_xref_chain() {
+            Ok(()) if !pdf.xref.is_empty() => {}
+            Ok(()) if allow_partial_pages => {
+                return Err(invalid("PDF cross-reference table is empty"))
+            }
+            Err(error) if allow_partial_pages || !is_local_decode_error(&error) => {
+                return Err(error)
+            }
+            _ => pdf.reconstruct()?,
         }
         if pdf.trailer.contains_key("Encrypt") {
             return Err(Error {
@@ -784,7 +829,7 @@ impl Pdf {
                 exit_code: 3,
             });
         }
-        if !pdf.trailer.contains_key("Root") {
+        if !allow_partial_pages && !pdf.trailer.contains_key("Root") {
             pdf.find_catalog()?;
         }
         Ok(pdf)
@@ -819,10 +864,10 @@ impl Pdf {
             };
             match next {
                 Some(prev) if prev >= 0 => offset = prev,
-                _ => break,
+                _ => return Ok(()),
             }
         }
-        Ok(())
+        Err(budget("PDF cross-reference section budget exceeded"))
     }
 
     fn read_classic_xref(&mut self, at: usize) -> Result<Option<i64>, Error> {
@@ -836,6 +881,11 @@ impl Pdf {
                 let Obj::Dict(dict) = lx.object(0)? else {
                     return Err(invalid("PDF trailer is not a dictionary"));
                 };
+                if self.allow_partial_pages && dict.contains_key("XRefStm") {
+                    return Err(unsupported(
+                        "Hybrid PDF cross-reference tables are not supported in partial-page mode",
+                    ));
+                }
                 // `/Prev` is read from *this* trailer. The merged map below only
                 // keeps the newest Root/Encrypt/Size/Info, so a previous-section
                 // offset read back from it would always be absent and the chain
@@ -850,7 +900,10 @@ impl Pdf {
             }
             let start = lx.number_or_ref()?.as_int().unwrap_or(-1);
             let count = lx.number_or_ref()?.as_int().unwrap_or(-1);
-            if start < 0 || !(0..=100_000).contains(&count) {
+            if start < 0
+                || !(0..=100_000).contains(&count)
+                || start > i64::from(u32::MAX) + 1 - count
+            {
                 return Err(invalid("Malformed PDF xref subsection header"));
             }
             for index in 0..count {
@@ -863,10 +916,22 @@ impl Pdf {
                     .ok_or_else(|| invalid("Truncated PDF xref entry"))?;
                 lx.i += 1;
                 let number = (start + index) as u32;
-                if kind == b'n' && off > 0 {
-                    self.xref
-                        .entry(number)
-                        .or_insert(XrefEntry::Offset(off as usize));
+                match kind {
+                    b'n' if off > 0
+                        && (!self.allow_partial_pages
+                            || (off as u64) < self.bytes.len() as u64) =>
+                    {
+                        self.xref
+                            .entry(number)
+                            .or_insert(XrefEntry::Offset(off as usize));
+                    }
+                    b'f' if self.allow_partial_pages => {
+                        self.xref.entry(number).or_insert(XrefEntry::Free);
+                    }
+                    _ if self.allow_partial_pages => {
+                        return Err(invalid("PDF xref entry has an invalid kind or offset"))
+                    }
+                    _ => {}
                 }
             }
             if self.xref.len() > MAX_OBJECTS {
@@ -905,6 +970,9 @@ impl Pdf {
             Some(items) => items.iter().map(|v| v.as_int().unwrap_or(0)).collect(),
             None => vec![0, size],
         };
+        if self.allow_partial_pages && !index.len().is_multiple_of(2) {
+            return Err(invalid("PDF xref stream /Index has an incomplete range"));
+        }
         let data = self.decode_stream(&stream)?;
         let row = widths.iter().sum::<usize>();
         if row == 0 {
@@ -915,11 +983,18 @@ impl Pdf {
             let (Some(start), Some(count)) = (pair.first(), pair.get(1)) else {
                 break;
             };
-            if *count < 0 || *count > 1_000_000 {
+            if *start < 0
+                || *count < 0
+                || *count > 1_000_000
+                || *start > i64::from(u32::MAX) + 1 - *count
+            {
                 return Err(invalid("PDF xref stream /Index count is invalid"));
             }
             for i in 0..*count {
                 if pos + row > data.len() {
+                    if self.allow_partial_pages {
+                        return Err(invalid("Truncated PDF xref stream"));
+                    }
                     break;
                 }
                 let mut fields = [0u64; 3];
@@ -932,7 +1007,17 @@ impl Pdf {
                 let kind = if widths[0] == 0 { 1 } else { fields[0] };
                 let number = (*start + i) as u32;
                 match kind {
+                    0 if self.allow_partial_pages => {
+                        self.xref.entry(number).or_insert(XrefEntry::Free);
+                    }
                     1 => {
+                        if self.allow_partial_pages
+                            && (fields[1] == 0 || fields[1] >= self.bytes.len() as u64)
+                        {
+                            return Err(invalid(
+                                "PDF xref stream object offset is outside the file",
+                            ));
+                        }
                         if fields[1] > 0 {
                             self.xref
                                 .entry(number)
@@ -940,11 +1025,21 @@ impl Pdf {
                         }
                     }
                     2 => {
+                        if self.allow_partial_pages
+                            && (fields[1] > u64::from(u32::MAX) || fields[2] > u64::from(u32::MAX))
+                        {
+                            return Err(invalid(
+                                "PDF xref stream object index is outside the supported range",
+                            ));
+                        }
                         self.xref
                             .entry(number)
                             .or_insert(XrefEntry::Compressed(fields[1] as u32, fields[2] as u32));
                     }
                     _ => {}
+                }
+                if self.xref.len() > MAX_OBJECTS {
+                    return Err(budget("PDF cross-reference table exceeds budget"));
                 }
             }
         }
@@ -960,23 +1055,28 @@ impl Pdf {
         let mut lx = Lexer::new(&self.bytes);
         lx.i = at;
         lx.skip_ws();
-        let number =
-            lx.number_or_ref()?
+        let number = (|| {
+            let number = lx
+                .number_or_ref()?
                 .as_int()
                 .filter(|v| *v >= 0 && *v <= i64::from(u32::MAX))
-                .ok_or_else(|| invalid("Malformed PDF indirect object number"))? as u32;
-        let _gen = lx.number_or_ref()?.as_int().unwrap_or(0);
-        lx.skip_ws();
-        if !lx.starts_with(b"obj") {
-            return Err(invalid(
-                "PDF cross-reference entry does not point at an object",
-            ));
-        }
+                .ok_or_else(|| invalid("Malformed PDF indirect object number"))?
+                as u32;
+            let _gen = lx.number_or_ref()?.as_int().unwrap_or(0);
+            lx.skip_ws();
+            if !lx.starts_with(b"obj") {
+                return Err(invalid(
+                    "PDF cross-reference entry does not point at an object",
+                ));
+            }
+            Ok(number)
+        })()
+        .map_err(|error| self.xref_error(error))?;
         lx.i += 3;
         lx.skip_ws();
-        let mut obj = lx.object(0)?;
+        let obj = lx.object(0)?;
         // A stream is a dictionary followed by the `stream` keyword.
-        if let Obj::Dict(dict) = &obj {
+        if let Obj::Dict(dict) = obj {
             lx.skip_ws();
             if lx.starts_with(b"stream") {
                 let mut start = lx.i + 6;
@@ -986,22 +1086,30 @@ impl Pdf {
                 if self.bytes.get(start) == Some(&b'\n') {
                     start += 1;
                 }
-                let end = self.stream_end(start, dict);
-                let raw = self
-                    .bytes
-                    .get(start..end)
-                    .ok_or_else(|| invalid("PDF stream extends past the file"))?
-                    .to_vec();
-                obj = Obj::Stream(Box::new(StreamObj {
-                    dict: dict.clone(),
-                    raw,
-                }));
+                let end = match self.stream_end(start, &dict) {
+                    Some(end) => end,
+                    None if self.allow_partial_pages => {
+                        return Err(invalid("PDF stream has no endstream marker"))
+                    }
+                    None => self.bytes.len(),
+                };
+                if self.bytes.get(start..end).is_none() {
+                    return Err(invalid("PDF stream extends past the file"));
+                }
+                return Ok((
+                    number,
+                    Obj::Stream(Rc::new(StreamObj {
+                        dict,
+                        raw: start..end,
+                    })),
+                ));
             }
+            return Ok((number, Obj::Dict(dict)));
         }
         Ok((number, obj))
     }
 
-    fn stream_end(&self, start: usize, dict: &BTreeMap<String, Obj>) -> usize {
+    fn stream_end(&self, start: usize, dict: &BTreeMap<String, Obj>) -> Option<usize> {
         if let Some(len) = dict.get("Length").and_then(Obj::as_int) {
             if len >= 0 {
                 let end = start.saturating_add(len as usize);
@@ -1011,106 +1119,131 @@ impl Pdf {
                         probe += 1;
                     }
                     if self.bytes[probe..].starts_with(b"endstream") {
-                        return end;
+                        return Some(end);
                     }
                 }
             }
-        }
-        match find_from(&self.bytes, start, b"endstream") {
-            Some(pos) => {
-                let mut end = pos;
-                if end > start && self.bytes[end - 1] == b'\n' {
-                    end -= 1;
-                }
-                if end > start && self.bytes[end - 1] == b'\r' {
-                    end -= 1;
-                }
-                end
+            if self.allow_partial_pages {
+                return None;
             }
-            None => self.bytes.len(),
         }
+        find_from(&self.bytes, start, b"endstream").map(|pos| {
+            let mut end = pos;
+            if end > start && self.bytes[end - 1] == b'\n' {
+                end -= 1;
+            }
+            if end > start && self.bytes[end - 1] == b'\r' {
+                end -= 1;
+            }
+            end
+        })
     }
 
     fn decode_stream(&mut self, stream: &StreamObj) -> Result<Vec<u8>, Error> {
-        let filters: Vec<String> = match stream.dict.get("Filter") {
+        let filters: Vec<&str> = match stream.dict.get("Filter") {
             None | Some(Obj::Null) => Vec::new(),
-            Some(Obj::Name(name)) => vec![name.clone()],
-            Some(Obj::Array(items)) => items
-                .iter()
-                .filter_map(|v| v.as_name().map(str::to_owned))
-                .collect(),
+            Some(Obj::Name(name)) => vec![name],
+            Some(Obj::Array(items)) => {
+                if items.len() > MAX_STREAM_FILTERS {
+                    return Err(budget("PDF stream filter count exceeds budget"));
+                }
+                let filters: Vec<_> = items.iter().filter_map(Obj::as_name).collect();
+                if self.allow_partial_pages
+                    && filters.len() != items.len()
+                    && !filters.contains(&"Crypt")
+                {
+                    return Err(invalid("PDF /Filter array contains a non-name entry"));
+                }
+                filters
+            }
             Some(_) => return Err(invalid("PDF /Filter is neither a name nor an array")),
         };
-        let parms: Vec<Option<BTreeMap<String, Obj>>> = match stream.dict.get("DecodeParms") {
+        if filters.contains(&"Crypt") {
+            return Err(Error {
+                code: "encrypted_pdf",
+                message: "PDF stream is encrypted (/Crypt filter); no text layer was read.".into(),
+                exit_code: 3,
+            });
+        }
+        let raw = self
+            .bytes
+            .get(stream.raw.clone())
+            .ok_or_else(|| invalid("PDF stream extends past the file"))?;
+        if raw.len() > MAX_STREAM_BYTES {
+            return Err(budget("Raw PDF stream exceeds byte budget"));
+        }
+        if filters.is_empty() {
+            Self::charge_decoded(&mut self.decoded_total, raw.len())?;
+            return Ok(raw.to_vec());
+        }
+        let parms: Vec<Option<&BTreeMap<String, Obj>>> = match stream.dict.get("DecodeParms") {
             None | Some(Obj::Null) => Vec::new(),
-            Some(Obj::Dict(d)) => vec![Some(d.clone())],
-            Some(Obj::Array(items)) => items.iter().map(|v| v.as_dict().cloned()).collect(),
+            Some(Obj::Dict(d)) => vec![Some(d)],
+            Some(Obj::Array(items)) => items.iter().take(filters.len()).map(Obj::as_dict).collect(),
             Some(_) => Vec::new(),
         };
-        let mut data = stream.raw.clone();
-        for (index, filter) in filters.iter().enumerate() {
-            data = match filter.as_str() {
-                "FlateDecode" | "Fl" => {
-                    let mut out = flate_decode(&data, MAX_STREAM_BYTES)?;
-                    if let Some(parm) = parms.get(index).and_then(|p| p.as_ref()) {
-                        if let Some(predictor) = parm.get("Predictor").and_then(Obj::as_int) {
-                            if predictor >= 10 {
-                                let columns = parm
-                                    .get("Columns")
+        let mut data = Cow::Borrowed(raw);
+        for (index, filter) in filters.into_iter().enumerate() {
+            self.filter_input_total += data.len();
+            if self.filter_input_total > MAX_TOTAL_DECODED {
+                return Err(budget("Total PDF filter input bytes exceed budget"));
+            }
+            let limit = MAX_STREAM_BYTES.min(MAX_TOTAL_DECODED - self.decoded_total);
+            let mut out = Vec::new();
+            let decoded = match filter {
+                "FlateDecode" | "Fl" => flate_decode(&data, limit, &mut out),
+                "ASCIIHexDecode" | "AHx" => ascii_hex_decode(&data, limit, &mut out),
+                "ASCII85Decode" | "A85" => ascii85_decode(&data, limit, &mut out),
+                "RunLengthDecode" | "RL" => run_length_decode(&data, limit, &mut out),
+                "LZWDecode" | "LZW" => {
+                    let early = parms.get(index).and_then(|parm| *parm)
+                        .and_then(|parm| parm.get("EarlyChange"))
+                        .and_then(Obj::as_int) != Some(0);
+                    lzw_decode(&data, limit, early, &mut out)
+                }
+                other => return Err(unsupported(format!(
+                    "PDF stream filter /{other:.64} is not supported; image and font codecs are never decoded for text extraction"
+                ))),
+            };
+            // A failed filter can already have produced a large prefix. Its
+            // work still consumes the document budget before a page is skipped.
+            Self::charge_decoded(&mut self.decoded_total, out.len())?;
+            decoded?;
+            if matches!(filter, "FlateDecode" | "Fl") {
+                if let Some(parm) = parms.get(index).and_then(|p| *p) {
+                    if let Some(predictor) = parm.get("Predictor").and_then(Obj::as_int) {
+                        if predictor >= 10 {
+                            let columns =
+                                parm.get("Columns")
                                     .and_then(Obj::as_int)
                                     .unwrap_or(1)
                                     .clamp(1, 1 << 20) as usize;
-                                let colors = parm
-                                    .get("Colors")
-                                    .and_then(Obj::as_int)
-                                    .unwrap_or(1)
-                                    .clamp(1, 32) as usize;
-                                let bpc = parm
-                                    .get("BitsPerComponent")
-                                    .and_then(Obj::as_int)
-                                    .unwrap_or(8)
-                                    .clamp(1, 16) as usize;
-                                out = png_unpredict(&out, columns, colors, bpc)?;
-                            }
+                            let colors = parm
+                                .get("Colors")
+                                .and_then(Obj::as_int)
+                                .unwrap_or(1)
+                                .clamp(1, 32) as usize;
+                            let bpc = parm
+                                .get("BitsPerComponent")
+                                .and_then(Obj::as_int)
+                                .unwrap_or(8)
+                                .clamp(1, 16) as usize;
+                            out = png_unpredict(&out, columns, colors, bpc)?;
                         }
                     }
-                    out
                 }
-                "ASCIIHexDecode" | "AHx" => ascii_hex_decode(&data, MAX_STREAM_BYTES)?,
-                "ASCII85Decode" | "A85" => ascii85_decode(&data, MAX_STREAM_BYTES)?,
-                "RunLengthDecode" | "RL" => run_length_decode(&data, MAX_STREAM_BYTES)?,
-                "LZWDecode" | "LZW" => {
-                    // `/EarlyChange` defaults to 1; only an explicit 0 disables
-                    // the one-code-early width growth.
-                    let early = parms
-                        .get(index)
-                        .and_then(|parm| parm.as_ref())
-                        .and_then(|parm| parm.get("EarlyChange"))
-                        .and_then(Obj::as_int)
-                        .map(|value| value != 0)
-                        .unwrap_or(true);
-                    lzw_decode(&data, MAX_STREAM_BYTES, early)?
-                }
-                "Crypt" => {
-                    return Err(Error {
-                        code: "encrypted_pdf",
-                        message: "PDF stream is encrypted (/Crypt filter); no text layer was read."
-                            .into(),
-                        exit_code: 3,
-                    })
-                }
-                other => {
-                    return Err(unsupported(format!(
-                        "PDF stream filter /{other} is not supported; image and font codecs are never decoded for text extraction"
-                    )))
-                }
-            };
-            self.decoded_total = self.decoded_total.saturating_add(data.len());
-            if self.decoded_total > MAX_TOTAL_DECODED {
-                return Err(budget("Total decoded PDF bytes exceed budget"));
             }
+            data = Cow::Owned(out);
         }
-        Ok(data)
+        Ok(data.into_owned())
+    }
+
+    fn charge_decoded(total: &mut usize, bytes: usize) -> Result<(), Error> {
+        *total += bytes;
+        if *total > MAX_TOTAL_DECODED {
+            return Err(budget("Total decoded PDF bytes exceed budget"));
+        }
+        Ok(())
     }
 
     fn reconstruct(&mut self) -> Result<(), Error> {
@@ -1178,10 +1311,15 @@ impl Pdf {
         let obj = match entry {
             Some(XrefEntry::Offset(offset)) => {
                 if offset >= self.bytes.len() {
-                    return Err(invalid("PDF object offset is outside the file"));
+                    return Err(self.xref_error(invalid("PDF object offset is outside the file")));
                 }
                 let (parsed, obj) = self.parse_indirect_at(offset)?;
                 if parsed != number {
+                    if self.allow_partial_pages {
+                        return Err(self.xref_error(invalid(
+                            "PDF cross-reference entry points at a different object",
+                        )));
+                    }
                     // Stale offsets are common after a producer edit. The repair
                     // offset comes from one whole-file scan, never from a rescan
                     // per object.
@@ -1193,8 +1331,16 @@ impl Pdf {
                     obj
                 }
             }
-            Some(XrefEntry::Compressed(stream_number, index)) => {
-                self.object_from_stream(stream_number, index)?
+            Some(XrefEntry::Compressed(stream_number, index)) => self
+                .object_from_stream(stream_number, index, number)
+                .map_err(|error| self.xref_error(error))?,
+            Some(XrefEntry::Free) => {
+                return Err(self.xref_error(invalid(format!("PDF object {number} has been freed"))))
+            }
+            None if self.allow_partial_pages => {
+                return Err(self.xref_error(invalid(format!(
+                    "PDF object {number} is missing from the cross-reference table"
+                ))))
             }
             None => match self.repaired_offset(number) {
                 Some(offset) => self.parse_indirect_at(offset).map(|(_, obj)| obj)?,
@@ -1212,12 +1358,30 @@ impl Pdf {
         Ok(obj)
     }
 
+    fn xref_error(&self, mut error: Error) -> Error {
+        if self.allow_partial_pages && is_local_decode_error(&error) {
+            error.code = "invalid_pdf_xref";
+        }
+        error
+    }
+
     fn repaired_offset(&mut self, number: u32) -> Option<usize> {
         let offset = self.scanned().get(&number).copied()?;
         (offset < self.bytes.len()).then_some(offset)
     }
 
-    fn object_from_stream(&mut self, stream_number: u32, index: u32) -> Result<Obj, Error> {
+    fn object_from_stream(
+        &mut self,
+        stream_number: u32,
+        index: u32,
+        number: u32,
+    ) -> Result<Obj, Error> {
+        if matches!(
+            self.xref.get(&stream_number),
+            Some(XrefEntry::Compressed(..))
+        ) {
+            return Err(invalid("PDF object streams cannot be nested"));
+        }
         let stream_obj = self.get(stream_number)?;
         let Obj::Stream(stream) = stream_obj else {
             return Err(invalid(
@@ -1254,9 +1418,14 @@ impl Pdf {
             };
             offsets.push((obj_number, offset));
         }
-        let Some((_, offset)) = offsets.get(index as usize) else {
+        let Some((object_number, offset)) = offsets.get(index as usize) else {
             return Err(invalid("PDF object stream index is out of range"));
         };
+        if self.allow_partial_pages && *object_number != i64::from(number) {
+            return Err(invalid(
+                "PDF xref stream index points at a different object",
+            ));
+        }
         let start = first
             .checked_add(*offset)
             .filter(|v| *v >= 0 && (*v as usize) < data.len())
@@ -1282,10 +1451,19 @@ impl Pdf {
         &mut self,
         dict: &BTreeMap<String, Obj>,
         key: &str,
-    ) -> Option<BTreeMap<String, Obj>> {
-        let value = get(dict, key)?.clone();
-        let resolved = self.resolve(&value).ok()?;
-        resolved.as_dict().cloned()
+    ) -> Result<Option<BTreeMap<String, Obj>>, Error> {
+        let Some(value) = get(dict, key) else {
+            return Ok(None);
+        };
+        let resolved = optional_object(self.allow_partial_pages, self.resolve(value))?;
+        match resolved {
+            None | Some(Obj::Null) => Ok(None),
+            Some(Obj::Dict(dict)) => Ok(Some(dict)),
+            Some(_) if self.allow_partial_pages => {
+                Err(invalid(format!("PDF /{key} is not a dictionary")))
+            }
+            Some(other) => Ok(other.as_dict().cloned()),
+        }
     }
 }
 
@@ -1386,12 +1564,16 @@ fn win_ansi(b: u8) -> char {
     crate::textutil::cp1252(b)
 }
 
-fn utf16be_to_string(bytes: &[u8]) -> String {
-    let mut units = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
-        units.push(u16::from_be_bytes([pair[0], pair[1]]));
+fn utf16be_to_string(bytes: &[u8]) -> Result<String, Error> {
+    if bytes.len() > 4096 {
+        return Err(budget("PDF CMap destination exceeds byte budget"));
     }
-    String::from_utf16_lossy(&units)
+    let units = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_be_bytes([c[0], c[1]]));
+    Ok(char::decode_utf16(units)
+        .map(|c| c.unwrap_or('\u{fffd}'))
+        .collect())
 }
 
 #[derive(Default)]
@@ -1433,11 +1615,38 @@ impl FontDecoder {
     }
 }
 
-fn parse_cmap(data: &[u8], decoder: &mut FontDecoder) -> Result<(), Error> {
+#[derive(Default)]
+struct CmapBudget {
+    entries: usize,
+    bytes: usize,
+}
+
+impl CmapBudget {
+    fn charge(&mut self, bytes: usize, entry_limit: usize, byte_limit: usize) -> Result<(), Error> {
+        self.entries += 1;
+        self.bytes += bytes;
+        if self.entries > entry_limit || self.bytes > byte_limit {
+            return Err(budget("PDF CMap expansion exceeds budget"));
+        }
+        Ok(())
+    }
+}
+
+fn parse_cmap(
+    data: &[u8],
+    decoder: &mut FontDecoder,
+    total: &mut CmapBudget,
+    allow_partial_pages: bool,
+) -> Result<(), Error> {
     // CMaps are PostScript, so the section markers are bare keywords rather
     // than PDF names. Locate them by byte search and parse only the operands.
     let mut code_bytes = 0usize;
     let mut cursor = 0usize;
+    let mut font_budget = CmapBudget::default();
+    let mut charge = |bytes| {
+        font_budget.charge(bytes, 65_536, MAX_STREAM_BYTES)?;
+        total.charge(bytes, MAX_CONTENT_OPS, MAX_TOTAL_DECODED)
+    };
     while cursor < data.len() {
         let Some(pos) = find_from(data, cursor, b"begin") else {
             break;
@@ -1463,44 +1672,50 @@ fn parse_cmap(data: &[u8], decoder: &mut FontDecoder) -> Result<(), Error> {
             }
             match terminator {
                 b"endcodespacerange" => {
-                    let Ok(Obj::Str(low)) = lx.object(0) else {
+                    let Some(Obj::Str(low)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Ok(Obj::Str(_high)) = lx.object(0) else {
+                    let Some(Obj::Str(_high)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     code_bytes = code_bytes.max(low.len());
                 }
                 b"endbfchar" => {
-                    let Ok(Obj::Str(src)) = lx.object(0) else {
+                    let Some(Obj::Str(src)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Ok(Obj::Str(dst)) = lx.object(0) else {
+                    let Some(Obj::Str(dst)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     code_bytes = code_bytes.max(src.len());
-                    decoder
-                        .map
-                        .insert(big_endian_code(&src), utf16be_to_string(&dst));
+                    let text = utf16be_to_string(&dst)?;
+                    charge(text.len())?;
+                    decoder.map.insert(big_endian_code(&src), text);
                 }
                 _ => {
-                    let Ok(Obj::Str(low)) = lx.object(0) else {
+                    let Some(Obj::Str(low)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Ok(Obj::Str(high)) = lx.object(0) else {
+                    let Some(Obj::Str(high)) = optional_object(allow_partial_pages, lx.object(0))?
+                    else {
                         cursor = lx.i;
                         break;
                     };
                     lx.skip_ws();
-                    let Ok(target) = lx.object(0) else {
+                    let Some(target) = optional_object(allow_partial_pages, lx.object(0))? else {
                         cursor = lx.i;
                         break;
                     };
@@ -1515,24 +1730,27 @@ fn parse_cmap(data: &[u8], decoder: &mut FontDecoder) -> Result<(), Error> {
                             // A range destination is a prefix whose final
                             // character increments; earlier characters are a
                             // shared prefix and must not be repeated.
-                            let base = utf16be_to_string(&dst);
-                            let mut chars: Vec<char> = base.chars().collect();
-                            let last = chars.pop().unwrap_or('\u{fffd}');
-                            let prefix: String = chars.into_iter().collect();
+                            let base = utf16be_to_string(&dst)?;
+                            let (at, last) =
+                                base.char_indices().next_back().unwrap_or((0, '\u{fffd}'));
+                            let prefix = &base[..at];
                             for offset in 0..=(hi - lo) {
                                 let bumped =
                                     char::from_u32(last as u32 + offset).unwrap_or('\u{fffd}');
-                                let mut text = prefix.clone();
+                                charge(prefix.len() + bumped.len_utf8())?;
+                                let mut text = prefix.to_owned();
                                 text.push(bumped);
                                 decoder.map.insert(lo + offset, text);
                             }
                         }
                         Obj::Array(items) => {
-                            for (offset, item) in items.iter().enumerate() {
+                            for (offset, item) in
+                                items.iter().take((hi - lo + 1) as usize).enumerate()
+                            {
                                 if let Obj::Str(dst) = item {
-                                    decoder
-                                        .map
-                                        .insert(lo + offset as u32, utf16be_to_string(dst));
+                                    let text = utf16be_to_string(dst)?;
+                                    charge(text.len())?;
+                                    decoder.map.insert(lo + offset as u32, text);
                                 }
                             }
                         }
@@ -1644,7 +1862,9 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
         code_bytes: 1,
     };
     if let Some(descriptor) = font.get("FontDescriptor").cloned() {
-        if let Ok(Obj::Dict(fields)) = pdf.resolve(&descriptor) {
+        if let Some(Obj::Dict(fields)) =
+            optional_object(pdf.allow_partial_pages, pdf.resolve(&descriptor))?
+        {
             if let Some(missing) = fields
                 .get("MissingWidth")
                 .and_then(Obj::as_real)
@@ -1679,7 +1899,8 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
     }
     if let Some(descendants) = font.get("DescendantFonts").and_then(Obj::as_array) {
         if let Some(first) = descendants.first().cloned() {
-            if let Ok(descendant) = pdf.resolve(&first) {
+            if let Some(descendant) = optional_object(pdf.allow_partial_pages, pdf.resolve(&first))?
+            {
                 if let Some(dict) = descendant.as_dict() {
                     if let Some(w) = dict.get("W").and_then(Obj::as_array) {
                         parse_cid_widths(w, &mut decoder);
@@ -1697,7 +1918,14 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
         let resolved = pdf.resolve(&to_unicode)?;
         if let Obj::Stream(stream) = resolved {
             let data = pdf.decode_stream(&stream)?;
-            parse_cmap(&data, &mut decoder)?;
+            parse_cmap(
+                &data,
+                &mut decoder,
+                &mut pdf.cmap_budget,
+                pdf.allow_partial_pages,
+            )?;
+        } else if pdf.allow_partial_pages && !matches!(resolved, Obj::Null) {
+            return Err(invalid("PDF font /ToUnicode is not a stream"));
         }
     }
     if decoder.map.is_empty() && subtype == "Type0" {
@@ -1830,10 +2058,10 @@ fn interpret_content(
     data: &[u8],
     fonts: &BTreeMap<String, FontDecoder>,
     page: &mut PageText,
+    ops: &mut usize,
 ) -> Result<(), Error> {
     let mut c = Content::new(data);
     let mut operands: Vec<Obj> = Vec::new();
-    let mut ops = 0usize;
     let mut current_font: Option<String> = None;
     let mut font_size = 0.0f64;
     let mut leading = 0.0f64;
@@ -1850,8 +2078,8 @@ fn interpret_content(
     let mut cursor_y = f64::NAN;
 
     while let Some(item) = c.next_item() {
-        ops += 1;
-        if ops > MAX_CONTENT_OPS {
+        *ops += 1;
+        if *ops > MAX_CONTENT_OPS {
             return Err(budget("PDF content stream operator budget exceeded"));
         }
         if page.text.len() > MAX_OUTPUT_CHARS {
@@ -1965,7 +2193,7 @@ fn interpret_content(
                         }
                         if let Some(Obj::Str(bytes)) = operands.last() {
                             let decoder = current_font.as_ref().and_then(|f| fonts.get(f));
-                            let shown = show_decoded(decoder, page, bytes);
+                            let shown = show_decoded(decoder, page, bytes)?;
                             pen_x += run_advance(decoder, bytes, font_size, &shown);
                         }
                     }
@@ -1976,7 +2204,7 @@ fn interpret_content(
                                     Obj::Str(bytes) => {
                                         let decoder =
                                             current_font.as_ref().and_then(|f| fonts.get(f));
-                                        let shown = show_decoded(decoder, page, bytes);
+                                        let shown = show_decoded(decoder, page, bytes)?;
                                         pen_x += run_advance(decoder, bytes, font_size, &shown);
                                     }
                                     Obj::Int(v) => {
@@ -2002,6 +2230,9 @@ fn interpret_content(
                 operands.clear();
             }
         }
+    }
+    if page.text.len() > MAX_OUTPUT_CHARS {
+        return Err(budget("Extracted PDF text exceeds page byte budget"));
     }
     Ok(())
 }
@@ -2030,53 +2261,56 @@ fn run_advance(decoder: Option<&FontDecoder>, bytes: &[u8], font_size: f64, show
     per_mille / 1000.0 * font_size
 }
 
-fn show_decoded(decoder: Option<&FontDecoder>, page: &mut PageText, bytes: &[u8]) -> String {
-    match decoder {
-        Some(d) => {
-            let (text, undecodable) = decode_with(d, bytes);
-            flush_space(page, &text);
-            page.text.push_str(&text);
-            page.undecodable += undecodable;
-            text
-        }
-        None => {
-            page.undecodable += bytes.len();
-            let text: String = bytes.iter().map(|b| win_ansi(*b)).collect();
-            flush_space(page, &text);
-            page.text.push_str(&text);
-            text
-        }
+fn show_decoded(
+    decoder: Option<&FontDecoder>,
+    page: &mut PageText,
+    bytes: &[u8],
+) -> Result<String, Error> {
+    let remaining = MAX_OUTPUT_CHARS.saturating_sub(page.text.len());
+    let (text, undecodable) = decode_with(decoder, bytes, remaining)?;
+    flush_space(page, &text);
+    if page.text.len() + text.len() > MAX_OUTPUT_CHARS {
+        return Err(budget("Extracted PDF text exceeds page byte budget"));
     }
+    page.text.push_str(&text);
+    page.undecodable += undecodable;
+    Ok(text)
 }
 
-fn decode_with(d: &FontDecoder, bytes: &[u8]) -> (String, usize) {
+fn decode_with(
+    decoder: Option<&FontDecoder>,
+    bytes: &[u8],
+    limit: usize,
+) -> Result<(String, usize), Error> {
     let mut out = String::new();
     let mut undecodable = 0usize;
-    if d.code_bytes <= 1 {
-        for &b in bytes {
-            match d.map.get(&u32::from(b)) {
-                Some(text) => out.push_str(text),
-                None => out.push(win_ansi(b)),
+    let width = if decoder.is_some_and(|d| d.code_bytes > 1) {
+        2
+    } else {
+        1
+    };
+    for encoded in bytes.chunks(width) {
+        let mut fallback = [0u8; 4];
+        let text = match decoder
+            .filter(|_| encoded.len() == width)
+            .and_then(|d| d.map.get(&big_endian_code(encoded)))
+        {
+            Some(text) => text.as_str(),
+            None if width == 1 => {
+                undecodable += usize::from(decoder.is_none());
+                win_ansi(encoded[0]).encode_utf8(&mut fallback)
             }
-        }
-        return (out, undecodable);
-    }
-    for pair in bytes.chunks(2) {
-        if pair.len() < 2 {
-            undecodable += 1;
-            out.push('\u{fffd}');
-            break;
-        }
-        let code = u32::from(u16::from_be_bytes([pair[0], pair[1]]));
-        match d.map.get(&code) {
-            Some(text) => out.push_str(text),
             None => {
                 undecodable += 1;
-                out.push('\u{fffd}');
+                '\u{fffd}'.encode_utf8(&mut fallback)
             }
+        };
+        if out.len() + text.len() > limit {
+            return Err(budget("Extracted PDF text exceeds page byte budget"));
         }
+        out.push_str(text);
     }
-    (out, undecodable)
+    Ok((out, undecodable))
 }
 
 fn skip_inline_image(c: &mut Content) {
@@ -2103,66 +2337,120 @@ fn skip_inline_image(c: &mut Content) {
 
 // ── Page walk ───────────────────────────────────────────────────────────────
 
+type Resources = Rc<BTreeMap<String, Obj>>;
+
 struct PageRef {
-    dict: BTreeMap<String, Obj>,
-    resources: Option<BTreeMap<String, Obj>>,
+    contents: Option<Obj>,
+    resources: Result<Option<Resources>, Error>,
 }
 
 fn collect_pages(
     pdf: &mut Pdf,
     node: Obj,
-    inherited: Option<BTreeMap<String, Obj>>,
+    inherited: Option<Resources>,
     out: &mut Vec<PageRef>,
+    seen: &mut HashSet<u32>,
     depth: usize,
 ) -> Result<(), Error> {
     if depth > MAX_DEPTH {
         return Err(budget("PDF page tree depth exceeded"));
     }
-    if out.len() > MAX_PAGES {
-        return Err(budget("PDF page count exceeds budget"));
+    pdf.page_tree_nodes += 1;
+    if pdf.page_tree_nodes > MAX_OBJECTS {
+        return Err(budget("PDF page tree node budget exceeded"));
+    }
+    if pdf.allow_partial_pages {
+        let Obj::Ref(number) = &node else {
+            return Err(invalid("PDF page tree entry is not an indirect reference"));
+        };
+        if !seen.insert(*number) {
+            return Err(invalid("PDF page tree contains a cycle or duplicate entry"));
+        }
     }
     let resolved = pdf.resolve(&node)?;
-    let Some(dict) = resolved.as_dict().cloned() else {
-        return Ok(());
+    let mut dict = match resolved {
+        Obj::Dict(dict) => dict,
+        Obj::Stream(stream) if !pdf.allow_partial_pages => stream.dict.clone(),
+        _ if pdf.allow_partial_pages => {
+            return Err(invalid("PDF page tree entry is not a dictionary"))
+        }
+        _ => return Ok(()),
     };
     let kind = dict.get("Type").and_then(Obj::as_name).unwrap_or("");
+    if pdf.allow_partial_pages && depth == 0 && kind != "Pages" {
+        return Err(invalid("PDF catalog /Pages does not point at a page tree"));
+    }
     let resources = pdf
         .resolve_dict(&dict, "Resources")
-        .or_else(|| inherited.clone());
+        .map(|resolved| resolved.map(Rc::new).or(inherited));
     match kind {
-        "Page" => out.push(PageRef { dict, resources }),
-        "Pages" => {
-            let kids = dict.get("Kids").and_then(Obj::as_array).unwrap_or(&[]);
-            let kids = kids.to_vec();
-            for kid in kids {
-                collect_pages(pdf, kid, resources.clone(), out, depth + 1)?;
+        "Page" => {
+            if out.len() == MAX_PAGES {
+                return Err(budget("PDF page count exceeds budget"));
             }
+            out.push(PageRef {
+                contents: dict.remove("Contents"),
+                resources,
+            });
+        }
+        "Pages" => {
+            let resources = resources?;
+            let children = dict.remove("Kids");
+            let children = if pdf.allow_partial_pages {
+                let kids = children.ok_or_else(|| invalid("PDF page tree has no /Kids array"))?;
+                Some(pdf.resolve(&kids)?)
+            } else {
+                children
+            };
+            let kids = match children {
+                Some(Obj::Array(kids)) => kids,
+                _ if pdf.allow_partial_pages => {
+                    return Err(invalid("PDF page tree /Kids is not an array"))
+                }
+                _ => Vec::new(),
+            };
+            let start = out.len();
+            for kid in kids {
+                collect_pages(pdf, kid, resources.clone(), out, seen, depth + 1)?;
+            }
+            if pdf.allow_partial_pages
+                && !matches!(dict.get("Count"), Some(Obj::Int(n)) if *n == (out.len() - start) as i64)
+            {
+                return Err(invalid("PDF page tree /Count does not match its pages"));
+            }
+        }
+        _ if pdf.allow_partial_pages => {
+            return Err(invalid("PDF page tree entry has an invalid /Type"))
         }
         _ => {}
     }
     Ok(())
 }
 
-fn page_text(pdf: &mut Pdf, page: &PageRef) -> Result<PageText, Error> {
+fn page_text(pdf: &mut Pdf, page: PageRef) -> Result<PageText, Error> {
     let mut fonts: BTreeMap<String, FontDecoder> = BTreeMap::new();
-    if let Some(resources) = &page.resources {
-        if let Some(font_dict) = pdf.resolve_dict(resources, "Font") {
+    if let Some(resources) = page.resources? {
+        if let Some(font_dict) = pdf.resolve_dict(&resources, "Font")? {
             for (name, value) in font_dict {
-                let Ok(resolved) = pdf.resolve(&value) else {
+                let Some(resolved) = optional_object(pdf.allow_partial_pages, pdf.resolve(&value))?
+                else {
                     continue;
                 };
                 if let Some(dict) = resolved.as_dict() {
-                    if let Ok(decoder) = load_font(pdf, dict) {
+                    if let Some(decoder) =
+                        optional_object(pdf.allow_partial_pages, load_font(pdf, dict))?
+                    {
                         fonts.insert(name, decoder);
                     }
+                } else if pdf.allow_partial_pages && !matches!(resolved, Obj::Null) {
+                    return Err(invalid("PDF font resource is not a dictionary"));
                 }
             }
         }
     }
-    let Some(contents) = page.dict.get("Contents") else {
+    let Some(contents) = page.contents else {
         return Ok(PageText::default());
     };
-    let contents = contents.clone();
     let resolved = pdf.resolve(&contents)?;
     let mut data = Vec::new();
     match resolved {
@@ -2170,62 +2458,56 @@ fn page_text(pdf: &mut Pdf, page: &PageRef) -> Result<PageText, Error> {
         Obj::Array(items) => {
             for item in items {
                 let resolved = pdf.resolve(&item)?;
-                if let Obj::Stream(stream) = resolved {
-                    let part = pdf.decode_stream(&stream)?;
-                    data.extend_from_slice(&part);
-                    data.push(b'\n');
-                }
-                if data.len() > MAX_STREAM_BYTES {
-                    return Err(budget("Concatenated PDF content streams exceed budget"));
+                match resolved {
+                    Obj::Stream(stream) => {
+                        let part = pdf.decode_stream(&stream)?;
+                        if data.len() + part.len() + 1 > MAX_STREAM_BYTES {
+                            return Err(budget("Concatenated PDF content streams exceed budget"));
+                        }
+                        data.extend_from_slice(&part);
+                        data.push(b'\n');
+                    }
+                    _ if pdf.allow_partial_pages => {
+                        return Err(invalid("PDF /Contents array entry is not a stream"))
+                    }
+                    _ => {}
                 }
             }
+        }
+        Obj::Null => {}
+        _ if pdf.allow_partial_pages => {
+            return Err(invalid("PDF /Contents is neither a stream nor an array"))
         }
         _ => {}
     }
     let mut page = PageText::default();
-    interpret_content(&data, &fonts, &mut page)?;
+    interpret_content(&data, &fonts, &mut page, &mut pdf.content_ops)?;
     Ok(page)
 }
 
 fn normalize(text: &str) -> String {
-    let mut lines: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut blank = false;
     for line in text.lines() {
         let trimmed = line.trim_end();
-        let collapsed = {
-            let mut out = String::with_capacity(trimmed.len());
-            let mut space = false;
-            for ch in trimmed.chars() {
-                if ch == ' ' {
-                    if !space {
-                        out.push(' ');
-                    }
-                    space = true;
-                } else {
-                    out.push(ch);
-                    space = false;
-                }
-            }
-            out
-        };
-        lines.push(collapsed);
-    }
-    let mut out = String::new();
-    let mut blank = 0usize;
-    for line in lines {
-        if line.is_empty() {
-            blank += 1;
-            if blank > 1 || out.is_empty() {
-                continue;
-            }
-            out.push('\n');
-        } else {
-            blank = 0;
-            out.push_str(&line);
-            out.push('\n');
+        if trimmed.is_empty() {
+            blank = true;
+            continue;
         }
-    }
-    while out.ends_with('\n') {
-        out.pop();
+        if !out.is_empty() {
+            out.push('\n');
+            if blank {
+                out.push('\n');
+            }
+        }
+        blank = false;
+        let mut space = false;
+        for ch in trimmed.chars() {
+            if ch != ' ' || !space {
+                out.push(ch);
+            }
+            space = ch == ' ';
+        }
     }
     out
 }
@@ -2239,13 +2521,24 @@ pub struct Page {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PageDiagnostic {
+    pub page: u32,
+    pub code: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct Document {
     pub page_count: u32,
     pub pages_with_text: u32,
-    /// `text_based` | `scanned` | `mixed`
+    /// `text_based` | `scanned` | `mixed` | `undetermined` for partial results.
     pub pdf_type: &'static str,
     pub needs_ocr: bool,
     pub pages_needing_ocr: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pages_undecodable: Vec<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub page_diagnostics: Vec<PageDiagnostic>,
     pub undecodable_codes: usize,
     pub reconstructed_xref: bool,
     /// Pages joined by a blank line. Stored order, not reading order.
@@ -2258,6 +2551,12 @@ pub struct ExtractionReport {
     #[serde(flatten)]
     pub report: Report,
     pub document: Option<Document>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExtractOptions {
+    /// Allow page-local parse failures to leave a clearly marked partial result.
+    pub allow_partial_pages: bool,
 }
 
 fn fail(report: &mut Report, error: Error) {
@@ -2273,9 +2572,26 @@ pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
     extract_opened(policy, path, policy.open(path))
 }
 
+pub fn extract_with_options(
+    policy: &Policy,
+    path: &Path,
+    options: ExtractOptions,
+) -> ExtractionReport {
+    extract_opened_with_options(policy, path, options, policy.open(path))
+}
+
 pub(crate) fn extract_opened(
     policy: &Policy,
     path: &Path,
+    file: Result<File, Error>,
+) -> ExtractionReport {
+    extract_opened_with_options(policy, path, ExtractOptions::default(), file)
+}
+
+fn extract_opened_with_options(
+    policy: &Policy,
+    path: &Path,
+    options: ExtractOptions,
     file: Result<File, Error>,
 ) -> ExtractionReport {
     let start = Instant::now();
@@ -2301,13 +2617,18 @@ pub(crate) fn extract_opened(
         report.input.pdf_header = pdf_header(&bytes);
         report.input.evidence = Some("bounded_pdf_text_layer_parse");
 
-        let mut pdf = Pdf::load(bytes)?;
+        let mut pdf = Pdf::load(bytes, options.allow_partial_pages)?;
         let root = pdf
             .trailer
             .get("Root")
             .cloned()
             .ok_or_else(|| invalid("PDF has no catalog reference"))?;
         let catalog = pdf.resolve(&root)?;
+        if options.allow_partial_pages
+            && !matches!(&catalog, Obj::Dict(dict) if dict.get("Type").and_then(Obj::as_name) == Some("Catalog"))
+        {
+            return Err(invalid("PDF trailer /Root is not a catalog dictionary"));
+        }
         let catalog = catalog
             .as_dict()
             .cloned()
@@ -2317,25 +2638,42 @@ pub(crate) fn extract_opened(
             .cloned()
             .ok_or_else(|| invalid("PDF catalog has no /Pages tree"))?;
         let mut refs = Vec::new();
-        collect_pages(&mut pdf, pages_ref, None, &mut refs, 0)?;
+        collect_pages(&mut pdf, pages_ref, None, &mut refs, &mut HashSet::new(), 0)?;
         if refs.is_empty() {
             return Err(invalid("PDF page tree contains no pages"));
         }
 
+        let page_count = refs.len() as u32;
         let mut pages = Vec::with_capacity(refs.len());
         let mut needing_ocr = Vec::new();
+        let mut page_diagnostics = Vec::new();
         let mut undecodable = 0usize;
         let mut with_text = 0u32;
         let mut joined = String::new();
-        for (index, page) in refs.iter().enumerate() {
+        for (index, page) in refs.into_iter().enumerate() {
             let number = index as u32 + 1;
-            let extracted = page_text(&mut pdf, page)?;
+            let extracted = match page_text(&mut pdf, page) {
+                Ok(extracted) => extracted,
+                Err(error) if options.allow_partial_pages && is_local_decode_error(&error) => {
+                    page_diagnostics.push(PageDiagnostic {
+                        page: number,
+                        code: error.code,
+                        message: error.message,
+                    });
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let text = normalize(&extracted.text);
             undecodable += extracted.undecodable;
             if text.is_empty() {
                 needing_ocr.push(number);
             } else {
                 with_text += 1;
+                let separator = if joined.is_empty() { 0 } else { 2 };
+                if joined.len() + separator + text.len() > MAX_OUTPUT_CHARS {
+                    return Err(budget("Joined PDF text exceeds the document byte budget"));
+                }
                 if !joined.is_empty() {
                     joined.push_str("\n\n");
                 }
@@ -2343,16 +2681,35 @@ pub(crate) fn extract_opened(
             }
             pages.push(Page { page: number, text });
         }
-        let page_count = pages.len() as u32;
-        let pdf_type = if needing_ocr.is_empty() {
+        if pages.is_empty() {
+            let first = &page_diagnostics[0];
+            return Err(Error {
+                code: first.code,
+                message: format!(
+                    "No PDF pages were decoded. Page {}: {}",
+                    first.page, first.message
+                ),
+                exit_code: if first.code == "unsupported_pdf" {
+                    3
+                } else {
+                    2
+                },
+            });
+        }
+        let partial = !page_diagnostics.is_empty();
+        let pdf_type = if partial {
+            "undetermined"
+        } else if needing_ocr.is_empty() {
             "text_based"
         } else if with_text == 0 {
             "scanned"
         } else {
             "mixed"
         };
-        if undecodable > 0 {
+        if partial || undecodable > 0 {
             report.fidelity = "lossy_partial_content";
+        }
+        if undecodable > 0 {
             report.warnings.push(Diagnostic {
                 code: "pdf_text_undecodable".into(),
                 message: format!(
@@ -2366,7 +2723,7 @@ pub(crate) fn extract_opened(
                 message: "The cross-reference table was unusable and object offsets were recovered by scanning; page order follows recovered objects.".into(),
             });
         }
-        if page_count > 0 && with_text < page_count {
+        if !needing_ocr.is_empty() {
             report.warnings.push(Diagnostic {
                 code: "pdf_pages_need_ocr".into(),
                 message: format!(
@@ -2379,8 +2736,10 @@ pub(crate) fn extract_opened(
             page_count,
             pages_with_text: with_text,
             pdf_type,
-            needs_ocr: with_text == 0,
+            needs_ocr: !partial && with_text == 0,
             pages_needing_ocr: needing_ocr,
+            pages_undecodable: page_diagnostics.iter().map(|item| item.page).collect(),
+            page_diagnostics,
             undecodable_codes: undecodable,
             reconstructed_xref: pdf.reconstructed,
             text: joined,
@@ -2389,8 +2748,10 @@ pub(crate) fn extract_opened(
     })();
     match result {
         Ok(document) => {
-            report.status = "success";
-            report.exit_code = 0;
+            if !document.pages_undecodable.is_empty() {
+                report.status = "partial";
+                report.exit_code = 5;
+            }
             report.duration_ms = start.elapsed().as_millis();
             ExtractionReport {
                 report,
@@ -2457,10 +2818,191 @@ mod tests {
     }
 
     fn extract_bytes(bytes: Vec<u8>) -> ExtractionReport {
+        extract_bytes_with_options(bytes, ExtractOptions::default())
+    }
+
+    fn extract_bytes_with_options(bytes: Vec<u8>, options: ExtractOptions) -> ExtractionReport {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.pdf"), &bytes).unwrap();
         let policy = Policy::new(dir.path(), 64 * 1024 * 1024).unwrap();
-        extract(&policy, Path::new("a.pdf"))
+        extract_with_options(&policy, Path::new("a.pdf"), options)
+    }
+
+    const PARTIAL: ExtractOptions = ExtractOptions {
+        allow_partial_pages: true,
+    };
+
+    #[test]
+    fn optional_partial_results_keep_original_page_numbers_and_separate_blanks() {
+        let bytes = synth(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>",
+                "<< /Type /Page /Contents 8 0 R >>",
+                "<< /Type /Page /Contents 9 0 R >>",
+                "<< /Type /Page >>",
+                "<< /Type /Page /Contents [10 0 R 11 0 R] >>",
+                "<< /Type /Page /Contents 12 0 R >>",
+                "<< /Length 16 >>\nstream\nBT (First) Tj ET\nendstream",
+                "<< /Length 1 /Filter /DCTDecode >>\nstream\nx\nendstream",
+                "<< /Length 20 >>\nstream\nBT (Discarded) Tj ET\nendstream",
+                "<< >>",
+                "<< /Length 15 >>\nstream\nBT (Last) Tj ET\nendstream",
+            ],
+            1,
+        );
+        let strict = extract_bytes(bytes.clone());
+        assert_eq!(strict.report.status, "failed");
+        assert!(strict.document.is_none());
+
+        let report = extract_bytes_with_options(bytes.clone(), PARTIAL);
+        assert_eq!(
+            (report.report.status, report.report.exit_code),
+            ("partial", 5)
+        );
+        let document = report.document.unwrap();
+        assert_eq!(document.page_count, 5);
+        assert_eq!(document.pages_with_text, 2);
+        assert_eq!(document.text, "First\n\nLast");
+        assert_eq!(document.pdf_type, "undetermined");
+        assert!(!document.needs_ocr);
+        assert_eq!(document.pages_needing_ocr, [3]);
+        assert_eq!(document.pages_undecodable, [2, 4]);
+        assert_eq!(
+            document.pages.iter().map(|p| p.page).collect::<Vec<_>>(),
+            [1, 3, 5]
+        );
+        assert_eq!(document.page_diagnostics[0].code, "unsupported_pdf");
+        assert_eq!(document.page_diagnostics[1].code, "invalid_pdf");
+        assert_eq!(document.page_diagnostics[1].page, 4);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("mixed.pdf");
+        std::fs::write(dir.path().join(path), bytes).unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        let result = crate::document::extract_with_options(
+            &policy,
+            path,
+            crate::document::DocumentOptions {
+                allow_partial_pdf_pages: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!((result.status, result.exit_code), ("partial", 5));
+        assert_eq!(
+            result
+                .sections
+                .iter()
+                .map(|section| section.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Page 1", "Page 3", "Page 5"]
+        );
+        assert_eq!(result.pages, Some(5));
+        assert_eq!(result.pages_undecodable, [2, 4]);
+        assert_eq!(result.pages_needing_ocr, [3]);
+    }
+
+    #[test]
+    fn partial_mode_rejects_xref_tree_encryption_and_all_failed_pages() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R >>";
+        let tree = "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>";
+        let blank = "<< /Type /Page >>";
+        let content = "<< /Type /Page /Contents 5 0 R >>";
+        let encrypted = "<< /Length 1 /Filter [/DCTDecode /Crypt] >>\nstream\nx\nendstream";
+        let broken = "<< /Length 1 /Filter /FlateDecode >>\nstream\n!\nendstream";
+        for (objects, code) in [
+            (
+                vec![catalog, tree, blank, content, encrypted],
+                "encrypted_pdf",
+            ),
+            (vec![catalog, tree, blank, content], "invalid_pdf_xref"),
+            (
+                vec![
+                    catalog,
+                    "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 3 >>",
+                    blank,
+                    content,
+                    broken,
+                ],
+                "invalid_pdf",
+            ),
+            (vec![catalog, tree, content, content, broken], "invalid_pdf"),
+        ] {
+            let report = extract_bytes_with_options(synth(&objects, 1), PARTIAL);
+            assert!(report.document.is_none());
+            assert_eq!(report.report.status, "failed");
+            assert_eq!(report.report.diagnostics[0].code, code);
+        }
+
+        let mut bad_xref = simple_pdf("Recovered by the default reader");
+        let start = find_last(&bad_xref, b"startxref\n").unwrap() + b"startxref\n".len();
+        let end = bad_xref[start..].iter().position(|&b| b == b'\n').unwrap() + start;
+        bad_xref[start..end].fill(b'0');
+        assert!(
+            extract_bytes(bad_xref.clone())
+                .document
+                .unwrap()
+                .reconstructed_xref
+        );
+        assert!(extract_bytes_with_options(bad_xref, PARTIAL)
+            .document
+            .is_none());
+    }
+
+    #[test]
+    fn failed_filter_prefix_and_unfiltered_data_consume_the_document_budget() {
+        let mut pdf = Pdf::load(simple_pdf("hello"), true).unwrap();
+        let raw_at = pdf.bytes.len();
+        pdf.bytes.extend_from_slice(b"4142?ab");
+        let bad = StreamObj {
+            dict: BTreeMap::from([("Filter".into(), Obj::Name("AHx".into()))]),
+            raw: raw_at..raw_at + 5,
+        };
+        assert_eq!(pdf.decode_stream(&bad).unwrap_err().code, "invalid_pdf");
+        assert_eq!(pdf.decoded_total, 2);
+        assert_eq!(pdf.filter_input_total, 5);
+        let plain = StreamObj {
+            dict: BTreeMap::new(),
+            raw: raw_at + 5..raw_at + 7,
+        };
+        pdf.decoded_total = MAX_TOTAL_DECODED - 2;
+        assert_eq!(pdf.decode_stream(&plain).unwrap(), b"ab");
+        assert_eq!(
+            pdf.decode_stream(&plain).unwrap_err().code,
+            "security_rejected"
+        );
+    }
+
+    #[test]
+    fn cmap_and_glyph_expansions_are_bounded_before_appending() {
+        let mut font = FontDecoder::default();
+        let mut total = CmapBudget {
+            entries: 0,
+            bytes: MAX_TOTAL_DECODED - 3,
+        };
+        assert_eq!(
+            parse_cmap(
+                b"1 beginbfrange <0001> <0003> <4E00> endbfrange",
+                &mut font,
+                &mut total,
+                true
+            )
+            .unwrap_err()
+            .code,
+            "security_rejected"
+        );
+        assert_eq!(font.map.len(), 1);
+
+        let mut font = FontDecoder {
+            code_bytes: 1,
+            ..FontDecoder::default()
+        };
+        font.map.insert(u32::from(b'A'), "中文".into());
+        assert_eq!(decode_with(Some(&font), b"A", 6).unwrap().0, "中文");
+        assert_eq!(
+            decode_with(Some(&font), b"AA", 6).unwrap_err().code,
+            "security_rejected"
+        );
     }
 
     #[test]
@@ -2701,10 +3243,9 @@ mod tests {
     #[test]
     fn lzw_decodes_hand_assembled_codes() {
         // 9-bit codes 65 ('A'), 66 ('B'), 257 (end), MSB first.
-        assert_eq!(
-            lzw_decode(&[0x20, 0x90, 0xa0, 0x20], 1024, true).unwrap(),
-            b"AB"
-        );
+        let mut out = Vec::new();
+        lzw_decode(&[0x20, 0x90, 0xa0, 0x20], 1024, true, &mut out).unwrap();
+        assert_eq!(out, b"AB");
         // A code that names the entry being built repeats the previous run:
         // 65 ('A') then 258, which the table is about to define as "AA".
         let mut packed = Vec::new();
@@ -2722,7 +3263,9 @@ mod tests {
         if count > 0 {
             packed.push(byte << (8 - count));
         }
-        assert_eq!(lzw_decode(&packed, 1024, true).unwrap(), b"AAA");
+        out.clear();
+        lzw_decode(&packed, 1024, true, &mut out).unwrap();
+        assert_eq!(out, b"AAA");
     }
 
     #[test]
@@ -2734,20 +3277,23 @@ mod tests {
             .take(4000)
             .copied()
             .collect();
-        assert_eq!(
-            lzw_decode(&lzw_encode(&source), 1 << 20, true).unwrap(),
-            source
-        );
+        let mut out = Vec::new();
+        lzw_decode(&lzw_encode(&source), 1 << 20, true, &mut out).unwrap();
+        assert_eq!(out, source);
     }
 
     #[test]
     fn run_length_decodes_literal_and_repeat_runs() {
         // 2 literal bytes ("ab"), then 4 copies of 'c', then end of data.
         let data = [0x01, b'a', b'b', 0xfd, b'c', 0x80];
-        assert_eq!(run_length_decode(&data, 1024).unwrap(), b"abcccc");
+        let mut out = Vec::new();
+        run_length_decode(&data, 1024, &mut out).unwrap();
+        assert_eq!(out, b"abcccc");
         // A repeat run that ends before its byte is a truncated stream.
         assert_eq!(
-            run_length_decode(&[0xfe], 1024).unwrap_err().code,
+            run_length_decode(&[0xfe], 1024, &mut Vec::new())
+                .unwrap_err()
+                .code,
             "invalid_pdf"
         );
     }
@@ -2763,7 +3309,7 @@ mod tests {
             "<< /Length 4 >>\nstream\nq Q\nendstream".to_string(),
         ];
         let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
-        let mut pdf = Pdf::load(synth(&refs, 1)).unwrap();
+        let mut pdf = Pdf::load(synth(&refs, 1), false).unwrap();
         let wrong = match pdf.xref.get(&4) {
             Some(XrefEntry::Offset(offset)) => *offset,
             _ => panic!("expected an offset entry for object 4"),
@@ -2823,7 +3369,7 @@ mod tests {
             )
             .as_bytes(),
         );
-        let mut pdf = Pdf::load(bytes).unwrap();
+        let mut pdf = Pdf::load(bytes, false).unwrap();
         // Without following /Prev only the one updated entry is known.
         assert_eq!(pdf.xref.len(), 5, "{:?}", pdf.xref.keys());
         let pages = pdf.get(2).unwrap();

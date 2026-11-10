@@ -944,6 +944,19 @@ pub(crate) fn decode_parts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, Er
     decode_parts_with_options(bytes, &OoxmlOptions::strict(), &mut OmissionLog::default())
 }
 
+/// Validate the complete package while retaining only parts consumed by the caller.
+pub(crate) fn decode_selected_parts(
+    bytes: &[u8],
+    selected: &[&str],
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    decode_parts_retaining(
+        bytes,
+        &OoxmlOptions::strict(),
+        &mut OmissionLog::default(),
+        Some(selected),
+    )
+}
+
 /// Bounded ZIP admission shared by the three OOXML extractors. The strict path
 /// is byte-for-byte the historical behaviour; the lossy path only widens the
 /// source/part budgets and normalizes in-memory XML parts afterwards.
@@ -951,6 +964,15 @@ pub(crate) fn decode_parts_with_options(
     bytes: &[u8],
     options: &OoxmlOptions,
     log: &mut OmissionLog,
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    decode_parts_retaining(bytes, options, log, None)
+}
+
+fn decode_parts_retaining(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+    log: &mut OmissionLog,
+    selected: Option<&[&str]>,
 ) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     // A mislabelled file is a container mismatch, not a security incident.
     // Reporting that distinction avoids the misleading `security_rejected`
@@ -1001,7 +1023,9 @@ pub(crate) fn decode_parts_with_options(
             return Err(invalid());
         }
         total += data.len();
-        if parts.insert(name, data).is_some() {
+        if selected.is_none_or(|parts| parts.contains(&name.as_str()))
+            && parts.insert(name, data).is_some()
+        {
             return Err(invalid());
         }
     }

@@ -17,7 +17,7 @@
 - **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/`/Prev` 链/对象流，`FlateDecode`（含 PNG predictor）、`LZWDecode`、`RunLengthDecode`、`ASCIIHex`、`ASCII85`，`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
 - **旧版 Office 存储文本提取**（`extract --format doc|xls|ppt`）：OLE2/CFB 容器 + Word 97 片段表、BIFF8 记录流（含 SST 跨行分段与 RK 解码）、PowerPoint 记录树（只取幻灯片容器内的文本原子，跳过母版/备注）。无版式、样式、宏与 OLE 对象。
 - **ODF / RTF / EPUB 存储文本提取**（`extract --format odt|ods|odp|rtf|epub`）：ODF 读 `content.xml`（`text:s`/`tab`/`line-break` 有明确字符含义，表格按制表符展开，批注与修订不入正文）；RTF 按控制字状态机跳过字体表/样式表/图片/域指令等目的地，`\uN` 与 `\'hh` 两种转义都支持；EPUB 按 OPF spine 顺序读章节正文。三者都不渲染、不取图、不联网。
-- **统一读取命令 `document <input> [--to text]`**：先探测容器再路由到对应读取器，返回统一信封（`format`/`text`/`source`/`sections`/`pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr`），字段名对齐下游 `ExtractResult` 习惯。**纯本地**：无云端兜底、无外部进程、无 OCR。详见[存储文本读取契约](docs/stored-text-extraction.md)。
+- **统一读取命令 `document <input> [--to text]`** 按容器路由到本地读取器，返回文本、来源、章节及页码证据。对单页损坏的 PDF，显式传 `--json --allow-partial-pdf-pages` 可保留可读页并获得失败页诊断。 [存储文本读取契约](docs/stored-text-extraction.md)
 - 可选 `inspect --sha256` 在同一安全打开句柄上流式计算完整输入字节的 SHA-256；默认关闭，不提供文件快照或真实性认证。
 - 根据 ZIP 包标记报告三个 OOXML 家族候选，不能据此确认 DOCX/XLSX/PPTX 或文件完整性。
 - 输出带 schema 版本、任务 ID、警告、诊断和退出码的 JSON 报告。

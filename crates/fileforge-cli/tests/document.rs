@@ -118,6 +118,27 @@ fn json_text_target_can_omit_duplicate_sections() {
 
 #[cfg(any(unix, windows))]
 #[test]
+fn partial_pdf_mode_requires_structured_output_and_the_pdf_extractor() {
+    let raw = run(&["document", "missing.pdf", "--allow-partial-pdf-pages"]);
+    assert_eq!(raw.status.code(), Some(2));
+    assert!(raw.stdout.is_empty());
+    let wrong_format = run(&[
+        "--json",
+        "extract",
+        "missing.odt",
+        "--format",
+        "odt",
+        "--allow-partial-pdf-pages",
+    ]);
+    assert_eq!(wrong_format.status.code(), Some(2));
+    assert_eq!(
+        json(&wrong_format)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn explicit_format_still_requires_the_format_to_match() {
     // The declared format decides the reader, so a mismatch is reported rather
     // than silently re-detected.
