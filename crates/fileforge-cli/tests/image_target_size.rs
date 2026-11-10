@@ -32,7 +32,7 @@ fn run(root: &Path, name: &str, format: &str, extra: &[&str]) -> Output {
         .unwrap()
 }
 fn fixture() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(
         dir.path().join("source.png"),
         include_bytes!("fixtures/png/rgba-2x3.png"),

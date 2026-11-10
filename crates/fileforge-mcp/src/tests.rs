@@ -496,7 +496,7 @@ fn extract_office_requires_explicit_per_request_consent_and_preserves_warnings()
             assert_eq!(value["result"]["isError"], false, "{value}");
             let report = &value["result"]["structuredContent"];
             assert!(report.to_string().contains(expected));
-            assert!(!report["warnings"].as_array().unwrap().is_empty());
+            assert!(!report["notices"].as_array().unwrap().is_empty());
             assert_eq!(report["outputs"], json!([]));
             if format == "xlsx" {
                 assert_eq!(report["workbook"]["calculation_performed"], false);

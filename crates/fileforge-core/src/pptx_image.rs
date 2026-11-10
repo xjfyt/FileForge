@@ -4,6 +4,7 @@ pub use crate::embedded_image::{
     PngEvidence, MAX_CHUNKS, MAX_DIMENSION, MAX_IMAGE_BYTES, MAX_METADATA_BYTES, MAX_PIXELS,
     MAX_REPORT_BYTES,
 };
+use crate::ooxml_compat::OmissionLog;
 use crate::{pptx, xlsx, Diagnostic, Error, Policy, Report};
 use serde::Serialize;
 use std::{io::Read, path::Path, time::Instant};
@@ -50,6 +51,8 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
     report.engine = "fileforge-pptx-png-export";
     report.fidelity = "original_embedded_bytes_structure_only";
     let mut jpeg_selected = false;
+    let options = policy.ooxml_options();
+    let mut log = OmissionLog::default();
     let result = (|| {
         if picture_index == 0 {
             return Err(invalid());
@@ -57,7 +60,7 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
         let file = policy.open(path)?;
         let size = file.metadata().map_err(Error::io)?.len();
         report.input.size_bytes = Some(size);
-        let limit = policy.max_bytes.min(pptx::MAX_INPUT_BYTES);
+        let limit = options.max_input_bytes;
         if size > limit {
             return Err(budget());
         }
@@ -69,8 +72,9 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
         if input.len() as u64 > limit {
             return Err(budget());
         }
-        let mut parts = xlsx::decode_parts(&input).map_err(pptx::mapped)?;
-        let presentation = pptx::parse_parts(&parts)?;
+        let mut parts =
+            xlsx::decode_parts_with_options(&input, &options, &mut log).map_err(pptx::mapped)?;
+        let presentation = pptx::parse_parts_with_options(&parts, options.compatibility, &mut log)?;
         let mut chosen = None;
         for slide in &presentation.slides {
             for block in &slide.blocks {
@@ -129,11 +133,13 @@ pub fn extract(policy: &Policy, path: &Path, picture_index: usize) -> ImageExtra
     }
     let (metadata, bytes) = match result {
         Ok((m, b)) => {
+            xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
             report.input.detected_format = Some(crate::Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             (Some(m), Some(b))
         }
         Err(e) => {
+            report.losses.extend(log.into_diagnostics());
             report.status = "failed";
             report.exit_code = e.exit_code;
             report.diagnostics.push(Diagnostic {

@@ -87,7 +87,7 @@ pub(super) struct RenderArgs {
     /// Print an in-bounds A1 cell or rectangle such as A1:B10. Requires --sheet.
     #[arg(long, requires = "sheet")]
     range: Option<String>,
-    /// One-based pages of the exported PDF, e.g. 1,3-5. PNG/JPG only.
+    /// One-based pages of the exported PDF, e.g. 1,3-5. Omit or use all for every page. PNG/JPG only.
     #[arg(long)]
     pages: Option<String>,
     /// Longest image edge in pixels, preserving the PDF page aspect ratio.
@@ -114,6 +114,7 @@ pub(super) fn capabilities() -> Value {
         "external_process_or_network_used": cfg!(any(unix, windows)),
         "external_processes": true,
         "process_lifetime": process_lifetime(),
+        "libreoffice_font_policy": if cfg!(target_os = "macos") { "respect_FONTCONFIG_FILE_else_native_system_directories" } else { "engine_default" },
         "sandboxed": false,
         "automatic_fallback": false,
         "required_flag": "--trusted-input",
@@ -130,7 +131,8 @@ pub(super) fn capabilities() -> Value {
         "max_pdf_bytes": MAX_PDF_BYTES,
         "max_output_bytes": MAX_OUTPUT_BYTES,
         "max_pages": MAX_PAGES,
-        "max_side": MAX_SIDE
+        "max_side": MAX_SIDE,
+        "page_selection": {"default": "all", "all_value": "all", "order": "exported_pdf_source_order", "one_job_multiple_outputs": true}
     })
 }
 
@@ -354,7 +356,7 @@ pub(super) fn process_lifetime() -> &'static str {
     if cfg!(windows) {
         "windows_job_object"
     } else if cfg!(unix) {
-        "unix_process_group_on_timeout"
+        "unix_process_group_on_exit"
     } else {
         "direct_process_only"
     }
@@ -432,15 +434,25 @@ pub(super) fn run_process(
             child.wait().map_err(io_error)?;
         }
     }
+    #[cfg(unix)]
+    {
+        // Always close the group we created, including descendants left behind
+        // by an engine that has already exited successfully or with an error.
+        // Descendants that created a new session/group require host supervision.
+        let stopped = unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+        if stopped != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+            return Err(error(
+                "render_process_cleanup_failed",
+                format!(
+                    "Could not stop {label}'s process group: {}",
+                    io::Error::last_os_error()
+                ),
+                1,
+            ));
+        }
+    }
     #[cfg(not(windows))]
     if !exited {
-        #[cfg(unix)]
-        {
-            // The child is the leader of the process group we created above.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGKILL);
-            }
-        }
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -479,10 +491,55 @@ pub(super) fn setup_libreoffice(command: &mut Command, scratch: &Path) -> Result
 <item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
 </oor:items>"#,
     ).map_err(io_error)?;
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("FONTCONFIG_FILE").is_none() {
+        command.env("FONTCONFIG_FILE", macos_fontconfig(scratch)?);
+    }
     command
         .arg(format!("-env:UserInstallation={}", profile_uri(&profile)?))
         .args(["--headless", "--nologo", "--nodefault", "--norestore"]);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_fontconfig(scratch: &Path) -> Result<PathBuf, Error> {
+    fn escaped(path: &Path) -> String {
+        path.to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+    let mut directories = vec![
+        PathBuf::from("/System/Library/Fonts"),
+        PathBuf::from("/Library/Fonts"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        directories.push(PathBuf::from(home).join("Library/Fonts"));
+    }
+    if let Ok(entries) = fs::read_dir("/System/Library/AssetsV2") {
+        directories.extend(entries.flatten().filter_map(|entry| {
+            (entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("com_apple_MobileAsset_Font")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .then(|| entry.path())
+        }));
+    }
+    directories.sort();
+    let mut xml = String::from("<?xml version=\"1.0\"?><!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\"><fontconfig>");
+    for directory in directories.into_iter().filter(|path| path.is_dir()) {
+        xml.push_str(&format!("<dir>{}</dir>", escaped(&directory)));
+    }
+    xml.push_str(&format!(
+        "<cachedir>{}</cachedir></fontconfig>",
+        escaped(&scratch.join("font-cache"))
+    ));
+    let config = scratch.join("fonts.conf");
+    fs::write(&config, xml).map_err(io_error)?;
+    Ok(config)
 }
 
 fn libreoffice_command(
@@ -566,6 +623,7 @@ fn pdf_pages(pdf: &Path, info: &Path, scratch: &Path, deadline: Instant) -> Resu
 }
 
 fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
+    let spec = spec.filter(|value| *value != "all");
     let Some(spec) = spec else {
         return Ok((1..=count).collect());
     };
@@ -907,21 +965,22 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         let bytes = read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?;
         artifacts.push(publish(output.path(), "document.pdf", &bytes, None, None)?);
     }
-    let mut warnings = vec![
+    let mut notices = vec![
         json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts. Page numbers refer to the exported PDF."}),
         json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}),
     ];
+    let mut warnings = Vec::new();
     if args.backend == Backend::Deckcraft {
         warnings.push(json!({"code": "deckcraft_pdf_hidden_slides_omitted", "message": "DeckCraft's PDF export can omit hidden slides; exported PDF page numbers may differ from source slide indices."}));
     }
     if matches!(format, "xls" | "xlsx" | "ods") {
-        warnings.push(json!({"code": "calc_print_layout", "message": "Calc applies workbook print settings, including print areas, page breaks and sheet visibility. The page count describes printed pages."}));
+        notices.push(json!({"code": "calc_print_layout", "message": "Calc applies workbook print settings, including print areas, page breaks and sheet visibility. The page count describes printed pages."}));
     }
     if selection.is_some() {
         warnings.push(json!({"code": "xlsx_print_selection", "message": "Selection applies to a private workbook copy. Calc may evaluate formulas that refer outside the selection and include print headers, footers and objects that intersect the print area."}));
     }
     if args.to == Target::Jpg {
-        warnings.push(json!({"code": "jpeg_marker_structure_only", "message": "JPEG validation checks marker structure and dimensions. The compressed pixels were not decoded."}));
+        notices.push(json!({"code": "jpeg_marker_structure_only", "message": "JPEG validation checks marker structure and dimensions. The compressed pixels were not decoded."}));
     }
     let report = json!({
         "schema_version": fileforge_core::SCHEMA_VERSION,
@@ -938,7 +997,9 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "page_numbering": "one_based_exported_pdf",
         "outputs": artifacts,
         "fidelity": "backend_rendered_unverified_against_source",
+        "notices": notices,
         "warnings": warnings,
+        "pages_selected": pages,
         "diagnostics": [],
         "duration_ms": started.elapsed().as_millis(),
         "exit_code": 0
@@ -963,9 +1024,71 @@ mod tests {
     fn page_selection_preserves_export_order() {
         assert_eq!(selected_pages(Some("5,2-3,1"), 5).unwrap(), [1, 2, 3, 5]);
         assert_eq!(selected_pages(None, 3).unwrap(), [1, 2, 3]);
+        assert_eq!(selected_pages(Some("all"), 3).unwrap(), [1, 2, 3]);
         for invalid in ["0", "6", "01", "1,1-3", "3-2", "1,", "1, 3", ""] {
             assert!(selected_pages(Some(invalid), 5).is_err(), "{invalid}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_group_stops_descendants_after_success_failure_and_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        for mode in ["success", "failure", "timeout"] {
+            let pid_file = dir.path().join(mode);
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg("sleep 30 & echo $! > \"$PID_FILE\"; case \"$MODE\" in success) exit 0;; failure) exit 7;; *) wait;; esac")
+                .env("PID_FILE", &pid_file).env("MODE", mode);
+            let result = run_process(
+                command,
+                "test engine",
+                dir.path(),
+                Instant::now() + Duration::from_secs(2),
+                Stdio::null(),
+            );
+            match mode {
+                "success" => assert!(result.is_ok()),
+                "failure" => assert_eq!(result.unwrap_err().code, "render_process_failed"),
+                _ => assert_eq!(result.unwrap_err().code, "render_timeout"),
+            }
+            let pid: i32 = fs::read_to_string(pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let stopped = || {
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+                }
+                // Container PID 1 may retain a zombie: it cannot run or hold files.
+                Command::new("ps")
+                    .args(["-p", &pid.to_string(), "-o", "stat="])
+                    .output()
+                    .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim().starts_with('Z'))
+            };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !stopped() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !stopped() {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+                panic!("{mode} left its ordinary descendant running");
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_fontconfig_uses_system_fonts_and_escaped_private_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("中文 & fonts");
+        fs::create_dir(&scratch).unwrap();
+        let config = macos_fontconfig(&scratch).unwrap();
+        let xml = fs::read_to_string(config).unwrap();
+        assert!(xml.contains("<dir>/System/Library/Fonts</dir>"));
+        assert!(xml.contains("中文 &amp; fonts/font-cache</cachedir>"));
     }
 
     #[test]

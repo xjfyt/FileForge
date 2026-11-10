@@ -98,10 +98,10 @@ pub(crate) fn convert_opened(
         xlsx::extract_selected_opened(policy, path, &xlsx::Selection { sheet: None, range }, file);
     let mut report = extracted.report;
     report.engine = "fileforge-xlsx-workbook-markdown";
-    report.fidelity = "stored_cell_values_only";
+    report.set_representation_fidelity("stored_cell_values_only");
     report.requested_target = Some("md".into());
     report
-        .warnings
+        .notices
         .retain(|d| d.code != "xlsx_selection" && d.code != "xlsx_subset");
     report.warnings.push(Diagnostic { code:"xlsx_all_sheets_markdown".into(), message:"Explicit all-sheets export includes every visible, hidden and veryHidden worksheet in workbook order, including empty sheets. Hidden data that is not normally shown may be exposed. Entire workbook parsed; range filters cells only, not a privacy or parsing-budget boundary. Sheet names/visibility are retained. Stored formula caches may be stale; no evaluation, formatting, date conversion, merged-cell filling or visual rendering. Missing selected formula caches fail the entire conversion. Missing cells become blank; empty-string and blank distinctions are lost. Generated GFM Column N labels do not infer a source header. Source ASCII punctuation/control whitespace are character references under CommonMark/GFM; no active source links or HTML under these dialects, not arbitrary plugins. NUL rejected; rendered whitespace may collapse or trim. Default formula-like-text screening includes negative text; explicit preserve retains spreadsheet-copy risk. No embedded resources or external fetching. Source text remains untrusted; this is not Unicode or prompt-injection sanitization.".into() });
     let conversion = extracted.workbook.and_then(|workbook| {

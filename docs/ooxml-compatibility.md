@@ -2,7 +2,7 @@
 
 本文是 `--ooxml-compatibility`、`--include-transient`、`report.losses` 与
 `fidelity=lossy_partial_content` 的契约说明。适用于 `extract --format docx|xlsx|pptx`
-及所有复用这些提取器的 `convert` 路线；[容器探测](container-inspection.md)的
+及所有复用这些提取器的 `convert` 路线和 DOCX/PPTX `extract-image` 原始图片导出；[容器探测](container-inspection.md)的
 `inspect` 行为不在本文范围内。
 
 <a id="背景"></a>
@@ -162,7 +162,7 @@ cargo fmt --all -- --check
 cargo build --release --locked -p fileforge-cli
 ```
 
-契约测试：`crates/fileforge-cli/tests/ooxml_compat.rs`（6 个用例）与
+契约测试：`crates/fileforge-cli/tests/ooxml_compat.rs` 与
 `crates/fileforge-core/src/ooxml_compat.rs` / `file_filter.rs` 的单元测试。
 `crates/fileforge-cli/tests/docx.rs` 与 `pptx.rs` 的 `run()` 显式固定 `strict`，
 保证历史 fail-closed 契约不被新默认值悄悄改变。
@@ -175,6 +175,8 @@ cargo build --release --locked -p fileforge-cli
 <a id="未决边界"></a>
 
 ## 九、未决边界
+
+常规范围说明已与警告区分，见[诊断分类与迁移](integration-contract.md#诊断分类与消费方迁移)。HTML/Markdown/表格表示不得覆盖提取阶段的 `lossy_partial_content`。图片导出复用同一策略，并完整保留供图片解析器校验的 DOCX drawing 子树，避免兼容预处理误删引用或几何结构；原始图片 payload 不做重编码。
 
 - 不是通用 OOXML 解析 / 渲染 / 校验器；不解析 Strict 命名空间、加密包、legacy OLE2
   `.doc/.xls/.ppt`、图表数据、公式重算或 OCR。

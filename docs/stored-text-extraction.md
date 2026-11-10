@@ -48,7 +48,7 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 | `pages_undecodable` / `page_diagnostics` | 部分 PDF 报告中的失败页原始序号、错误码和说明 |
 | `engine` / `fidelity` | 实际执行的引擎与保真声明 |
 | `input.detected_format` | 探测能证明的容器（`odf`/`ole2`/`ooxml_word`/…），与 `format` 不同是正常的 |
-| `diagnostics` / `warnings` / `losses` | 失败原因、降级说明与逐项解析损失 |
+| `diagnostics` / `warnings` / `losses` / `notices` | 失败原因、实际风险、逐项解析损失与常规能力说明 |
 | `exit_code` | 与 CLI 退出码一致 |
 
 `source` 取值：

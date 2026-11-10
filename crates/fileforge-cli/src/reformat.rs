@@ -421,10 +421,11 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         None,
         None,
     )?;
-    let mut warnings = vec![
+    let notices = vec![
         json!({"code": "reformat_fidelity_unverified", "message": "Format was checked. Content, appearance, formulas and embedded resources depend on the converter and are not compared with the source."}),
         json!({"code": "reformat_trusted_input", "message": "The external converter runs without FileForge filesystem or network isolation."}),
     ];
+    let mut warnings = Vec::new();
     if args.backend == Backend::Pandoc {
         warnings.push(json!({
             "code": "pandoc_resources_not_staged",
@@ -452,6 +453,7 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         } else {
             "backend_reformatted_unverified_against_source"
         },
+        "notices": notices,
         "warnings": warnings,
         "diagnostics": [],
         "duration_ms": started.elapsed().as_millis(),

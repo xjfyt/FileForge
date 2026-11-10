@@ -3,6 +3,13 @@
 use serde_json::{json, Value};
 use std::{path::Path, process::Output};
 
+/// Production publication deliberately rejects symlink parents. macOS's
+/// default /var TMPDIR is an alias for /private/var, so fixtures use its
+/// physical spelling rather than weakening the output policy.
+pub fn tempdir() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 fn check_receipt(code: Option<i32>, value: &Value, synced: bool) -> Result<(), &'static str> {
     let expected_code = if synced { 0 } else { 1 };
     let state = if synced {

@@ -27,7 +27,7 @@ fn json(output: &Output) -> serde_json::Value {
 }
 #[test]
 fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let root = dir.path().to_str().unwrap();
     let info = run(
@@ -167,7 +167,7 @@ fn ordinary_png_info_and_all_operations_publish_exact_core_bytes() {
 }
 #[test]
 fn explicit_format_limits_arguments_and_existing_source_are_preserved() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let root = dir.path().to_str().unwrap();
     for args in [
@@ -247,7 +247,7 @@ fn explicit_format_limits_arguments_and_existing_source_are_preserved() {
 
 #[test]
 fn ordinary_crop_reports_losses_in_human_and_json_modes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let root = dir.path().to_str().unwrap();
     let args = [
@@ -301,7 +301,7 @@ fn ordinary_crop_reports_losses_in_human_and_json_modes() {
 
 #[test]
 fn optimize_receipt_and_argument_contract() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let root = dir.path().to_str().unwrap();
     let args = [
@@ -350,7 +350,7 @@ fn optimize_receipt_and_argument_contract() {
 }
 #[test]
 fn ordinary_resize_contract_and_noop() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let root = dir.path().to_str().unwrap();
     let base = [
@@ -432,7 +432,7 @@ fn ordinary_resize_contract_and_noop() {
 
 #[test]
 fn ordinary_png_human_output_discloses_retained_text_policy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     std::fs::write(dir.path().join("input.png"), SAMPLE).unwrap();
     let info = run(
         dir.path(),

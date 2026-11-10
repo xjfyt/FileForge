@@ -33,14 +33,14 @@ fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
 
 - 使用绝对路径配置 `--office-exe` 和 `--poppler-bin`。`poppler` 后端直接读取 PDF，不传 `--office-exe`。
 - OOXML 输入按容器和主内容类型识别。带宏的 OOXML 包和模板类型不在 DOCX/PPTX 渲染路线内。
-- PDF 导出包含整篇。PNG 和 JPG 使用导出后 PDF 的 1 基页码，PDF 输入则使用原文件的页码。`--max-side` 控制最长边的像素数。
+- PDF 导出包含整篇。PNG 和 JPG 默认一次导出全部页面；省略 `--pages` 或传 `--pages all` 均可。指定 `--pages 1,3-5` 时只导出所选页。使用导出后 PDF 的 1 基页码，PDF 输入则使用原文件的页码。`--max-side` 控制最长边的像素数。
 - Calc 按工作簿的打印设置分页。对 XLSX 可用 `--sheet "精确表名"` 只打印该可见工作表，再加 `--range B2:D8` 覆盖原打印区并移除重复打印标题。省略区域会保留该表的原打印设置。回执的 `xlsx_print_selection` 记录选择。该路线支持由普通工作表组成的未签名 XLSX，处理私有副本，保留其他表供公式引用。页眉、页脚及跨越区域边界的对象仍受 Calc 排版规则控制。
-- `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`outputs` 只列本次产物。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
+- `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`pages_selected` 列出本次页码，`outputs` 只列本次产物（PDF 目标只生成一个整篇文件）。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
 - `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
-- 字体和版式取决于实际引擎、安装版本和本地字库。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
+- 字体和版式取决于实际引擎、安装版本和本地字库。macOS 的 LibreOffice 路线在未指定 `FONTCONFIG_FILE` 时，自动使用系统、用户及系统字体资产目录，配置和缓存位于本次临时目录；调用方已有的 `FONTCONFIG_FILE` 会保留。部署仍应固定字体并对照实际页图。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
 - 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多 256 页，最终产物合计 256 MiB。XLSX 打印区域最多 100 万格。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
-- `rendering.process_lifetime` 和 `reformat.process_lifetime` 报告清理策略。Windows 把引擎挂起加入私有 Job 后再运行，超时、成功和引擎非零退出均确认 Job 已清空。无法加入 Job 时拒绝启动。无法确认清理时返回 `render_process_cleanup_failed`，不发布成功回执。Unix 在超时或监控失败时终止引擎所在进程组。 [本地跨平台验收](platform-local-validation.md) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
+- `rendering.process_lifetime` 和 `reformat.process_lifetime` 报告清理策略。Windows 把引擎挂起加入私有 Job 后再运行，超时、成功和引擎非零退出均确认 Job 已清空。无法加入 Job 时拒绝启动。无法确认清理时返回 `render_process_cleanup_failed`，不发布成功回执。Unix 在成功、非零退出、超时和监控失败后均终止引擎所在进程组，报告 `unix_process_group_on_exit`。主动脱离进程组的后代及 FileForge 被强制结束的场景仍由宿主监督。 [本地跨平台验收](platform-local-validation.md) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 
 ```sh
 fileforge --root /trusted/in --json render costs.xlsx --backend libreoffice \
@@ -83,7 +83,7 @@ PPTX→HTML 中的 `[Picture N: image content not extracted]` 是固定缺失标
 
 `extract-image` 容易误读：它把 PPTX/DOCX 包内**已嵌入**的图片原始字节导出为文件，报告
 `fidelity=original_embedded_bytes_structure_only`、`image_decoded=false`、`ocr_performed=false`，
-且受导出预算约束（数 MB 的内嵌图会被 `security_rejected` 拒绝）。它是**字节透传，不是页面渲染**。
+且受导出预算约束（数 MB 的内嵌图会被 `security_rejected` 拒绝）。它是**字节透传，不是页面渲染**。源包准入遵循同一 `--ooxml-compatibility` 策略；兼容处理发生省略时，报告 `lossy_partial_content` 与 `losses`，导出的图片字节本身保持原样。
 
 `image` 子命令（需 `image-processing` feature）只处理**已经存在的位图文件**的
 info/transcode/resize/crop/rotate/reencode/optimize，不接受文档作为输入。
@@ -98,11 +98,19 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 | `exit_code` | 以退出码为准，不要只看 stdout 是否有 JSON |
 | `fidelity` | `lossy_partial_content` 表示**部分内容**，不是完整文档还原 |
 | `losses` | 逐条记录被省略的结构；消费方必须检查，必要时改用 `strict` 或换用其它工具 |
-| `warnings` | `ooxml_compatibility_policy` 出现时说明结果经过兼容策略处理 |
+| `notices` | 常规能力范围说明，适合折叠展示；不代表本次文件发生错误 |
+| `warnings` | 输入相关的风险或兼容处理；如 `ooxml_compatibility_policy`、隐藏页、缓存字段等 |
 | `output_sha256` | 精确产物 UTF-8 字节的 SHA-256，不是 JSON 框架、不是源文件真实性证明 |
 
 若业务要求「任何越界结构都整体失败」，显式传 `--ooxml-compatibility strict`；库侧 `Policy::new()` 默认就是 `strict`。
 详见 [OOXML 兼容策略、损失契约与临时文件排除](ooxml-compatibility.md)。
+
+### 诊断分类与消费方迁移
+
+报告新增 `notices` 数组（schema 1.0 的加法字段）。`capabilities.report_diagnostics` 可发现分类语义。
+普通子集说明（例如 `plain_text_subset`、`docx_subset`、`pptx_subset`、`xlsx_subset`、HTML/Markdown 表示范围、`verification_scope`）移入 `notices`；外部引擎的受信输入要求和通用排版范围也放在这里。原始文本输出不再把这些常规说明打印成 stderr 警告，JSON 仍保留说明。
+`warnings` 保留实际风险，`losses` 保留源内容的省略/变换，`diagnostics` 表示失败原因。能力说明减少不意味着保真度提高；必须同时检查 `fidelity` 和 `losses`。HTML/Markdown/表格转换会保留提取阶段的 `lossy_partial_content`，不会用目标表示名称覆盖它。
+消费方应兼容缺少 `notices` 的旧报告，并容许新字段；如之前按通用 warning code 渲染说明，改为同时读取 `notices`。这也适用于库的 `Report` 和统一 `DocumentText`。
 
 ## 四、存储内容读取的输入范围
 
@@ -122,7 +130,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 扩展名不决定容器。伪装成 `.xlsx` 的非 ZIP 文件会得到 `ooxml_container_mismatch`（exit 3），
 而不是被当成表格读取。伪装成 `.docx` 的 OLE2 文件会走旧版 Office 读取路径，而不是被拒绝。
 详见[格式能力矩阵](format-matrix.md)与[存储文本读取契约](stored-text-extraction.md)。
-上表之外的已知缺口（XLS 日期显示为序列号、公式字符串丢失、PDF 单页失败导致整篇失败等）
+上表之外的已知缺口（XLS 日期格式、PDF 表格结构、外部引擎布局差异等）
 集中记在[未完成事项与已知限制](known-gaps.md)，接入前建议先读一遍。
 
 ### 用 `document` 读取统一报告
@@ -147,6 +155,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
   "input": {"detected_format": "odf", "...": "..."},
   "diagnostics": [],
   "warnings": [],
+  "notices": [],
   "exit_code": 0
 }
 ```

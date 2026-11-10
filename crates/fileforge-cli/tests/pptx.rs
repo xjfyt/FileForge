@@ -436,8 +436,8 @@ fn selected_text_is_exact_hashed_and_keeps_default_report() {
     assert_eq!(raw.stdout, expected.as_bytes());
     let digest = fileforge_core::sha256_bytes(&raw.stdout);
     let stderr = String::from_utf8(raw.stderr).unwrap();
-    assert!(stderr.contains("pptx_subset:"));
-    assert!(stderr.contains("pptx_selected_representation:"));
+    assert!(!stderr.contains("pptx_subset:"));
+    assert!(!stderr.contains("pptx_selected_representation:"));
     assert!(stderr.contains(&format!("Output SHA-256: {digest}")));
     let out = run(
         dir.path(),
@@ -453,7 +453,7 @@ fn selected_text_is_exact_hashed_and_keeps_default_report() {
     assert_eq!(value["output_sha256"], digest);
     assert!(value.get("presentation").is_none());
     assert!(value.get("markdown").is_none());
-    assert!(value["warnings"]
+    assert!(value["notices"]
         .as_array()
         .unwrap()
         .iter()
@@ -572,7 +572,7 @@ fn selected_text_file_output_is_exact_and_never_overwrites() {
     let value = json(&out);
     let destination = dir.path().join("out.txt");
     assert!(value.get("text").is_none());
-    assert!(!value["warnings"].as_array().unwrap().is_empty());
+    assert!(!value["notices"].as_array().unwrap().is_empty());
     if destination.exists() {
         assert_eq!(value["publication"]["published"], true);
         let state = value["publication"]["state"].as_str().unwrap();
@@ -1036,8 +1036,8 @@ fn offline_html_sections_selection_and_verify_are_deterministic() {
     assert!(html.contains("雪😀&lt;script&gt;&amp;&quot;&#13;\n\t"));
     assert!(html.contains("<section>\n<h1>Slide 2 (hidden)</h1>\n</section>"));
     assert!(!html.contains("third"));
-    assert!(String::from_utf8_lossy(&selected.stderr).contains("pptx_html_subset"));
-    assert!(String::from_utf8_lossy(&selected.stderr).contains("not a privacy boundary"));
+    assert!(!String::from_utf8_lossy(&selected.stderr).contains("pptx_html_subset"));
+    assert!(!String::from_utf8_lossy(&selected.stderr).contains("not a privacy boundary"));
     let structured = json(&run(
         dir.path(),
         &[
@@ -1213,7 +1213,7 @@ fn offline_html_file_output_is_exact_and_never_overwrites() {
     let value = json(&out);
     let destination = dir.path().join("out.html");
     assert!(value.get("html").is_none());
-    assert!(!value["warnings"].as_array().unwrap().is_empty());
+    assert!(!value["notices"].as_array().unwrap().is_empty());
     if destination.exists() {
         assert_eq!(value["publication"]["published"], true);
         let state = value["publication"]["state"].as_str().unwrap();
@@ -1477,8 +1477,8 @@ fn markdown_sections_selection_and_verify_are_deterministic() {
     assert!(html.contains("```\n雪😀<script>&\"\r\n\t\n```"));
     assert!(html.ends_with("# Slide 2 (hidden)\n\n"));
     assert!(!html.contains("third"));
-    assert!(String::from_utf8_lossy(&selected.stderr).contains("pptx_markdown_subset"));
-    assert!(String::from_utf8_lossy(&selected.stderr)
+    assert!(!String::from_utf8_lossy(&selected.stderr).contains("pptx_markdown_subset"));
+    assert!(!String::from_utf8_lossy(&selected.stderr)
         .contains("not a privacy or parsing-budget boundary"));
     let structured = json(&run(
         dir.path(),
@@ -1703,7 +1703,7 @@ fn markdown_file_output_is_exact_and_never_overwrites() {
     let value = json(&out);
     let destination = dir.path().join("out.md");
     assert!(value.get("md").is_none());
-    assert!(!value["warnings"].as_array().unwrap().is_empty());
+    assert!(!value["notices"].as_array().unwrap().is_empty());
     if destination.exists() {
         assert_eq!(value["publication"]["published"], true);
         let state = value["publication"]["state"].as_str().unwrap();
@@ -1815,7 +1815,7 @@ fn spacing_keeps_stored_text_and_rejects_bad_unselected_hidden_slides() {
         report["presentation"]["slides"][0]["blocks"][0]["text"],
         "stored text"
     );
-    assert!(report["warnings"]
+    assert!(report["notices"]
         .as_array()
         .unwrap()
         .iter()

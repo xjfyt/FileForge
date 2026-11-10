@@ -1,6 +1,6 @@
 # Linux 与 macOS 本地实机验收
 
-本指南用于在真实宿主上验证 FileForge 的读取、转换、渲染和输出边界。每次结果绑定被测提交、二进制和依赖版本。Linux 与 macOS 的现行外部引擎链路、Excel 精确区域和进程树专项待按本指南实测。
+本指南用于在真实宿主上验证 FileForge 的读取、转换、渲染和输出边界。每次结果绑定被测提交、二进制和依赖版本。Linux 的现行外部引擎链路、Excel 精确区域和进程树专项仍待按本指南实测。macOS arm64 已于 2026-11-10 完成当前提交的本机复跑，包含字体配置和生命周期失败记录，见[macOS 实机验收记录](macos-validation-20261110.md)。
 
 ## 已有证据
 
@@ -12,6 +12,8 @@
 | 生命周期与隔离 | Windows 已用真实 Win32 Job 和 Rust 合成引擎复测普通后代。Linux 的命名空间、资源控制和监督器各有独立合成实验 | Linux/macOS 当前产品的实机回收、网络与文件系统约束，Windows 的多层后代、宿主退出和嵌套 Job |
 
 本机证据随提交和环境变化。 [异常输入和资源](local-robustness.md) · [Office 后端实测](decisions/ADR-0003-pptx-rendering.md) · [MiWork 对照](miwork-coverage.md) · [原子输出](atomic-output.md)
+
+2026-11-10 macOS 增量：默认 / 全特性分别 677 / 762 项测试通过（全特性使用物理 TMPDIR）；异常输入 38 项通过；83 份真实 PDF 共 190 页与 PDFium 页数一致；16 份标准 Office 容器完成 LibreOffice PDF 输出，4 份真实 XLSX 选区与合成跨表公式通过。默认字体环境出现中文缺字，显式 Fontconfig 后复测恢复。Unix 超时能清理普通组内后代，但成功退出、非零退出、分离后代及 FileForge 被强制退出仍有残留。上表保留跨平台清单，各 macOS 项的本轮状态以[详细记录](macos-validation-20261110.md)为准。
 
 ## 准备原生构建与工具
 
@@ -176,7 +178,7 @@ Windows 已实测中文、`&` 和撇号组成的非首表表名。合成用例�
 ## 资源、权限和进程树
 
 - 对常规任务记录输入大小、墙钟、峰值工作集、临时磁盘最大占用、输出页数和产物字节，重复相同任务数次。Linux 若安装 GNU time，可用 `/usr/bin/time -v`。macOS 用 `/usr/bin/time -l`，保留原始单位与报告。若另采样 `ps` 的 RSS 和进程组，注明采样间隔与共享页可能重复计数。父进程与外部引擎的数据分开记录。
-- Unix 的 `process_lifetime` 为 `unix_process_group_on_timeout`。这只覆盖超时后仍在组内的进程。对 `setsid`、快速退出后留下后代、FileForge 被强制退出及持有继承描述符的后代分别记录观察。正常和非零退出都要测，记录这两条路径的真实回收边界。
+- Unix 的 `process_lifetime` 为 `unix_process_group_on_exit`。成功、非零退出和超时后均应清理组内后代。对 `setsid`、FileForge 被强制退出及持有继承描述符的后代分别记录观察；分离进程组及父进程强制终止仍需宿主监督。
 - Windows 的 `process_lifetime` 为 `windows_job_object` 时，任务子进程在恢复执行前进入独立 Job，结束时等待 Job 中的活动进程归零。验证普通后代、多层后代、成功和非零退出、父进程异常退出、Job 嵌套或分配失败、超时及多个任务互不影响。记录 PID 和创建时间，确认既存 WPS、LibreOffice 或 Office 进程不受影响。Job 无法建立时应返回启动失败，无法确认活动进程归零时应返回 `render_process_cleanup_failed`，均无成功产物。该字段只描述进程生命周期策略。
 - 工作目录和独立 LibreOffice profile 用于任务隔开。OS 文件访问、网络、IPC 和资源隔离需要单独机制与负例。Linux 的 cgroup v2 委派、命名空间、挂载与 seccomp 只在已获准环境中验证，保留失败记录。macOS 如采用宿主隔离 runner 或专用 VM，分别记录实际配置和拒绝日志。没有 OS 隔离证据的外部引擎仅用于可信输入。 [隔离 ADR](decisions/ADR-0002-extraction-containment.md) · [Linux 诊断](../experiments/linux-sandbox/README.md) · [资源实验](../experiments/linux-resource-controls/README.md) · [监督器实验](../experiments/extraction-supervisor/README.md)
 

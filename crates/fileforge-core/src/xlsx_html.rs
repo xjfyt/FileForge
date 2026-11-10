@@ -103,10 +103,10 @@ pub(crate) fn convert_opened(
         xlsx::extract_selected_opened(policy, path, &xlsx::Selection { sheet: None, range }, file);
     let mut report = extracted.report;
     report.engine = "fileforge-xlsx-workbook-html";
-    report.fidelity = "stored_cell_values_only";
+    report.set_representation_fidelity("stored_cell_values_only");
     report.requested_target = Some("html".into());
     report
-        .warnings
+        .notices
         .retain(|d| d.code != "xlsx_selection" && d.code != "xlsx_subset");
     report.warnings.push(Diagnostic { code:"xlsx_all_sheets_html".into(), message:"Explicit all-sheets export includes every visible, hidden and veryHidden worksheet in workbook order, including empty sheets. Hidden data that is not normally shown may be exposed. Entire workbook parsed; range filters cells only, not a privacy or parsing-budget boundary. Sheet names/visibility are retained. Stored formula caches may be stale; no evaluation, formatting, date conversion, merged-cell filling or visual rendering. Missing selected formula caches fail the entire conversion. Missing cells become blank; empty-string and blank distinctions are lost. No source header is inferred, no active links, embedded resources or external fetching. Source text remains untrusted; this is not Unicode or prompt-injection sanitization.".into() });
     let conversion = extracted.workbook.and_then(|workbook| {

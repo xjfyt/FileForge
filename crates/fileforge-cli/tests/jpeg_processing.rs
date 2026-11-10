@@ -22,7 +22,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
 }
 #[test]
 fn ordinary_transcode_info_no_replace_and_errors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(dir.path().join("source.png"), SAMPLE).unwrap();
     let args = [
@@ -137,7 +137,7 @@ fn ordinary_transcode_info_no_replace_and_errors() {
 #[test]
 fn transcode_reports_only_actual_jpeg_exif_and_comment_removal() {
     use fileforge_core::jpeg_processing::{self as jpeg, Format, Options, Sampling};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(dir.path().join("seed.png"), SAMPLE).unwrap();
     let policy = fileforge_core::Policy::new(dir.path(), 8 * 1024 * 1024).unwrap();

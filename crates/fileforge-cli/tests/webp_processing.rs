@@ -22,7 +22,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
 }
 #[test]
 fn webp_transcode_info_parameters_and_no_replace() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     let src = include_bytes!("fixtures/png/rgba-2x3.png");
     std::fs::write(dir.path().join("source.png"), src).unwrap();
@@ -94,7 +94,7 @@ fn webp_transcode_info_parameters_and_no_replace() {
 
 #[test]
 fn unsupported_webp_operations_have_webp_diagnostic() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     for operation in ["reencode", "optimize"] {
         let out = run(
@@ -122,7 +122,7 @@ fn unsupported_webp_operations_have_webp_diagnostic() {
 
 #[test]
 fn webp_ordinary_input_low_budget_keeps_security_exit_code() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(
         dir.path().join("source.png"),
@@ -178,7 +178,7 @@ fn webp_ordinary_input_low_budget_keeps_security_exit_code() {
 #[cfg(feature = "native-webp")]
 #[test]
 fn native_webp_modes_receipts_and_no_replace() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(
         dir.path().join("source.png"),
@@ -229,7 +229,7 @@ fn native_webp_modes_receipts_and_no_replace() {
 #[cfg(not(feature = "native-webp"))]
 #[test]
 fn native_mode_is_never_silently_downgraded() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(
         dir.path().join("source.png"),
@@ -263,7 +263,7 @@ fn native_mode_is_never_silently_downgraded() {
 #[cfg(feature = "native-webp")]
 #[test]
 fn jpeg_options_are_rejected_for_both_native_webp_modes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(
         dir.path().join("source.png"),

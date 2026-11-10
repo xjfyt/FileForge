@@ -1106,15 +1106,7 @@ fn parse_with_options(
     let parts = xlsx::decode_parts_with_options(bytes, options, log).map_err(mapped)?;
     parse_parts_with_options(&parts, options.compatibility, log)
 }
-pub(crate) fn parse_parts(parts: &BTreeMap<String, Vec<u8>>) -> Result<Presentation, Error> {
-    parse_parts_with_options(
-        parts,
-        OoxmlCompatibility::Strict,
-        &mut OmissionLog::default(),
-    )
-}
-
-fn parse_parts_with_options(
+pub(crate) fn parse_parts_with_options(
     parts: &BTreeMap<String, Vec<u8>>,
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
@@ -1603,8 +1595,22 @@ pub(crate) fn extract_opened(
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
             xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
-            report.warnings.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
-            report.warnings.push(Diagnostic { code: "pptx_hyperlinks".into(), message: "Supported slide-local text-run click targets are untrusted inert metadata in structured slide reports only. Targets may contain private paths, credentials or tokens; review before sharing reports or logs. They are never opened, fetched, executed, safety-checked or emitted as active links. Text/HTML/Markdown preserve labels only and omit destinations. A target string is not authorization to access it or evidence that it is a safe URL. Internal navigation, shape/picture/field/rollover links and other external relationships are unsupported.".into() });
+            report.notices.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            if p.slides.iter().any(|slide| !slide.hyperlinks.is_empty()) {
+                report.warnings.push(Diagnostic { code: "pptx_hyperlinks".into(), message: "Supported slide-local text-run click targets are untrusted inert metadata in structured slide reports only. Targets may contain private paths, credentials or tokens; review before sharing reports or logs. They are never opened, fetched, executed, safety-checked or emitted as active links. Text/HTML/Markdown preserve labels only and omit destinations. A target string is not authorization to access it or evidence that it is a safe URL. Internal navigation, shape/picture/field/rollover links and other external relationships are unsupported.".into() });
+            }
+            if p.slides.iter().any(|slide| !slide.cached_fields.is_empty()) {
+                report.warnings.push(Diagnostic {
+                    code: "pptx_cached_fields".into(),
+                    message: "This selection contains stored field text that may be stale or arbitrary; fields are not evaluated, refreshed or checked against actual dates or slide numbers.".into(),
+                });
+            }
+            if p.slides.iter().any(|slide| slide.hidden) {
+                report.warnings.push(Diagnostic {
+                    code: "pptx_hidden_slides".into(),
+                    message: "Selected output includes hidden slides, which may contain content absent from the normal slide show.".into(),
+                });
+            }
             if p.selection.is_some() {
                 report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
             }
@@ -2314,7 +2320,7 @@ mod tests {
         let r = extract(&policy, Path::new("x"));
         assert!(r
             .report
-            .warnings
+            .notices
             .iter()
             .any(|w| w.message.contains("visibility") && w.message.contains("not resolved")));
     }

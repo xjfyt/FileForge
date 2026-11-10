@@ -609,6 +609,13 @@ fn prune(
     node.children.retain_mut(|child| {
         let name = child.name.as_str();
 
+        // Explicit consumers (e.g. original inline picture export) validate
+        // the complete subtree themselves. Pruning its geometry/references
+        // would corrupt that graph before the strict consumer can inspect it.
+        if preserve_names.contains(&name) {
+            return true;
+        }
+
         // 1) Never discard stored text. A textbox inside a run becomes a plain
         //    `w:t`, so the words survive even though the shape does not.
         if word_part && parent == "r" && TEXTBOX_CONTAINERS.contains(&name) {

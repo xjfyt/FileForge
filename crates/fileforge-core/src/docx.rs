@@ -1035,6 +1035,7 @@ fn parse_with_options(bytes: &[u8], include_stories: bool) -> Result<Document, E
     let parts = xlsx::decode_parts(bytes).map_err(mapped)?;
     parse_parts(&parts, include_stories, false)
 }
+#[cfg(test)]
 pub(crate) fn parse_parts(
     parts: &BTreeMap<String, Vec<u8>>,
     include_stories: bool,
@@ -1042,6 +1043,7 @@ pub(crate) fn parse_parts(
 ) -> Result<Document, Error> {
     parse_parts_selected(parts, include_stories, include_pictures, None)
 }
+#[cfg(test)]
 fn parse_parts_selected(
     parts: &BTreeMap<String, Vec<u8>>,
     include_stories: bool,
@@ -1056,6 +1058,7 @@ fn parse_parts_selected(
         false,
     )
 }
+#[cfg(test)]
 fn parse_parts_mode(
     parts: &BTreeMap<String, Vec<u8>>,
     include_stories: bool,
@@ -1076,7 +1079,7 @@ fn parse_parts_mode(
 
 /// Compatibility-aware body parser. The strict wrapper above keeps every
 /// existing unit test on the historical admission policy.
-fn parse_parts_mode_with_options(
+pub(crate) fn parse_parts_mode_with_options(
     parts: &BTreeMap<String, Vec<u8>>,
     include_stories: bool,
     include_pictures: bool,
@@ -1544,6 +1547,12 @@ fn extract_opened_mode(
                 "body_text_only"
             };
             xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
+            if !doc.hyperlinks.is_empty() {
+                report.warnings.push(Diagnostic {
+                    code: "docx_hyperlinks".into(),
+                    message: "Stored hyperlink targets are untrusted inert metadata and may contain private paths or tokens. They are not fetched, safety-checked or emitted as active links; text and HTML representations preserve labels only.".into(),
+                });
+            }
             if include_merges {
                 report.warnings.push(Diagnostic {code:"docx_merged_cells".into(),message:"Explicit body gridSpan/vMerge subset. Zero-based merged_cells metadata records anchor geometry; rows, text and Markdown use a rectangular grid with empty covered positions and anchor text only. Markdown does not render merged geometry. Vertical continuation paragraphs must be empty; paragraph indices still count them. Legacy hMerge, omitted grid positions, nested tables and nonempty continuation cells are unsupported. No visual layout, style inheritance or visibility is resolved; default extraction and conversions still reject merges.".into()});
             }
@@ -1553,7 +1562,7 @@ fn extract_opened_mode(
             if include_stories {
                 report.warnings.push(Diagnostic { code:"docx_header_footer_stories".into(), message:"Header/footer parts are separate stored-text stories, never appended to body representations. References are declarations only; page counts, section application, inheritance, visibility and visual order are not resolved. Shared parts are returned once in lexical part order. Auxiliary paragraph/run/table style references remain unresolved and may imply hidden text or missing generated numbering; numbering declarations, hyperlinks, unsupported fields and embedded content are unsupported; PAGE/NUMPAGES text is source cache only, may be stale or arbitrary and is never evaluated, refreshed or verified against actual page counts; compatibility prefix declarations never authorize skipping unknown content; no external relationships are followed.".into() });
             }
-            report.warnings.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct noProof hints are validated but not applied; spelling and grammar checks are not performed. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Supported body paragraph section settings are validated and ignored without adding page/column breaks, changing paragraph order or reading auxiliary stories for output; page size, margins, columns and first-page layout are not rendered. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
+            report.notices.push(Diagnostic{code:"docx_subset".into(),message:"Stored body text only, in XML order; not visible/rendered text. Paragraphs and simple rectangular table cells are preserved; admitted table/cell borders and explicit dxa margins are formatting declarations only and are not reproduced; plain text uses tabs between cells. Markdown escapes text and uses HTML tables without inventing headers. Explicit page/column breaks become LF with source metadata; actual pagination and column layout are not calculated. Formatting, styles, pagination, bookmarks, proofing marks and auxiliary custom XML are not reproduced. Supported direct noProof hints are validated but not applied; spelling and grammar checks are not performed. Supported direct custom tab stop positions, alignment and leaders are validated but ignored; stored TAB characters are preserved, without visual alignment, generated leaders or style inheritance. Supported body paragraph section settings are validated and ignored without adding page/column breaks, changing paragraph order or reading auxiliary stories for output; page size, margins, columns and first-page layout are not rendered. Selected numbering and primary-style declarations are retained as metadata only. Style inheritance, visibility and visual reading order are unresolved; inherited hidden text may be included, and generated list labels are not produced. Numbering metadata contains direct declarations only; defaults, style links, conditional/table styles and stylesWithEffects are not resolved. Markdown whitespace may normalize when rendered; structured blocks and plain text preserve source text. Unsupported content fails the entire extraction; hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links. Targets may retain sensitive query values or credentials; review before sharing the report. Anchors are unresolved; other external relationships are rejected.".into()});
             Some(doc)
         }
         Err(e) => {

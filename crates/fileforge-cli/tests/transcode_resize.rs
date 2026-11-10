@@ -8,7 +8,7 @@ mod image_publication;
 use std::process::Command;
 #[test]
 fn ordinary_transcode_resize_cli_and_no_replace() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path().to_str().unwrap();
     std::fs::write(
         dir.path().join("source.png"),
@@ -120,7 +120,7 @@ fn geometry_success(output: std::process::Output) -> serde_json::Value {
 fn ordinary_geometry_cli_exact_crop_rotate_flip_alpha_and_noop() {
     // Independent Pillow-generated expected pixels, including nonzero RGB at alpha zero.
     // Canonicalize both through the same encoder only; expected files never use geometry.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path();
     std::fs::write(
         root.join("source.png"),
@@ -248,7 +248,7 @@ fn ordinary_geometry_cli_exact_crop_rotate_flip_alpha_and_noop() {
 
 #[test]
 fn ordinary_geometry_cli_visual_jpeg_coordinates_and_error_boundaries() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path();
     std::fs::write(
         root.join("source.jpg"),
@@ -338,7 +338,7 @@ fn ordinary_geometry_cli_visual_jpeg_coordinates_and_error_boundaries() {
 
 #[test]
 fn ordinary_image_human_summary_reports_final_size_without_changing_pixels() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = image_publication::tempdir();
     let root = dir.path();
     std::fs::write(
         root.join("source.png"),

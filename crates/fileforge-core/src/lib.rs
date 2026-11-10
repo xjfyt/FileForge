@@ -51,6 +51,8 @@ pub mod webp_budget;
 pub mod webp_processing;
 #[cfg(windows)]
 mod windows;
+#[cfg(test)]
+mod workflow_quality_tests;
 pub mod xlsx;
 pub mod xlsx_html;
 pub mod xlsx_markdown;
@@ -243,6 +245,8 @@ pub struct Report {
     pub outputs: Vec<PathBuf>,
     pub engine: &'static str,
     pub fidelity: &'static str,
+    /// Expected operating scope, distinct from input-specific problems or losses.
+    pub notices: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
     pub losses: Vec<Diagnostic>,
     pub diagnostics: Vec<Diagnostic>,
@@ -270,12 +274,20 @@ impl Report {
             outputs: vec![],
             engine: "fileforge-prefix-probe",
             fidelity: "not_applicable",
+            notices: vec![],
             warnings: vec![],
             losses: vec![],
             diagnostics: vec![],
             duration_ms: 0,
             exit_code: 0,
             requested_target: None,
+        }
+    }
+
+    /// A representation change must not erase an extraction's loss declaration.
+    pub(crate) fn set_representation_fidelity(&mut self, fidelity: &'static str) {
+        if self.fidelity != "lossy_partial_content" {
+            self.fidelity = fidelity;
         }
     }
 }

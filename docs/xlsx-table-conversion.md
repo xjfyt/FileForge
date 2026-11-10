@@ -1,5 +1,7 @@
 # XLSX → CSV / TSV / HTML 表格转换
 
+CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
+
 这是从受限 XLSX 已存储值生成矩形表格的转换切片，默认显式单表，另可显式将所有表输出到一个 HTML；选定单表也支持下述保守 Markdown，不是 Excel 计算、样式或排版引擎。既有 `extract --format xlsx` 仍返回稀疏结构，不受此命令的矩形填充语义影响。
 
 ```sh
@@ -32,7 +34,7 @@ fileforge --root ./inputs convert book.xlsx --format xlsx --sheet-index 1 --rang
 - 缺失的普通格与显式空格输出空字段，与空字符串的区别丢失。合并区域不复制左上角值，不删除其他已存储格；无表头推断。
 - CSV/TSV/单表 HTML 产物不包含工作簿元数据、公式锚点、公式表达式、样式、数字格式、合并结构、图表、图像或打印布局。位置通过 `conversion.range` 和行列顺序表达，不提供逐格原始坐标字段。
 
-成功报告 `engine=fileforge-xlsx-table`、`fidelity=stored_cell_values_only`，并附 `xlsx_table_values` 损失/缓存警告。`losses=[]` 不能解释为无损转换；具体损失在该警告和本契约中列明。
+成功报告 `engine=fileforge-xlsx-table`、`fidelity=stored_cell_values_only`，并附 `xlsx_table_values` 能力说明（`notices`）。若源提取已有兼容省略则保留 `lossy_partial_content`。`losses=[]` 不能解释为无损转换；表示范围在能力说明和本契约中列明。
 
 <a id="csvtsv-公式注入策略"></a>
 
@@ -127,7 +129,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 - 不执行公式，只使用所选格已有缓存；缺缓存整体失败。日期/数值保留存储词法值，布尔值为 TRUE/FALSE，样式/合并/编号等不恢复。
 - 与 CSV/TSV 一致，默认 `reject-formula-like` 保守拒绝公式式字符串/error/date，包括负数**文本** `"-12"`；数值类型 `-12` 不被误判，显示为字符引用形式的负号。`--value-policy preserve` 显式保留危险文本，不静默加引号或改变值。Markdown 本身不执行公式，但若将显示值复制进表格软件，仍可能被解释为公式；preserve 不是净化。
 
-JSON 仍为 `conversion`，其中 `format:md`、`sheet_name`、新增仅 Markdown 返回的 `sheet_visibility`、`range`、行列数、`value_policy` 和 `content`，并带 `output_sha256`；附 `xlsx_markdown_subset` 警告。旧目标不新增 `sheet_visibility` 字段。raw stdout 仅 Markdown，警告/摘要写 stderr。既有配对输出参数提供原子不覆盖文件发布，收据保留相同元数据但不含 content；失败不返回部分产物。
+JSON 仍为 `conversion`，其中 `format:md`、`sheet_name`、新增仅 Markdown 返回的 `sheet_visibility`、`range`、行列数、`value_policy` 和 `content`，并带 `output_sha256`；附 `xlsx_markdown_subset` 能力说明（`notices`）。旧目标不新增 `sheet_visibility` 字段。raw stdout 仅 Markdown，警告/摘要写 stderr。既有配对输出参数提供原子不覆盖文件发布，收据保留相同元数据但不含 content；失败不返回部分产物。
 
 `verify` 须使用相同工作表、range 和值策略，通过同一已打开源句柄再生成并逐字节核对，不写文件；匹配 0、不匹配 6，读取/解析/预算/同身份错误不返回证据。不证明视觉/语义等价、缓存新鲜或来源可信；对照文件仍限 `min(--max-bytes,16 MiB)`。相同字节仅证明产物相同，不证明请求参数身份。
 

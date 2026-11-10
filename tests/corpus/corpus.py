@@ -90,7 +90,7 @@ def fixture_cases():
         add('docx_body_' + ('deflated' if compressed else 'stored'), archive(docx(body), compressed), 'docx', equals={'document.text': '# 雪 & <script>\t😀\nend\n\nleft\tright', 'fidelity': 'body_text_only'}, contains={'document.markdown': ['&lt;script&gt;']}, excludes={'document.markdown': ['<script>']})
     links = '<Relationship Id="link" Type="' + O + '/hyperlink" Target="https://example.invalid/original?x=1&amp;y=2" TargetMode="External"/>'
     add('docx_inert_hyperlink', archive(docx('<w:p><w:r><w:t>雪</w:t></w:r><w:hyperlink r:id="link"><w:r><w:t>click😀</w:t></w:r></w:hyperlink></w:p>', links)), 'docx', equals={'document.hyperlinks.0.start_byte': 3, 'document.hyperlinks.0.end_byte': 12, 'document.hyperlinks.0.target': 'https://example.invalid/original?x=1&y=2'}, excludes={'document.markdown': ['https://']})
-    add('docx_drawing_unsupported', archive(docx('<w:p><w:r><w:t>NO_PARTIAL_DOCUMENT</w:t><w:drawing/></w:r></w:p>')), 'docx', 3)
+    add('docx_drawing_unsupported', archive(docx('<w:p><w:r><w:t>NO_PARTIAL_DOCUMENT</w:t><w:drawing/></w:r></w:p>')), 'docx', 3, extra=('--ooxml-compatibility', 'strict'))
     add('docx_missing_relationship', archive(docx('<w:p><w:hyperlink r:id="missing"><w:r><w:t>NO_PARTIAL_DOCUMENT</w:t></w:r></w:hyperlink></w:p>')), 'docx', 2)
     dtd = docx('<w:p><w:r><w:t>&payload;</w:t></w:r></w:p>')
     dtd[2] = (dtd[2][0], '<!DOCTYPE document [<!ENTITY payload SYSTEM "file:///FILEFORGE_NONEXISTENT_SENTINEL">]>' + dtd[2][1])

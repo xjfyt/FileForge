@@ -422,17 +422,17 @@ pub(crate) fn convert_opened(
     };
     let mut report = extracted.report;
     report.engine = "fileforge-xlsx-table";
-    report.fidelity = "stored_cell_values_only";
+    report.set_representation_fidelity("stored_cell_values_only");
     report.requested_target = Some(target.name().into());
     // Replace extraction-only wording about sparse results with conversion truth.
     report
-        .warnings
+        .notices
         .retain(|d| d.code != "xlsx_selection" && d.code != "xlsx_subset");
     let conversion = extracted.workbook.and_then(|workbook| match table(&workbook, target, value_policy, MAX_OUTPUT_BYTES) {
         Ok(table) => {
-            report.warnings.push(Diagnostic { code: "xlsx_table_values".into(), message: "Entire workbook parsed; selection is not a privacy boundary. Stored values only; formula caches may be stale and are never recalculated. Missing formula caches fail conversion. Booleans become TRUE/FALSE; numbers and dates retain stored lexical values. Missing cells become empty fields; blank and empty-string distinctions are lost. No header inferred; merged cells are not filled. Styles, number formats, layout and formula expressions are not reproduced.".into() });
+            report.notices.push(Diagnostic { code: "xlsx_table_values".into(), message: "Entire workbook parsed; selection is not a privacy boundary. Stored values only; formula caches may be stale and are never recalculated. Missing formula caches fail conversion. Booleans become TRUE/FALSE; numbers and dates retain stored lexical values. Missing cells become empty fields; blank and empty-string distinctions are lost. No header inferred; merged cells are not filled. Styles, number formats, layout and formula expressions are not reproduced.".into() });
             if target == Target::Md {
-                report.warnings.push(Diagnostic { code:"xlsx_markdown_subset".into(), message:"Conservative GFM table with generated Column N labels, not inferred source headers. Source ASCII punctuation and control whitespace are character references; NUL is rejected. Rendered table whitespace and line breaks may collapse or trim. Selected hidden/veryHidden sheets are included and may expose normally unseen data. Sheet name and visibility are retained; range is not a privacy or parsing-budget boundary. No active source links or HTML under CommonMark/GFM, but not semantic prompt-injection, Unicode or terminal sanitization. Stored caches only, never formula execution. Default formula-like-text screening still applies (including negative text); explicit preserve leaves risky values intact if copied into spreadsheet software. No visual rendering or external fetching.".into() });
+                report.notices.push(Diagnostic { code:"xlsx_markdown_subset".into(), message:"Conservative GFM table with generated Column N labels, not inferred source headers. Source ASCII punctuation and control whitespace are character references; NUL is rejected. Rendered table whitespace and line breaks may collapse or trim. Selected hidden/veryHidden sheets are included and may expose normally unseen data. Sheet name and visibility are retained; range is not a privacy or parsing-budget boundary. No active source links or HTML under CommonMark/GFM, but not semantic prompt-injection, Unicode or terminal sanitization. Stored caches only, never formula execution. Default formula-like-text screening still applies (including negative text); explicit preserve leaves risky values intact if copied into spreadsheet software. No visual rendering or external fetching.".into() });
             } else if target != Target::Html {
                 report.warnings.push(Diagnostic { code: "spreadsheet_import_risk".into(), message: "CSV/TSV quoting is not formula protection. Default screening rejects recognized formula-like text, but downstream importers may reinterpret values or types. Preserve policy leaves risky text unchanged; use HTML for inert viewing. Raw text may contain terminal controls.".into() });
             }

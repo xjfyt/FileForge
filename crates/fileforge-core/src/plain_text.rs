@@ -119,7 +119,7 @@ pub(crate) fn extract_opened(
     })();
     let document = match result {
         Ok(document) => {
-            report.warnings.push(Diagnostic{code:"plain_text_subset".into(),message:"Complete bounded UTF-8 input, not prefix detection. At most one initial UTF-8 BOM is removed and recorded: this is lossy relative to source bytes. All other accepted characters and CR/LF/CRLF sequences are retained. NUL and ASCII controls except TAB/CR/LF (including DEL) are rejected; other Unicode, C1 and bidirectional characters are not sanitized. No encoding/type/header inference, formula execution, links, scripts or instructions are evaluated. Entire source content may contain private or malicious data; this is not a privacy or prompt-injection boundary. Concurrent source changes are not prevented.".into()});
+            report.notices.push(Diagnostic{code:"plain_text_subset".into(),message:"Complete bounded UTF-8 input, not prefix detection. At most one initial UTF-8 BOM is removed and recorded: this is lossy relative to source bytes. All other accepted characters and CR/LF/CRLF sequences are retained. NUL and ASCII controls except TAB/CR/LF (including DEL) are rejected; other Unicode, C1 and bidirectional characters are not sanitized. No encoding/type/header inference, formula execution, links, scripts or instructions are evaluated. Entire source content may contain private or malicious data; this is not a privacy or prompt-injection boundary. Concurrent source changes are not prevented.".into()});
             Some(document)
         }
         Err(error) => {
@@ -231,7 +231,7 @@ pub(crate) fn convert_opened(
     report.engine = "fileforge-text-conversion";
     report.fidelity = "literal_text_representation_not_visual_fidelity";
     report.requested_target = Some(target.name().into());
-    report.warnings.push(Diagnostic{code:"text_conversion_subset".into(),message:"HTML escapes source text inside pre/code with a fixed offline CSP, preserving a leading newline in the text node; no source links, scripts or embedded resources. Markdown uses a language-free fence longer than every source backtick run. CommonMark/GFM syntax isolation is not semantic prompt-injection protection; arbitrary plugins/post-processing and Unicode display are outside scope. Markdown adds framing newlines and may normalize CR/LF when rendered; HTML/CSS soft wrapping is not source layout. Neither is an exact source-byte export, especially after initial BOM removal. Raw artifacts retain untrusted Unicode and are not terminal-sanitized. No renderer or external engine is run.".into()});
+    report.notices.push(Diagnostic{code:"text_conversion_subset".into(),message:"HTML escapes source text inside pre/code with a fixed offline CSP, preserving a leading newline in the text node; no source links, scripts or embedded resources. Markdown uses a language-free fence longer than every source backtick run. CommonMark/GFM syntax isolation is not semantic prompt-injection protection; arbitrary plugins/post-processing and Unicode display are outside scope. Markdown adds framing newlines and may normalize CR/LF when rendered; HTML/CSS soft wrapping is not source layout. Neither is an exact source-byte export, especially after initial BOM removal. Raw artifacts retain untrusted Unicode and are not terminal-sanitized. No renderer or external engine is run.".into()});
     let conversion = extracted.document.and_then(|document| {
         match render(&document.text, target, MAX_OUTPUT_BYTES) {
             Ok(content) => Some(Conversion {

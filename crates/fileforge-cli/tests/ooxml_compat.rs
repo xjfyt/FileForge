@@ -129,6 +129,46 @@ fn default_policy_is_lossy_and_every_omission_is_declared() {
             .any(|w| w["code"] == "ooxml_compatibility_policy"),
         "a successful lossy result must also warn in the report"
     );
+    let converted = run(
+        dir.path(),
+        &["--json", "convert", "x", "--format", "docx", "--to", "html"],
+    );
+    assert_eq!(converted.status.code(), Some(0), "{converted:?}");
+    let converted = json(&converted);
+    assert_eq!(converted["fidelity"], "lossy_partial_content");
+    assert_eq!(converted["losses"], doc["losses"]);
+    assert!(converted["html"].as_str().unwrap().contains("正文ABC"));
+    assert!(converted["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["code"] == "docx_html_subset"));
+}
+
+#[test]
+fn clean_text_and_ooxml_keep_scope_information_without_false_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("text"), "普通正文\n").unwrap();
+    std::fs::write(
+        dir.path().join("word"),
+        docx("<w:p><w:r><w:t>正文</w:t></w:r></w:p>"),
+    )
+    .unwrap();
+    for args in [
+        vec!["--json", "document", "text"],
+        vec!["--json", "extract", "word", "--format", "docx"],
+        vec![
+            "--json", "convert", "word", "--format", "docx", "--to", "html",
+        ],
+    ] {
+        let output = run(dir.path(), &args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report = json(&output);
+        assert_eq!(report["warnings"], serde_json::json!([]));
+        assert_eq!(report["losses"], serde_json::json!([]));
+        assert!(!report["notices"].as_array().unwrap().is_empty());
+        assert!(output.stderr.is_empty());
+    }
 }
 
 #[test]

@@ -108,7 +108,7 @@ fn docx_complete_safe_output_and_input_preservation() {
     assert!(md.contains(r"\[x\]\(javascript\:bad\)"));
     assert_eq!(report["outputs"], serde_json::json!([]));
     assert_eq!(report["fidelity"], "body_text_only");
-    assert!(report["warnings"]
+    assert!(report["notices"]
         .as_array()
         .unwrap()
         .iter()
@@ -358,7 +358,7 @@ fn explicit_docx_outputs_are_exact_hashed_and_keep_default_report() {
         assert_eq!(raw.stdout, expected.as_bytes());
         let digest = fileforge_core::sha256_bytes(&raw.stdout);
         let diagnostics = String::from_utf8(raw.stderr).unwrap();
-        assert!(diagnostics.contains("not visible/rendered text"));
+        assert!(!diagnostics.contains("not visible/rendered text"));
         assert!(diagnostics.contains(&format!("Output SHA-256: {digest}")));
         let structured = run(
             dir.path(),
@@ -373,7 +373,7 @@ fn explicit_docx_outputs_are_exact_hashed_and_keep_default_report() {
         assert_eq!(value[field], expected);
         assert_eq!(value["output_sha256"], digest);
         assert!(value.get("document").is_none());
-        assert!(value["warnings"]
+        assert!(value["notices"]
             .as_array()
             .unwrap()
             .iter()
@@ -456,7 +456,7 @@ fn explicit_docx_file_output_preserves_exact_bytes_or_fails_closed() {
             ],
         );
         let receipt = json(&published);
-        assert!(!receipt["warnings"].as_array().unwrap().is_empty());
+        assert!(!receipt["notices"].as_array().unwrap().is_empty());
         let destination = dir.path().join(&name);
         if destination.exists() {
             assert_eq!(receipt["publication"]["published"], true);
@@ -568,8 +568,8 @@ fn explicit_layout_breaks_are_lossy_text_with_source_metadata() {
         );
         assert!(raw.status.success());
         assert_eq!(raw.stdout, expected.as_bytes());
-        assert!(String::from_utf8_lossy(&raw.stderr).contains("actual pagination"));
-        assert!(String::from_utf8_lossy(&raw.stderr).contains("layout-break metadata are omitted"));
+        assert!(!String::from_utf8_lossy(&raw.stderr).contains("actual pagination"));
+        assert!(!String::from_utf8_lossy(&raw.stderr).contains("layout-break metadata are omitted"));
     }
     assert_eq!(
         std::fs::read(dir.path().join("breaks.docx")).unwrap(),
@@ -634,7 +634,7 @@ fn bordered_table_text_is_extracted_without_reproducing_formatting() {
         String::from_utf8_lossy(&out.stdout)
     );
     assert_eq!(json(&out)["document"]["text"], "雪 & é");
-    assert!(json(&out)["warnings"]
+    assert!(json(&out)["notices"]
         .to_string()
         .contains("borders and explicit dxa margins"));
     let raw = run(
@@ -643,7 +643,7 @@ fn bordered_table_text_is_extracted_without_reproducing_formatting() {
     );
     assert!(raw.status.success());
     assert_eq!(raw.stdout, "雪 & é".as_bytes());
-    assert!(String::from_utf8_lossy(&raw.stderr).contains("not reproduced"));
+    assert!(!String::from_utf8_lossy(&raw.stderr).contains("not reproduced"));
     let bad = body.replace("w:w=\"120\"", "w:w=\"120\" w:unknown=\"x\"");
     std::fs::write(dir.path().join("bad.docx"), fixture(&bad)).unwrap();
     let out = run(
@@ -951,8 +951,8 @@ fn docx_offline_html_conversion_and_exact_verification() {
     let output = run(dir.path(), &args);
     assert_eq!(output.status.code(), Some(0), "{:?}", output);
     let warnings = String::from_utf8_lossy(&output.stderr);
-    assert!(warnings.contains("docx_html_subset"));
-    assert!(warnings.contains("inherited hidden text"));
+    assert!(!warnings.contains("docx_html_subset"));
+    assert!(!warnings.contains("inherited hidden text"));
     assert!(warnings.contains("Output SHA-256"));
     let html = String::from_utf8(output.stdout.clone()).unwrap();
     assert!(html.starts_with("<!doctype html>\n"));
@@ -1595,7 +1595,7 @@ fn custom_tab_stops_preserve_tabs_and_fail_before_output_on_late_bad_declaration
     assert!(out.status.success());
     let report = json(&out);
     assert_eq!(report["document"]["text"], "A\tB");
-    assert!(report["warnings"]
+    assert!(report["notices"]
         .as_array()
         .unwrap()
         .iter()
@@ -1681,7 +1681,7 @@ fn body_paragraph_sections_export_body_only_and_fail_before_partial_output() {
         .as_array()
         .unwrap()
         .is_empty());
-    assert!(full["warnings"]
+    assert!(full["notices"]
         .as_array()
         .unwrap()
         .iter()
@@ -1792,7 +1792,7 @@ fn no_proof_keeps_text_and_never_admits_nested_content_or_partial_outputs() {
         .as_str()
         .unwrap()
         .contains("code_identifier <&>\tproofing enabled"));
-    assert!(full["warnings"]
+    assert!(full["notices"]
         .as_array()
         .unwrap()
         .iter()

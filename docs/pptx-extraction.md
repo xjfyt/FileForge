@@ -1,5 +1,7 @@
 # PPTX 幻灯片本地存储文本提取契约
 
+CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
+
 `extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本与有限图片引用元数据**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF 渲染或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
 
 **准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略 `notesMasterIdLst`/`extLst`/`custDataLst` 等演示级元数据、惰性 `a:hlinkClick` 提示、不含正文的图表/SmartArt 图形框，以及 WPS「expanded」文件中未被 `sldIdLst` 引用的孤立 slide 部件；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。母版/版式继承文字、图表内容、notes 文字仍不提取。`--ooxml-compatibility strict` 保持本文其余部分描述的历史严格子集。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
@@ -92,7 +94,7 @@ picture block 是扁平对象，含 `kind=picture` 和：
 
 ## 五、报告
 
-成功使用 `engine=fileforge-pptx-subset`、`input.detected_format=ooxml_presentation`、`input.evidence=bounded_transitional_pptx_subset_parse`、`fidelity=slide_local_stored_text_and_picture_references` 和 `pptx_subset` 警告。未指定 `--to` 时 `outputs` 为空、不写文件，`presentation` 包含：
+成功使用 `engine=fileforge-pptx-subset`、`input.detected_format=ooxml_presentation`、`input.evidence=bounded_transitional_pptx_subset_parse`、`fidelity=slide_local_stored_text_and_picture_references` 和 `pptx_subset` 能力说明（`notices`）。未指定 `--to` 时 `outputs` 为空、不写文件，`presentation` 包含：
 
 - `format`：`pptx`。
 - `slides`：每项含 `index`、`id`、`part`、`hidden`、`blocks`、`cached_fields`、`hyperlinks`。空白页的 blocks 可以为 `[]`。

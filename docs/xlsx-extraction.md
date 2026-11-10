@@ -1,5 +1,7 @@
 # 有界 XLSX 结构化提取
 
+CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
+
 `extract <input> --format xlsx` 读取一个受限的 Transitional XLSX 子集，将已存储的工作表单元格返回到 stdout。它不是转换、计算、渲染或完整 OOXML 验证器。必须显式指定格式；扩展名不参与判断。`inspect` 仍只做 ZIP 元数据与家族候选探测，不会调用此提取器。
 
 另有独立的[XLSX → CSV/TSV/HTML 转换命令](xlsx-table-conversion.md)，要求选定一张表并生成有界矩形，使用缓存而非公式。本文 `extract` 的稀疏输出与预算保持不变。
@@ -15,7 +17,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576 extract book.xlsx --format xlsx
 ```
 
-输入通过同一 `Policy` 安全打开普通文件。不会创建、覆盖或删除文件，不访问外部关系目标，不执行宏。JSON 报告沿用基础字段，增加 `workbook`；成功时 `engine=fileforge-xlsx-subset`、`input.detected_format=ooxml_spreadsheet`、`input.evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`，并附带 `xlsx_subset` 警告，`outputs=[]`。
+输入通过同一 `Policy` 安全打开普通文件。不会创建、覆盖或删除文件，不访问外部关系目标，不执行宏。JSON 报告沿用基础字段，增加 `workbook`；成功时 `engine=fileforge-xlsx-subset`、`input.detected_format=ooxml_spreadsheet`、`input.evidence=bounded_transitional_xlsx_subset_parse`、`fidelity=structured_data_only`，并附带 `xlsx_subset` 能力说明（`notices`），`outputs=[]`。
 
 `workbook` 包含：
 

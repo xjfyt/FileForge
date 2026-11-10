@@ -1,5 +1,7 @@
 # DOCX 已存储正文提取契约
 
+CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
+
 `extract <input> --format docx` 显式读取受限 Transitional DOCX 的**已存储正文文字**，按 XML 顺序返回段落和简单矩形表格。它不是 Word 可见文本提取、布局渲染、完整 DOCX 转换或 OOXML 验证器；扩展名不参与选择，`inspect` 的 Word 家族候选也不调用此提取器。
 
 **准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略不含正文的扩展/元数据（`w:pPr/w:rPr`、`extLst`、`tblPrEx` 等），并把 VML/DrawingML 文本框文字线性化为 `w:t`；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。含正文的未知结构仍整体失败。`--ooxml-compatibility strict` 保持本文其余部分描述的历史严格子集。另默认排除 `~$` 等临时/锁文件。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
@@ -84,7 +86,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 ## 五、报告与输出
 
-默认成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 警告。未选择 `--to` 时 `outputs` 为空，不创建输出文件，`document` 包含：
+默认成功报告使用 `engine=fileforge-docx-subset`、`input.detected_format=ooxml_word`、`input.evidence=bounded_transitional_docx_subset_parse`、`fidelity=body_text_only`，并附带 `docx_subset` 能力说明（`notices`）。未选择 `--to` 时 `outputs` 为空，不创建输出文件，`document` 包含：
 
 - `format`：`docx`。
 - `blocks`：顺序数组，段落为 `{"kind":"paragraph","text":"..."}`；表格为 `{"kind":"table","rows":[[["格内段落 1","格内段落 2"]]]}`，即行 → 格 → 段落字符串。
@@ -184,7 +186,7 @@ cargo test --locked -p fileforge-cli --test docx
 
 ## 带边框和内边距的表格
 
-支持正文简单矩形表格中 `tblPr/tblBorders`、`tblPr/tblCellMar`、`tcPr/tcBorders`、`tcPr/tcMar` 的有限格式声明，使带常见边框/内边距的表格能够继续提取文字。**这些格式被有损忽略**，不会把边框、颜色、粗细、内边距或主题解析为 Markdown/CSS；成功报告的 `docx_subset` 警告明确说明不重现它们。格内文字、结构块及现有 Markdown HTML 表格表示保持不变，不推断表头、合并关系或视觉布局。
+支持正文简单矩形表格中 `tblPr/tblBorders`、`tblPr/tblCellMar`、`tcPr/tcBorders`、`tcPr/tcMar` 的有限格式声明，使带常见边框/内边距的表格能够继续提取文字。**这些格式被有损忽略**，不会把边框、颜色、粗细、内边距或主题解析为 Markdown/CSS；成功报告的 `docx_subset` 能力说明（`notices`）明确说明不重现它们。格内文字、结构块及现有 Markdown HTML 表格表示保持不变，不推断表头、合并关系或视觉布局。
 
 - 每个容器至多一次，无属性；每个边的节点至多一次，必须为空叶节点，不允许嵌套内容。支持 top/left/bottom/right/start/end；边框还支持 insideH/insideV；仅单元格边框允许 tl2br/tr2bl。
 - 边框必须有 w:val，限定为 nil、none、single、thick、double、dotted、dashed、dotDash、dotDotDash、triple、wave、doubleWave、dashSmallGap、dashDotStroked、threeDEmboss、threeDEngrave、outset、inset。其他样式拒绝。

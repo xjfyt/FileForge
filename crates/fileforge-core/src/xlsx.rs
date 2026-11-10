@@ -1619,10 +1619,33 @@ pub(crate) fn extract_selected_opened(
             report.input.evidence = Some("bounded_transitional_xlsx_subset_parse");
             report.fidelity = "structured_data_only";
             apply_compatibility_losses(&mut report, log, options.compatibility);
-            if workbook.selection.is_some() {
-                report.warnings.push(Diagnostic { code:"xlsx_selection".into(),message:"Selection filters sparse cell results after the entire workbook is parsed under unchanged budgets. Sheet metadata and formula-only anchor context may refer outside the range; selection is not a privacy boundary. Empty selected areas return zero cells, not filled blanks.".into() });
+            if workbook.sheets.iter().any(|sheet| {
+                !sheet.formula_anchors.is_empty()
+                    || !sheet.array_formulas.is_empty()
+                    || sheet
+                        .cells
+                        .iter()
+                        .any(|cell| cell.formula.is_some() || cell.formula_metadata.is_some())
+            }) {
+                report.warnings.push(Diagnostic {
+                    code: "xlsx_formula_caches".into(),
+                    message: "Selected output contains formulas or formula context. Values are producer-stored caches, may be absent or stale, and are never recalculated or verified against formula expressions.".into(),
+                });
             }
-            report.warnings.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Number-format metadata is declared only, not effective: inheritance and locale are unresolved. Other styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
+            if workbook
+                .sheets
+                .iter()
+                .any(|sheet| sheet.visibility != "visible")
+            {
+                report.warnings.push(Diagnostic {
+                    code: "xlsx_hidden_sheets".into(),
+                    message: "Selected output includes hidden/veryHidden worksheets, which may expose cells normally absent from the visible workbook.".into(),
+                });
+            }
+            if workbook.selection.is_some() {
+                report.notices.push(Diagnostic { code:"xlsx_selection".into(),message:"Selection filters sparse cell results after the entire workbook is parsed under unchanged budgets. Sheet metadata and formula-only anchor context may refer outside the range; selection is not a privacy boundary. Empty selected areas return zero cells, not filled blanks.".into() });
+            }
+            report.notices.push(Diagnostic { code:"xlsx_subset".into(),message:"Stored cell data only. Formula caches may be absent or stale; formulas are not evaluated or expanded. Shared followers and array members are identified by formula_metadata; absent array cells are not materialized. Merged ranges are metadata only; cells are not filled or altered. Number-format metadata is declared only, not effective: inheritance and locale are unresolved. Other styles, rich-text formatting, charts, images, tables and print layout are not reproduced. Numbers and dates preserve stored lexical values, not displayed formatting.".into() });
             Some(workbook)
         }
         Err(e) => {

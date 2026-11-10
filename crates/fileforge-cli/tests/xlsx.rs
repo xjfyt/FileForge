@@ -1495,7 +1495,7 @@ fn markdown_xlsx_escaped_values_hidden_sheet_verify_and_publication() {
     assert!(!md.contains("1+1"));
     assert!(!md.contains("<script>"));
     assert!(!md.contains("https://"));
-    assert!(String::from_utf8_lossy(&raw.stderr).contains("xlsx_markdown_subset"));
+    assert!(!String::from_utf8_lossy(&raw.stderr).contains("xlsx_markdown_subset"));
     assert!(String::from_utf8_lossy(&raw.stderr).contains("hidden/veryHidden"));
     let mut args_json = vec!["--json"];
     args_json.extend(args);
