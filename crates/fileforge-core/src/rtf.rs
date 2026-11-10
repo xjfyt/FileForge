@@ -128,6 +128,8 @@ struct Parser {
     /// Characters to drop after a `\uN` escape, per `\ucN`.
     uc: usize,
     pending_skip: usize,
+    /// High half of a surrogate pair split across two `\uN` escapes.
+    pending_high: Option<u16>,
     /// Pending `\'hh` bytes, decoded as a run so UTF-8 sequences survive.
     hex: Vec<u8>,
     out: String,
@@ -142,6 +144,7 @@ impl Parser {
             skip_at: None,
             uc: 1,
             pending_skip: 0,
+            pending_high: None,
             hex: Vec::new(),
             out: String::new(),
             chars: 0,
@@ -226,15 +229,43 @@ impl Parser {
             b"uc" => self.uc = parameter.unwrap_or(1).clamp(0, 32) as usize,
             b"u" => {
                 // Negative values wrap into the UTF-16 range.
-                let raw = parameter.unwrap_or(0);
-                let code = if raw < 0 { raw + 65536 } else { raw };
-                if let Some(c) = u32::try_from(code).ok().and_then(char::from_u32) {
-                    // The escape is followed by `uc` substitute characters that
-                    // approximate the code point for readers without Unicode.
-                    self.flush();
-                    self.emit(c);
-                    self.pending_skip = self.uc;
+                let raw = parameter.unwrap_or(0).clamp(-32768, 65535);
+                let unit = if raw < 0 {
+                    (raw + 65536) as u16
+                } else {
+                    raw as u16
+                };
+                self.flush();
+                // A character outside the BMP is written as two escapes, one
+                // per UTF-16 surrogate; carrying the high half over is the only
+                // way to reproduce it.
+                if let Some(high) = self.pending_high.take() {
+                    if (0xdc00..=0xdfff).contains(&u32::from(unit)) {
+                        let combined = 0x1_0000
+                            + ((u32::from(high) - 0xd800) << 10)
+                            + (u32::from(unit) - 0xdc00);
+                        if let Some(character) = char::from_u32(combined) {
+                            self.emit(character);
+                            self.pending_skip = self.uc;
+                            return;
+                        }
+                    }
+                    // A high half with no valid pair is a loss, not a character.
+                    self.emit('\u{fffd}');
                 }
+                if (0xd800..=0xdbff).contains(&u32::from(unit)) {
+                    self.pending_high = Some(unit);
+                    self.pending_skip = self.uc;
+                    return;
+                }
+                match char::from_u32(u32::from(unit)) {
+                    Some(character) => self.emit(character),
+                    // A lone low surrogate cannot be represented as text.
+                    None => self.emit('\u{fffd}'),
+                }
+                // The escape is followed by `uc` substitute characters that
+                // approximate the code point for readers without Unicode.
+                self.pending_skip = self.uc;
             }
             _ => {}
         }
@@ -271,6 +302,11 @@ fn rtf_text(data: &[u8]) -> Result<String, Error> {
                 i += 1;
             }
         }
+    }
+    // A high surrogate whose partner never arrived is a loss, and silently
+    // dropping it would make the text look complete.
+    if parser.pending_high.take().is_some() {
+        parser.emit('\u{fffd}');
     }
     parser.flush();
     if parser.depth != 0 {
@@ -452,6 +488,15 @@ mod tests {
     #[test]
     fn unicode_escape_skip_count_is_configurable() {
         assert_eq!(text("\\uc2\\u20320!!x"), "你x");
+    }
+
+    #[test]
+    fn surrogate_pairs_across_two_escapes_become_one_character() {
+        // U+1F600 is written by Word as D83D DE00, one escape per half.
+        assert_eq!(text("\\u-10179?\\u-8704?"), "😀");
+        // A half without its partner is a loss, never silently dropped text.
+        assert_eq!(text("\\u-10179?"), "\u{fffd}");
+        assert_eq!(text("\\u-8704?"), "\u{fffd}");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A 的部分骨架：只读探测与转换规划**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；另提供显式 CSV/TSV → CSV/TSV/HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器。
+面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A 的部分骨架：只读探测与转换规划**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；PDF 文本层、旧版 Office（OLE2）、OpenDocument、RTF 与 EPUB 的存储文本读取，统一由 `document` 命令路由；另提供显式 CSV/TSV → CSV/TSV/HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器，也不做渲染或 OCR。
 
 [![FileForge 产品能力全景：已实现子集、实验性能力与尚未实现的方向](docs/assets/images/01-fileforge-panorama-v2.png)](docs/assets/images/01-fileforge-panorama-v2.png)
 
-> **一图认识 FileForge**：本地文件经过明确路线处理，返回报告或指定产物；不是任意格式互转。Agent Skill 已提供，只读 MCP 和受限文件输出仍为实验性能力。PDF 正文提取、Office 渲染与 OCR 尚未进入主产品。点击图片可查看原图。
+> **一图认识 FileForge**：本地文件经过明确路线处理，返回报告或指定产物；不是任意格式互转。Agent Skill 已提供，只读 MCP 和受限文件输出仍为实验性能力。PDF 正文已可按文本层读取，**Office 视觉渲染与 OCR 仍未实现**。点击图片可查看原图。
 
 <a id="当前能做什么"></a>
 
@@ -14,7 +14,7 @@
 - ZIP 目录可在 OOXML 三家族之外进一步结算出 OpenDocument（`odf`）与 EPUB（`epub`）；OLE2 目录可结算出 `legacy_word`/`legacy_spreadsheet`/`legacy_presentation`。
 - PDF 探测附带可选[头部版本证据](docs/pdf-inspection.md)，仅检查既有前缀前 9 字节；探测本身不提取正文、不渲染、不验证文档或扫描安全性。正文读取是另一条显式路径（见下）。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
-- **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/对象流，`FlateDecode`+PNG predictor、`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
+- **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/`/Prev` 链/对象流，`FlateDecode`（含 PNG predictor）、`LZWDecode`、`RunLengthDecode`、`ASCIIHex`、`ASCII85`，`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
 - **旧版 Office 存储文本提取**（`extract --format doc|xls|ppt`）：OLE2/CFB 容器 + Word 97 片段表、BIFF8 记录流（含 SST 跨行分段与 RK 解码）、PowerPoint 记录树（只取幻灯片容器内的文本原子，跳过母版/备注）。无版式、样式、宏与 OLE 对象。
 - **ODF / RTF / EPUB 存储文本提取**（`extract --format odt|ods|odp|rtf|epub`）：ODF 读 `content.xml`（`text:s`/`tab`/`line-break` 有明确字符含义，表格按制表符展开，批注与修订不入正文）；RTF 按控制字状态机跳过字体表/样式表/图片/域指令等目的地，`\uN` 与 `\'hh` 两种转义都支持；EPUB 按 OPF spine 顺序读章节正文。三者都不渲染、不取图、不联网。
 - **统一读取命令 `document <input> [--to text]`**：先探测容器再路由到对应读取器，返回统一信封（`format`/`text`/`source`/`sections`/`pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr`），字段名对齐下游 `ExtractResult` 习惯。**纯本地**：无云端兜底、无外部进程、无 OCR。详见[存储文本读取契约](docs/stored-text-extraction.md)。
@@ -210,6 +210,7 @@ cargo test --workspace --locked
 - [架构、模块边界与 JSON 报告](docs/architecture.md)
 - [格式能力矩阵](docs/format-matrix.md)
 - [存储文本读取契约（PDF 文本层 / 旧版 Office / ODF / RTF / EPUB / document）](docs/stored-text-extraction.md)
+- [未完成事项与已知限制（渲染/OCR/解密边界、各格式缺口与优先级）](docs/known-gaps.md)
 - [CSV/TSV 提取、预算与报告](docs/delimited-extraction.md)
 - [XLSX 子集、公式缓存、预算与报告](docs/xlsx-extraction.md)
 - [CSV/TSV 分隔符转换与规范化](docs/delimited-conversion.md)

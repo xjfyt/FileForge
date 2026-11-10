@@ -110,10 +110,12 @@ fn rejected(
 ) -> DocumentText {
     DocumentText {
         schema_version: crate::SCHEMA_VERSION,
-        status: if exit_code == 4 {
-            "failed"
-        } else {
+        // Exit 3 is the only code that means "recognised but not readable".
+        // An I/O or malformed-input failure is a failure, not a gap in support.
+        status: if exit_code == 3 {
             "unsupported"
+        } else {
+            "failed"
         },
         format: "unknown",
         source: "none",
@@ -331,11 +333,15 @@ pub fn extract(policy: &Policy, path: &Path) -> DocumentText {
             });
         }
         let diagnostic = first.expect("diagnostic is present");
+        // Keep the probe's own exit code: a missing file is `io_error` (1) and a
+        // malformed input is `invalid_*` (2), and neither means "unsupported".
+        // Only a successful probe that yielded no readable family is exit 3.
+        let exit_code = if exit_code == 0 { 3 } else { exit_code };
         return rejected(
             probe.input,
             diagnostic.code,
             diagnostic.message,
-            exit_code.max(3),
+            exit_code,
             start,
         );
     }

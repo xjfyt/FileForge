@@ -73,6 +73,8 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 扩展名不决定容器。伪装成 `.xlsx` 的非 ZIP 文件会得到 `ooxml_container_mismatch`（exit 3），
 而不是被当成表格读取。伪装成 `.docx` 的 OLE2 文件会走旧版 Office 读取路径，而不是被拒绝。
 详见[格式能力矩阵](format-matrix.md)与[存储文本读取契约](stored-text-extraction.md)。
+上表之外的已知缺口（XLS 日期显示为序列号、公式字符串丢失、PDF 单页失败导致整篇失败等）
+集中记在[未完成事项与已知限制](known-gaps.md)，接入前建议先读一遍。
 
 ### 用 `document` 一次读完，而不是自己拼格式判断
 

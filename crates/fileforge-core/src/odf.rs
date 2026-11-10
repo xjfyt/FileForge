@@ -96,13 +96,21 @@ impl Flavor {
 
 pub use crate::stored::{Document, ExtractionReport, Section};
 
+/// Byte ceiling while one paragraph is being built.
+///
+/// A character budget cannot be checked in O(1) on a growing `String`, and
+/// re-counting characters on every append would make a large table quadratic.
+/// UTF-8 is at most four bytes per character, so this is a conservative
+/// backstop; the exact limit is enforced once, in [`assemble`].
+const MAX_PARAGRAPH_BYTES: usize = MAX_TEXT_CHARS * 4;
+
 /// Inline text of one paragraph-level element.
 ///
 /// `text:s` carries a run length instead of spaces, `text:tab` and
 /// `text:line-break` are empty elements standing for a character, and every
 /// other child contributes its own text.
 fn inline(element: &Element, out: &mut String) {
-    if out.chars().count() >= MAX_TEXT_CHARS {
+    if out.len() >= MAX_PARAGRAPH_BYTES {
         return;
     }
     for child in &element.children {
@@ -272,6 +280,9 @@ fn assemble(flavor: Flavor, sections: Vec<Section>) -> Result<Document, Error> {
             .join("\n\n"),
     };
     let text = normalize_lines(&text, flavor == Flavor::Spreadsheet);
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(budget());
+    }
     if text.trim().is_empty() {
         return Err(unsupported(
             "OpenDocument package contains no stored body text (images or drawings only)",

@@ -623,8 +623,118 @@ fn ascii85_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-// ── Document ────────────────────────────────────────────────────────────────
+/// `RunLengthDecode` (PDF 1.0 era): a control byte selects a literal run or a
+/// repeated byte run, and 128 ends the stream.
+fn run_length_decode(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < data.len() {
+        let control = data[i];
+        i += 1;
+        match control {
+            128 => break,
+            0..=127 => {
+                let count = usize::from(control) + 1;
+                let end = i.saturating_add(count).min(data.len());
+                out.extend_from_slice(&data[i..end]);
+                i = end;
+            }
+            _ => {
+                let Some(&byte) = data.get(i) else {
+                    return Err(invalid("Truncated RunLengthDecode run"));
+                };
+                i += 1;
+                let count = 257 - usize::from(control);
+                out.extend(std::iter::repeat_n(byte, count));
+            }
+        }
+        if out.len() > limit {
+            return Err(budget("RunLength PDF stream exceeds byte budget"));
+        }
+    }
+    Ok(out)
+}
 
+/// PDF `LZWDecode`: 9- to 12-bit MSB-first codes, 256 clears the table and 257
+/// ends the data. PDF makes the code width grow one code early
+/// (`/EarlyChange 1`, the default), which is the opposite of TIFF.
+fn lzw_decode(data: &[u8], limit: usize, early_change: bool) -> Result<Vec<u8>, Error> {
+    const CLEAR: u16 = 256;
+    const EOD: u16 = 257;
+    const MAX_CODES: usize = 4096;
+
+    let mut table: Vec<Vec<u8>> = Vec::with_capacity(MAX_CODES);
+    let reset = |table: &mut Vec<Vec<u8>>| {
+        table.clear();
+        table.extend((0u16..256).map(|b| vec![b as u8]));
+        table.push(Vec::new()); // 256: clear
+        table.push(Vec::new()); // 257: end of data
+    };
+    reset(&mut table);
+    let mut width = 9usize;
+    let mut previous: Option<Vec<u8>> = None;
+    let mut out: Vec<u8> = Vec::new();
+    let total_bits = data.len() * 8;
+    let mut bit = 0usize;
+
+    while bit + width <= total_bits {
+        let byte = bit / 8;
+        let shift = bit % 8;
+        // Read three bytes so a 12-bit code can straddle a byte boundary.
+        let mut window = 0u32;
+        for offset in 0..3 {
+            window = (window << 8) | u32::from(data.get(byte + offset).copied().unwrap_or(0));
+        }
+        let code = ((window >> (24 - shift - width)) as u16) & ((1u16 << width) - 1);
+        bit += width;
+
+        match code {
+            CLEAR => {
+                reset(&mut table);
+                width = 9;
+                previous = None;
+                continue;
+            }
+            EOD => break,
+            _ => {}
+        }
+        let entry = match table.get(code as usize) {
+            Some(entry) if !entry.is_empty() => entry.clone(),
+            _ if code as usize == table.len() => {
+                // The KwKwK case: the code names the entry being built, so it
+                // is the previous entry plus its own first byte.
+                let Some(previous) = previous.clone() else {
+                    return Err(invalid("LZW stream starts with an undefined code"));
+                };
+                let mut entry = previous;
+                let first = entry.first().copied().unwrap_or(0);
+                entry.push(first);
+                entry
+            }
+            // A code beyond the table means the stream is corrupt.
+            _ => return Err(invalid("LZW code is out of range in PDF stream")),
+        };
+        if out.len().saturating_add(entry.len()) > limit {
+            return Err(budget("LZW PDF stream exceeds byte budget"));
+        }
+        out.extend_from_slice(&entry);
+        if let Some(previous) = previous {
+            if table.len() < MAX_CODES {
+                let mut added = previous;
+                added.push(entry[0]);
+                table.push(added);
+            }
+        }
+        previous = Some(entry);
+        let early = usize::from(early_change);
+        if width < 12 && table.len() + early >= (1usize << width) && table.len() < MAX_CODES {
+            width += 1;
+        }
+    }
+    Ok(out)
+}
+
+// ── Document ────────────────────────────────────────────────────────────────
 #[derive(Clone, Copy)]
 enum XrefEntry {
     Offset(usize),
@@ -638,6 +748,9 @@ struct Pdf {
     cache: HashMap<u32, Obj>,
     decoded_total: usize,
     reconstructed: bool,
+    /// Lazily built `number -> offset` map from a whole-file scan. Built at most
+    /// once; a per-object rescan would be quadratic on a damaged file.
+    scanned: Option<BTreeMap<u32, usize>>,
 }
 
 impl Pdf {
@@ -658,6 +771,7 @@ impl Pdf {
             cache: HashMap::new(),
             decoded_total: 0,
             reconstructed: false,
+            scanned: None,
         };
         if pdf.read_xref_chain().is_err() || pdf.xref.is_empty() {
             pdf.reconstruct()?;
@@ -722,16 +836,17 @@ impl Pdf {
                 let Obj::Dict(dict) = lx.object(0)? else {
                     return Err(invalid("PDF trailer is not a dictionary"));
                 };
+                // `/Prev` is read from *this* trailer. The merged map below only
+                // keeps the newest Root/Encrypt/Size/Info, so a previous-section
+                // offset read back from it would always be absent and the chain
+                // would stop after the first section of an incremental update.
+                let previous = dict.get("Prev").and_then(Obj::as_int).filter(|v| *v > 0);
                 for (k, v) in dict {
                     if k == "Root" || k == "Encrypt" || k == "Size" || k == "Info" {
                         self.trailer.entry(k).or_insert(v);
                     }
                 }
-                return Ok(self
-                    .trailer
-                    .get("Prev")
-                    .and_then(Obj::as_int)
-                    .filter(|v| *v > 0));
+                return Ok(previous);
             }
             let start = lx.number_or_ref()?.as_int().unwrap_or(-1);
             let count = lx.number_or_ref()?.as_int().unwrap_or(-1);
@@ -963,6 +1078,19 @@ impl Pdf {
                 }
                 "ASCIIHexDecode" | "AHx" => ascii_hex_decode(&data, MAX_STREAM_BYTES)?,
                 "ASCII85Decode" | "A85" => ascii85_decode(&data, MAX_STREAM_BYTES)?,
+                "RunLengthDecode" | "RL" => run_length_decode(&data, MAX_STREAM_BYTES)?,
+                "LZWDecode" | "LZW" => {
+                    // `/EarlyChange` defaults to 1; only an explicit 0 disables
+                    // the one-code-early width growth.
+                    let early = parms
+                        .get(index)
+                        .and_then(|parm| parm.as_ref())
+                        .and_then(|parm| parm.get("EarlyChange"))
+                        .and_then(Obj::as_int)
+                        .map(|value| value != 0)
+                        .unwrap_or(true);
+                    lzw_decode(&data, MAX_STREAM_BYTES, early)?
+                }
                 "Crypt" => {
                     return Err(Error {
                         code: "encrypted_pdf",
@@ -988,68 +1116,14 @@ impl Pdf {
     fn reconstruct(&mut self) -> Result<(), Error> {
         self.reconstructed = true;
         self.xref.clear();
-        let mut search = 0usize;
-        let mut found = 0usize;
-        while found < MAX_OBJECTS {
-            let Some(pos) = find_from(&self.bytes, search, b"obj") else {
-                break;
-            };
-            search = pos + 3;
-            if pos == 0 || !is_ws(self.bytes[pos - 1]) {
-                continue;
-            }
-            // Walk backwards over `num gen `.
-            let mut i = pos;
-            if i == 0 {
-                continue;
-            }
-            i -= 1;
-            while i > 0 && is_ws(self.bytes[i]) {
-                i -= 1;
-            }
-            let gen_end = i + 1;
-            let gen_start = {
-                let mut s = i + 1;
-                while s > 0 && self.bytes[s - 1].is_ascii_digit() {
-                    s -= 1;
-                }
-                s
-            };
-            if gen_start == gen_end {
-                continue;
-            }
-            let mut s = gen_start;
-            while s > 0 && is_ws(self.bytes[s - 1]) {
-                s -= 1;
-            }
-            let num_end = s;
-            let num_start = {
-                let mut t = s;
-                while t > 0 && self.bytes[t - 1].is_ascii_digit() {
-                    t -= 1;
-                }
-                t
-            };
-            if num_start == num_end {
-                continue;
-            }
-            let Ok(text) = std::str::from_utf8(&self.bytes[num_start..num_end]) else {
-                continue;
-            };
-            let Ok(number) = text.parse::<u64>() else {
-                continue;
-            };
-            if number > u64::from(u32::MAX) {
-                continue;
-            }
-            self.xref
-                .entry(number as u32)
-                .or_insert(XrefEntry::Offset(num_start));
-            found += 1;
-        }
-        if found == 0 {
+        let map = scan_object_offsets(&self.bytes);
+        if map.is_empty() {
             return Err(invalid("PDF contains no recoverable indirect objects"));
         }
+        for (number, offset) in &map {
+            self.xref.insert(*number, XrefEntry::Offset(*offset));
+        }
+        self.scanned = Some(map);
         // Prefer a real trailer dictionary; otherwise locate the catalog.
         if let Some(pos) = find_last(&self.bytes, b"trailer") {
             let mut lx = Lexer::new(&self.bytes);
@@ -1064,6 +1138,14 @@ impl Pdf {
             }
         }
         Ok(())
+    }
+
+    /// Offsets recovered by a whole-file scan, built at most once.
+    fn scanned(&mut self) -> &BTreeMap<u32, usize> {
+        if self.scanned.is_none() {
+            self.scanned = Some(scan_object_offsets(&self.bytes));
+        }
+        self.scanned.as_ref().expect("just populated")
     }
 
     fn find_catalog(&mut self) -> Result<(), Error> {
@@ -1095,16 +1177,16 @@ impl Pdf {
         let entry = self.xref.get(&number).copied();
         let obj = match entry {
             Some(XrefEntry::Offset(offset)) => {
-                let ok = offset < self.bytes.len();
-                if !ok {
+                if offset >= self.bytes.len() {
                     return Err(invalid("PDF object offset is outside the file"));
                 }
                 let (parsed, obj) = self.parse_indirect_at(offset)?;
                 if parsed != number {
-                    // Stale xref offsets are common after producer edits; fall
-                    // back to a bounded scan for this object only.
-                    match self.scan_for_object(number) {
-                        Some(found) => found,
+                    // Stale offsets are common after a producer edit. The repair
+                    // offset comes from one whole-file scan, never from a rescan
+                    // per object.
+                    match self.repaired_offset(number) {
+                        Some(offset) => self.parse_indirect_at(offset).map(|(_, obj)| obj)?,
                         None => obj,
                     }
                 } else {
@@ -1114,8 +1196,8 @@ impl Pdf {
             Some(XrefEntry::Compressed(stream_number, index)) => {
                 self.object_from_stream(stream_number, index)?
             }
-            None => match self.scan_for_object(number) {
-                Some(obj) => obj,
+            None => match self.repaired_offset(number) {
+                Some(offset) => self.parse_indirect_at(offset).map(|(_, obj)| obj)?,
                 None => {
                     return Err(invalid(format!(
                         "PDF object {number} is missing from the cross-reference table"
@@ -1130,11 +1212,9 @@ impl Pdf {
         Ok(obj)
     }
 
-    fn scan_for_object(&mut self, number: u32) -> Option<Obj> {
-        let needle = format!("{number} 0 obj");
-        let pos = find_from(&self.bytes, 0, needle.as_bytes())?;
-        let (_, obj) = self.parse_indirect_at(pos).ok()?;
-        Some(obj)
+    fn repaired_offset(&mut self, number: u32) -> Option<usize> {
+        let offset = self.scanned().get(&number).copied()?;
+        (offset < self.bytes.len()).then_some(offset)
     }
 
     fn object_from_stream(&mut self, stream_number: u32, index: u32) -> Result<Obj, Error> {
@@ -1218,6 +1298,75 @@ fn find_from(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
         .position(|w| w == needle)
         .map(|p| p + start)
 }
+
+/// Object offsets recovered by scanning for `num gen obj` headers.
+///
+/// An incremental update appends a newer copy of an object instead of
+/// rewriting it in place, so the *last* header for a number is the definition
+/// that is still current. Matches must be delimited on both sides: `112 0 obj`
+/// contains the bytes `12 0 obj`, and reading object 12 from there would parse
+/// object 112's body as if it were object 12.
+fn scan_object_offsets(bytes: &[u8]) -> BTreeMap<u32, usize> {
+    let mut offsets = BTreeMap::new();
+    let mut search = 0usize;
+    while offsets.len() < MAX_OBJECTS {
+        let Some(pos) = find_from(bytes, search, b"obj") else {
+            break;
+        };
+        search = pos + 3;
+        if pos == 0 || !is_ws(bytes[pos - 1]) {
+            continue;
+        }
+        if bytes.get(pos + 3).is_some_and(u8::is_ascii_alphanumeric) {
+            continue;
+        }
+        // Walk backwards over `num gen `.
+        let mut i = pos - 1;
+        while i > 0 && is_ws(bytes[i]) {
+            i -= 1;
+        }
+        let gen_end = i + 1;
+        let gen_start = {
+            let mut start = i + 1;
+            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                start -= 1;
+            }
+            start
+        };
+        if gen_start == gen_end {
+            continue;
+        }
+        let mut start = gen_start;
+        while start > 0 && is_ws(bytes[start - 1]) {
+            start -= 1;
+        }
+        let number_end = start;
+        let number_start = {
+            let mut first = start;
+            while first > 0 && bytes[first - 1].is_ascii_digit() {
+                first -= 1;
+            }
+            first
+        };
+        if number_start == number_end {
+            continue;
+        }
+        // Both walks always consume the maximal digit run, so a preceding digit
+        // can never be split off: `912 0 obj` yields 912, never 12.
+        let Ok(text) = std::str::from_utf8(&bytes[number_start..number_end]) else {
+            continue;
+        };
+        let Ok(number) = text.parse::<u64>() else {
+            continue;
+        };
+        if number > u64::from(u32::MAX) {
+            continue;
+        }
+        offsets.insert(number as u32, number_start);
+    }
+    offsets
+}
+
 fn find_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
@@ -1227,39 +1376,14 @@ fn find_last(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 // ── Fonts ───────────────────────────────────────────────────────────────────
 
+/// WinAnsiEncoding, the only single-byte encoding a PDF simple font may assume
+/// without declaring one. The five undefined code points become U+FFFD rather
+/// than C1 controls, which would leak into the output as invisible bytes.
 fn win_ansi(b: u8) -> char {
-    match b {
-        0x20..=0x7e => b as char,
-        0xa0..=0xff => char::from_u32(u32::from(b)).unwrap_or('\u{fffd}'),
-        0x80 => '€',
-        0x82 => '‚',
-        0x83 => 'ƒ',
-        0x84 => '„',
-        0x85 => '…',
-        0x86 => '†',
-        0x87 => '‡',
-        0x88 => 'ˆ',
-        0x89 => '‰',
-        0x8a => 'Š',
-        0x8b => '‹',
-        0x8c => 'Œ',
-        0x8e => 'Ž',
-        0x91 => '‘',
-        0x92 => '’',
-        0x93 => '“',
-        0x94 => '”',
-        0x95 => '•',
-        0x96 => '–',
-        0x97 => '—',
-        0x98 => '˜',
-        0x99 => '™',
-        0x9a => 'š',
-        0x9b => '›',
-        0x9c => 'œ',
-        0x9e => 'ž',
-        0x9f => 'Ÿ',
-        _ => '\u{fffd}',
+    if matches!(b, 0x81 | 0x8d | 0x8f | 0x90 | 0x9d) {
+        return '\u{fffd}';
     }
+    crate::textutil::cp1252(b)
 }
 
 fn utf16be_to_string(bytes: &[u8]) -> String {
@@ -1685,6 +1809,11 @@ fn push_newline(page: &mut PageText) {
 /// CJK, where such a gap is letter tracking rather than a word boundary.
 fn flush_space(page: &mut PageText, next: &str) {
     if !page.pending_space {
+        return;
+    }
+    // An empty run shows no characters, so the gap it followed is still
+    // unresolved: keep it pending instead of silently dropping the space.
+    if next.is_empty() {
         return;
     }
     page.pending_space = false;
@@ -2505,5 +2634,225 @@ mod tests {
     #[test]
     fn normalization_collapses_runs_and_trailing_blank_lines() {
         assert_eq!(normalize("a   b\n\n\nc\n"), "a b\n\nc");
+    }
+
+    /// LZW encoder used only to exercise the decoder. Written to the classic
+    /// rule (grow the code width one code before the table fills, the way PDF
+    /// asks for through `/EarlyChange 1`), so a mismatch means the decoder is
+    /// wrong, not that the fixture is convenient.
+    fn lzw_encode(data: &[u8]) -> Vec<u8> {
+        fn append(bits: &mut Vec<bool>, code: u16, width: usize) {
+            for shift in (0..width).rev() {
+                bits.push((code >> shift) & 1 == 1);
+            }
+        }
+        fn fresh() -> std::collections::HashMap<Vec<u8>, u16> {
+            (0u16..256).map(|b| (vec![b as u8], b)).collect()
+        }
+        let mut table = fresh();
+        let mut next: u16 = 258;
+        let mut width = 9usize;
+        let mut bits: Vec<bool> = Vec::new();
+        let mut current: Vec<u8> = Vec::new();
+        for &byte in data {
+            let mut candidate = current.clone();
+            candidate.push(byte);
+            if table.contains_key(&candidate) {
+                current = candidate;
+                continue;
+            }
+            append(&mut bits, table[&current], width);
+            // A compliant stream clears the table before it fills; without this
+            // the two sides would start numbering new codes differently.
+            if next >= 4090 {
+                append(&mut bits, 256, width);
+                table = fresh();
+                next = 258;
+                width = 9;
+            } else {
+                table.insert(candidate, next);
+                next += 1;
+                // The decoder lags one entry behind the encoder, so the encoder
+                // switches width one code later than the decoder's `- 1` rule;
+                // both then change width on the same code.
+                if width < 12 && usize::from(next) >= (1usize << width) {
+                    width += 1;
+                }
+            }
+            current = vec![byte];
+        }
+        if !current.is_empty() {
+            append(&mut bits, table[&current], width);
+        }
+        append(&mut bits, 257, width);
+        bits.chunks(8)
+            .map(|chunk| {
+                let mut byte = 0u8;
+                for (index, bit) in chunk.iter().enumerate() {
+                    if *bit {
+                        byte |= 1 << (7 - index);
+                    }
+                }
+                byte
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lzw_decodes_hand_assembled_codes() {
+        // 9-bit codes 65 ('A'), 66 ('B'), 257 (end), MSB first.
+        assert_eq!(
+            lzw_decode(&[0x20, 0x90, 0xa0, 0x20], 1024, true).unwrap(),
+            b"AB"
+        );
+        // A code that names the entry being built repeats the previous run:
+        // 65 ('A') then 258, which the table is about to define as "AA".
+        let mut packed = Vec::new();
+        let mut byte = 0u8;
+        let mut count = 0;
+        for symbol in "001000001100000010".chars() {
+            byte = (byte << 1) | u8::from(symbol == '1');
+            count += 1;
+            if count == 8 {
+                packed.push(byte);
+                byte = 0;
+                count = 0;
+            }
+        }
+        if count > 0 {
+            packed.push(byte << (8 - count));
+        }
+        assert_eq!(lzw_decode(&packed, 1024, true).unwrap(), b"AAA");
+    }
+
+    #[test]
+    fn lzw_round_trips_across_code_width_growth() {
+        // Long enough to grow the code width more than once.
+        let source: Vec<u8> = b"the quick brown fox jumps over a lazy dog. "
+            .iter()
+            .cycle()
+            .take(4000)
+            .copied()
+            .collect();
+        assert_eq!(
+            lzw_decode(&lzw_encode(&source), 1 << 20, true).unwrap(),
+            source
+        );
+    }
+
+    #[test]
+    fn run_length_decodes_literal_and_repeat_runs() {
+        // 2 literal bytes ("ab"), then 4 copies of 'c', then end of data.
+        let data = [0x01, b'a', b'b', 0xfd, b'c', 0x80];
+        assert_eq!(run_length_decode(&data, 1024).unwrap(), b"abcccc");
+        // A repeat run that ends before its byte is a truncated stream.
+        assert_eq!(
+            run_length_decode(&[0xfe], 1024).unwrap_err().code,
+            "invalid_pdf"
+        );
+    }
+
+    #[test]
+    fn a_stale_offset_is_repaired_from_the_scanned_definition() {
+        // Object 3's xref entry is repointed at object 4, so parsing yields the
+        // wrong number and the repair path has to find the real definition.
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_string(),
+            "<< /Length 4 >>\nstream\nq Q\nendstream".to_string(),
+        ];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let mut pdf = Pdf::load(synth(&refs, 1)).unwrap();
+        let wrong = match pdf.xref.get(&4) {
+            Some(XrefEntry::Offset(offset)) => *offset,
+            _ => panic!("expected an offset entry for object 4"),
+        };
+        pdf.xref.insert(3, XrefEntry::Offset(wrong));
+        let repaired = pdf.get(3).unwrap();
+        assert_eq!(
+            repaired
+                .as_dict()
+                .and_then(|dict| dict.get("Type"))
+                .and_then(Obj::as_name),
+            Some("Page")
+        );
+    }
+
+    #[test]
+    fn object_scan_keeps_numbers_that_sit_next_to_each_other_apart() {
+        // `112 0 obj` contains the bytes `12 0 obj`, and a later definition of
+        // the same number is the one that is current after an update.
+        let bytes = b"12 0 obj\n<< >>\nendobj\n112 0 obj\n<< >>\nendobj\n12 0 obj\n<< >>\nendobj\n";
+        let offsets = scan_object_offsets(bytes);
+        assert_eq!(offsets.len(), 2, "{offsets:?}");
+        assert_eq!(offsets.get(&112), Some(&22), "{offsets:?}");
+        // The last definition of object 12 wins.
+        assert_eq!(offsets.get(&12), Some(&45), "{offsets:?}");
+    }
+
+    #[test]
+    fn incremental_update_sections_are_all_followed() {
+        // Base document, then an appended update that only redefines object 4
+        // and points back at the first section through /Prev.
+        let base = simple_pdf("First");
+        let first_xref = find_last(&base, b"startxref").unwrap() + 10;
+        let first_offset: usize = String::from_utf8_lossy(&base[first_xref..])
+            .lines()
+            .next()
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut bytes = base.clone();
+        let updated = "BT /F1 12 Tf 72 720 Td (Second) Tj ET";
+        let object_at = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "4 0 obj\n<< /Length {} >>\nstream\n{}\nendstream\nendobj\n",
+                updated.len(),
+                updated
+            )
+            .as_bytes(),
+        );
+        let xref_at = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "xref\n0 1\n0000000000 65535 f \n4 1\n{object_at:010} 00000 n \n\
+                 trailer\n<< /Size 6 /Root 1 0 R /Prev {first_offset} >>\nstartxref\n{xref_at}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut pdf = Pdf::load(bytes).unwrap();
+        // Without following /Prev only the one updated entry is known.
+        assert_eq!(pdf.xref.len(), 5, "{:?}", pdf.xref.keys());
+        let pages = pdf.get(2).unwrap();
+        assert_eq!(
+            pages
+                .as_dict()
+                .and_then(|dict| dict.get("Type"))
+                .and_then(Obj::as_name),
+            Some("Pages")
+        );
+    }
+
+    #[test]
+    fn a_gap_before_an_empty_run_is_not_lost() {
+        // The middle string shows nothing, so the gap on each side must still
+        // resolve to a single space rather than disappear.
+        let content = "BT /F1 12 Tf 72 720 Td [(Hello) -400 () -400 (World)] TJ ET";
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                content
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let report = extract_bytes(synth(&refs, 1));
+        assert_eq!(report.document.unwrap().text, "Hello World");
     }
 }

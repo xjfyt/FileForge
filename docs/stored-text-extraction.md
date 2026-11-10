@@ -17,6 +17,9 @@
 **没有任何一条路径会调用 OCR。** PDF 扫描件只会被**标记**为 `needs_ocr=true`，
 逐页列出 `pages_needing_ocr`，把决定权交给调用方。
 
+本文只描述**已经实现**的行为。还没实现的部分（PDF 部分成功、XLS 日期格式、RTF 双字节代码页、
+加密 OOXML 诊断码等）单独记在[未完成事项与已知限制](known-gaps.md)里，含触发条件与建议方案。
+
 ## 二、`document` 统一入口
 
 ```bash
@@ -63,14 +66,24 @@ fileforge --root <root> --json document <input>
 
 `--to md` 不是读取目标（exit 2）：Markdown 是 `convert` 的**转换**目标，不是读取表示。
 
+退出码沿用全局含义：`1` 是 I/O 失败（路径不存在、权限），`2` 是输入结构损坏，`3` 是
+「识别了但不支持 / 需要 OCR / 已加密」，`4` 是预算或安全检查拒绝。`document` **保留探测阶段的
+退出码**：文件不存在就是 `1` + `status: failed`，不会因为「读不出正文」被改写成 `3` +
+`unsupported`，否则调用方会把路径错误当成格式不支持而跳过重试。
+
 ## 三、PDF 文本层
 
 纯 Rust 实现，无外部渲染器、无 `pdfium`/`mupdf`/`poppler` 依赖。
 
 - **对象与交叉引用**：经典 xref 表、xref 流（`/Type/XRef`）、`/Prev` 链、`/ObjStm` 对象流；
-  xref 损坏时回退到全文件对象扫描（`reconstructed_xref=true`）。
-- **过滤器**：`FlateDecode`（含 PNG predictor 1–15）、`ASCIIHexDecode`、`ASCII85Decode`。
-  `DCTDecode`/`JPXDecode`/`CCITTFaxDecode` 等图像过滤器不参与文本，安全跳过。
+  xref 损坏时回退到全文件对象扫描（`reconstructed_xref=true`）。`/Prev` 从**当前 trailer** 读取，
+  所以增量更新（签署、另存、追加编辑）的多段 xref 会被完整串联，后一段的同号对象覆盖前一段。
+  修复扫描只做**一次**并按「最后出现的定义为准」建表：增量更新是追加而不是原地改写，
+  后出现的同号对象才是当前版本；匹配要求两侧都有分隔符，`112 0 obj` 不会被当成对象 12。
+- **过滤器**：`FlateDecode`（含 PNG predictor 1–15）、`LZWDecode`（`/EarlyChange` 默认 1）、
+  `RunLengthDecode`、`ASCIIHexDecode`、`ASCII85Decode`。`DCTDecode`/`JPXDecode`/`CCITTFaxDecode`
+  只出现在图像 XObject 上，而文本路径从不解码图像；若**内容流**声明了不支持的过滤器，
+  该文档以 `unsupported_pdf` 整体拒绝，不返回残缺正文。
 - **字体与编码**：`ToUnicode` CMap（`codespacerange`/`bfchar`/`bfrange`）、Type0/CID 的
   `/W`、`/DW` 宽度表、`FontDescriptor`/`MissingWidth`、WinAnsi 回退。
 - **排版判定**：内容流算子 `BT/ET/Tf/TL/Td/TD/T*/Tm/Tj/'/"/TJ/BI`；用未缩放的文本空间笔位
@@ -122,9 +135,10 @@ fileforge --root <root> --json document <input>
   文档信息、图片、对象、页眉页脚、脚注、域指令 `\fldinst`、书签、列表定义等）整组跳过。
 - `\field` 本身**不跳过**：`{\*\fldinst ...}` 被跳过，`{\fldrslt 文本}` 保留，所以超链接显示文字留下、
   URL 指令不留。
-- `\uN`（含负值回绕到 UTF-16 区）按 `\ucN` 丢弃后续替代字符；`\'hh` 连续字符合成一个字节串后
-  **先按 UTF-8 解码、失败再按 Windows-1252 回退**——这同时覆盖「UTF-8 分字节转义」和
-  「单字节代码页」两种生产习惯。
+- `\uN`（含负值回绕到 UTF-16 区）按 `\ucN` 丢弃后续替代字符；跨两个转义的 UTF-16 代理对
+  （BMP 外字符，如 emoji）会合并成一个字符，落单的半个代理输出 U+FFFD 而不是被静默丢弃；
+  `\'hh` 连续字符合成一个字节串后 **先按 UTF-8 解码、失败再按 Windows-1252 回退**——
+  这同时覆盖「UTF-8 分字节转义」和「单字节代码页」两种生产习惯。
 - `\par`/`\line`/`\sect`/`\page`/`\row` 为换行，`\tab`/`\cell` 为制表符，
   `\emdash`/`\endash`/`\bullet`/引号类为符号字符；`\bin` 跳过其后 N 字节原始数据。
 - 括号不平衡直接拒绝（`invalid_rtf`），不做容错补齐。
@@ -142,6 +156,8 @@ fileforge --root <root> --json document <input>
   超出包根（`..` 越界）的引用直接丢弃，不做钳制。
 - 正文提取按块级元素分段（`p`/`div`/`h1..h6`/`li`/`tr`/…），`br` 换行，`td`/`th` 制表，
   `script`/`style`/`head`/`title` 一律不计入正文。
+- `META-INF/encryption.xml` 里点名了**正文文档**时拒绝（`encrypted_document`）；
+  只点名字体（EPUB 字体混淆）时照常读正文——混淆不影响文字，拒绝反而是误报。
 - 实体：XML 五个预定义实体 + 常见 HTML 命名实体 + 数字/十六进制引用；
   未知命名实体丢弃而不是原样输出。
 
@@ -166,8 +182,9 @@ fileforge --root <root> --json document <input>
 
 ## 九、测试证据
 
-- 单元测试：CFB 3 项、PDF 文本层 9 项、旧版 Office 12 项、XML 宽松读取 6 项、
-  ODF 9 项、RTF 9 项、EPUB 8 项。
+- 单元测试（core，共 354 项）：CFB 3、PDF 文本层 16（含 xref `/Prev` 串联、对象号边界、
+  增量更新、LZW 位宽增长往返、RunLength、空串不吞空格）、旧版 Office 10、XML 宽松读取 6、
+  ODF 9、RTF 10（含代理对合并）、EPUB 11（含加密拒绝与字体混淆放行）。
 - 端到端：`crates/fileforge-cli/tests/document.rs` 用 `tests/fixtures/markup/` 下由
   `generate.py` 生成的 ODT/ODS/ODP/RTF/EPUB 真实包体，验证读取结果、信封字段、
   拒绝路径与临时文件排除。

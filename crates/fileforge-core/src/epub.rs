@@ -39,6 +39,15 @@ fn budget() -> Error {
         exit_code: 4,
     }
 }
+fn encrypted() -> Error {
+    Error {
+        code: "encrypted_document",
+        message:
+            "EPUB package declares a content document as encrypted (META-INF/encryption.xml); FileForge does not decrypt publications and returned no text."
+                .into(),
+        exit_code: 3,
+    }
+}
 fn markup_error(error: ParseError) -> Error {
     match error {
         ParseError::Malformed => invalid("Malformed XML in the EPUB package"),
@@ -227,8 +236,13 @@ fn is_block(name: &str) -> bool {
     )
 }
 
+/// Byte ceiling while one document is being read. Re-counting characters on
+/// every append would make a long chapter quadratic; the exact limit is
+/// enforced once, in [`assemble`].
+const MAX_DOCUMENT_BYTES: usize = MAX_TEXT_CHARS * 4;
+
 fn block_text(element: &Element, out: &mut String) {
-    if out.chars().count() >= MAX_TEXT_CHARS {
+    if out.len() >= MAX_DOCUMENT_BYTES {
         return;
     }
     for child in &element.children {
@@ -282,6 +296,9 @@ fn assemble(sections: Vec<Section>) -> Result<Document, Error> {
             .join("\n\n"),
         false,
     );
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(budget());
+    }
     if text.trim().is_empty() {
         return Err(unsupported(
             "EPUB package contains no readable document text",
@@ -292,6 +309,28 @@ fn assemble(sections: Vec<Section>) -> Result<Document, Error> {
         text,
         sections,
     })
+}
+
+/// Resources the package declares as encrypted.
+///
+/// EPUB font obfuscation also uses `META-INF/encryption.xml` but names only
+/// font files, which never carry body text. A spine document in this list means
+/// the text itself is locked, so it has to be refused rather than returned as
+/// decoded noise.
+fn encrypted_resources(parts: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    let Some(bytes) = parts.get("META-INF/encryption.xml") else {
+        return Vec::new();
+    };
+    let Ok(root) = markup::parse(bytes) else {
+        return Vec::new();
+    };
+    let mut references = Vec::new();
+    root.descendants("CipherReference", &mut references);
+    references
+        .iter()
+        .filter_map(|reference| reference.attr("URI"))
+        .filter_map(|uri| resolve("", uri))
+        .collect()
 }
 
 fn parse_package(bytes: &[u8]) -> Result<Document, Error> {
@@ -312,6 +351,10 @@ fn parse_package(bytes: &[u8]) -> Result<Document, Error> {
     }
     if spine.len() > MAX_DOCUMENTS {
         return Err(budget());
+    }
+    let locked = encrypted_resources(&parts);
+    if spine.iter().any(|path| locked.contains(path)) {
+        return Err(encrypted());
     }
     let mut sections = Vec::with_capacity(spine.len());
     for (index, path) in spine.iter().enumerate() {
@@ -523,6 +566,44 @@ mod tests {
         let document = parse_package(&archive).unwrap();
         assert_eq!(document.sections.len(), 2);
         assert!(document.text.contains("one") && document.text.contains("two"));
+    }
+
+    #[test]
+    fn encrypted_content_documents_are_refused() {
+        let encryption = r#"<?xml version="1.0"?>
+<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <EncryptedData><CipherData><CipherReference URI="OEBPS/c.xhtml"/></CipherData></EncryptedData>
+</encryption>"#;
+        let content = chapter("C", "<p>secret</p>");
+        let archive = package(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("META-INF/encryption.xml", encryption.as_bytes()),
+            ("OEBPS/content.opf", opf(&["c.xhtml"]).as_bytes()),
+            ("OEBPS/c.xhtml", content.as_bytes()),
+        ]);
+        assert_eq!(
+            parse_package(&archive).unwrap_err().code,
+            "encrypted_document"
+        );
+    }
+
+    #[test]
+    fn font_obfuscation_does_not_block_the_text() {
+        // Font obfuscation names a font, never a content document.
+        let encryption = r#"<?xml version="1.0"?>
+<encryption><EncryptedData><CipherData><CipherReference URI="OEBPS/fonts/a.otf"/></CipherData></EncryptedData></encryption>"#;
+        let archive = package(&[
+            ("mimetype", b"application/epub+zip"),
+            ("META-INF/container.xml", CONTAINER.as_bytes()),
+            ("META-INF/encryption.xml", encryption.as_bytes()),
+            ("OEBPS/content.opf", opf(&["c.xhtml"]).as_bytes()),
+            ("OEBPS/c.xhtml", chapter("C", "<p>readable</p>").as_bytes()),
+        ]);
+        assert_eq!(
+            parse_package(&archive).unwrap().sections[0].text,
+            "readable"
+        );
     }
 
     #[test]

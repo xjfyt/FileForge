@@ -147,6 +147,19 @@ fn unknown_container_is_unsupported_with_empty_text() {
 
 #[cfg(any(unix, windows))]
 #[test]
+fn a_missing_file_is_an_io_failure_not_a_supported_format_gap() {
+    // Consumers retry or report a broken path differently from an unsupported
+    // format, so the exit code has to survive the probe unchanged.
+    let output = run(&["--json", "document", "nope.odt"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = json(&output);
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["exit_code"], 1);
+    assert_eq!(report["diagnostics"][0]["code"], "io_error");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn transient_sidecar_is_excluded_before_it_is_read() {
     let output = run(&["--json", "document", "~$report.odt"]);
     assert_eq!(output.status.code(), Some(3));

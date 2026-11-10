@@ -77,11 +77,13 @@ impl Kind {
 
 pub use crate::stored::{Document, ExtractionReport, Section};
 
-fn be_u16(data: &[u8], at: usize) -> Option<u16> {
+/// Little-endian 16-bit read. Every Word/BIFF/PPT structure is LE, so the
+/// name says which end the bytes are read from.
+fn le_u16(data: &[u8], at: usize) -> Option<u16> {
     data.get(at..at + 2)
         .map(|s| u16::from_le_bytes([s[0], s[1]]))
 }
-fn be_u32(data: &[u8], at: usize) -> Option<u32> {
+fn le_u32(data: &[u8], at: usize) -> Option<u32> {
     data.get(at..at + 4)
         .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
@@ -95,18 +97,18 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
     if word.len() < 0x200 {
         return Err(invalid("WordDocument stream is shorter than a Word FIB"));
     }
-    if be_u16(word, 0) != Some(0xa5ec) {
+    if le_u16(word, 0) != Some(0xa5ec) {
         return Err(invalid(
             "WordDocument stream does not begin with the Word FIB identifier",
         ));
     }
-    let flags = be_u16(word, 0x0a).ok_or_else(|| invalid("Truncated Word FIB"))?;
+    let flags = le_u16(word, 0x0a).ok_or_else(|| invalid("Truncated Word FIB"))?;
     if flags & 0x0100 != 0 {
         return Err(encrypted());
     }
-    let fc_clx = be_u32(word, 0x01a2).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
-    let lcb_clx = be_u32(word, 0x01a6).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
-    let ccp_text = be_u32(word, 0x004c).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
+    let fc_clx = le_u32(word, 0x01a2).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
+    let lcb_clx = le_u32(word, 0x01a6).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
+    let ccp_text = le_u32(word, 0x004c).ok_or_else(|| invalid("Truncated Word FIB"))? as usize;
     if lcb_clx == 0 {
         // Documents with no piece table still have a flat text range.
         return Err(unsupported(
@@ -127,7 +129,7 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
     loop {
         match clx.get(at) {
             Some(0x01) => {
-                let cb = be_u16(clx, at + 1).ok_or_else(|| invalid("Truncated Clx Prc"))? as usize;
+                let cb = le_u16(clx, at + 1).ok_or_else(|| invalid("Truncated Clx Prc"))? as usize;
                 at = at
                     .checked_add(3 + cb)
                     .ok_or_else(|| invalid("Clx Prc length overflows"))?;
@@ -144,7 +146,7 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
             None => return Err(invalid("Clx is empty")),
         }
     }
-    let lcb = be_u32(clx, at).ok_or_else(|| invalid("Truncated Pcdt length"))? as usize;
+    let lcb = le_u32(clx, at).ok_or_else(|| invalid("Truncated Pcdt length"))? as usize;
     at += 4;
     let plc = clx
         .get(
@@ -158,12 +160,15 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
     }
     let pieces = (plc.len() - 4) / 12;
     let cps: Vec<u32> = (0..=pieces)
-        .map(|i| be_u32(plc, i * 4).unwrap_or(0))
+        .map(|i| le_u32(plc, i * 4).unwrap_or(0))
         .collect();
     let pcd_at = (pieces + 1) * 4;
 
     let mut out = String::new();
     let limit = ccp_text.max(1);
+    // Counted incrementally: `out.chars().count()` on every piece would make a
+    // heavily formatted document quadratic in its piece count.
+    let mut written = 0usize;
     for index in 0..pieces {
         let chars = cps[index + 1].saturating_sub(cps[index]) as usize;
         if chars == 0 {
@@ -171,15 +176,16 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
         }
         // Stop once the main document text is complete: the remaining CPs are
         // footnotes, headers and text boxes, which this subset does not return.
-        let remaining = limit.saturating_sub(out.chars().count());
+        let remaining = limit.saturating_sub(written);
         if remaining == 0 {
             break;
         }
         let chars = chars.min(remaining);
         let pcd = pcd_at + index * 8;
-        let fc = be_u32(plc, pcd + 2).ok_or_else(|| invalid("Truncated Pcd"))?;
+        let fc = le_u32(plc, pcd + 2).ok_or_else(|| invalid("Truncated Pcd"))?;
         let compressed = fc & 0x4000_0000 != 0;
         let mut offset = (fc & 0x3fff_ffff) as usize;
+        let before = out.len();
         if compressed {
             offset /= 2;
             let end = offset
@@ -202,7 +208,10 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
                 .collect();
             out.push_str(&String::from_utf16_lossy(&units));
         }
-        if out.chars().count() > MAX_TEXT_CHARS {
+        // Surrogate pairs collapse two UTF-16 units into one character, so the
+        // count comes from the text actually appended.
+        written += out[before..].chars().count();
+        if written > MAX_TEXT_CHARS {
             return Err(Error {
                 code: "security_rejected",
                 message: "Extracted legacy text exceeds the character budget".into(),
@@ -401,10 +410,21 @@ fn rk_value(rk: u32) -> f64 {
 
 fn format_number(value: f64) -> String {
     if value.fract() == 0.0 && value.abs() < 1e15 {
-        format!("{}", value as i64)
-    } else {
-        let text = format!("{value}");
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        return format!("{}", value as i64);
+    }
+    let text = format!("{value}");
+    // Only a fractional part may lose trailing zeros: `1e20` prints without a
+    // decimal point, and trimming it would turn the value into `1`.
+    match text.split_once('.') {
+        Some((whole, fraction)) => {
+            let fraction = fraction.trim_end_matches('0');
+            if fraction.is_empty() {
+                whole.to_owned()
+            } else {
+                format!("{whole}.{fraction}")
+            }
+        }
+        None => text,
     }
 }
 
@@ -750,7 +770,7 @@ fn parse(kind: Kind, cfb: &Cfb) -> Result<Document, Error> {
                 .ok_or_else(|| invalid("CFB file has no WordDocument stream"))?;
             let word = cfb.stream_bytes(word)?;
             // `fWhichTblStm` selects 1Table or 0Table.
-            let which = be_u16(&word, 0x0a)
+            let which = le_u16(&word, 0x0a)
                 .map(|f| f & 0x0200 != 0)
                 .unwrap_or(false);
             let table_name = if which { "1Table" } else { "0Table" };
@@ -947,6 +967,16 @@ mod tests {
         assert_eq!(format_number(3.0), "3");
         assert_eq!(format_number(3.5), "3.5");
         assert_eq!(format_number(-0.0), "0");
+        assert_eq!(format_number(0.25), "0.25");
+    }
+
+    #[test]
+    fn large_numbers_keep_their_digits() {
+        // These print without a decimal point, so trimming zeros would turn
+        // 1e20 into "1" and 1e15 into "1".
+        assert_eq!(format_number(1e15), "1000000000000000");
+        assert_eq!(format_number(1e20), "100000000000000000000");
+        assert_eq!(format_number(1234567890123456.0), "1234567890123456");
     }
 
     #[test]
