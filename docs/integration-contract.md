@@ -3,6 +3,8 @@
 本文是**把 FileForge 作为库或 CLI 接入其它系统时**必须遵守的最小契约集合，面向调用方而不是格式实现者。
 各格式的细节见对应提取/转换文档；本文只列「不看就会出错」的部分。
 
+任务入口、完整路线及构建依赖统一见[能力总览](capabilities.md)。`convert` 的目标枚举只约束该命令；PPTX/PPT → PNG/JPG、Office → PDF 走 `render`，可编辑格式转换走 `reformat`，已有位图处理走可选 `image`。
+
 ## 一、先做能力发现，不要硬编码
 
 接入时应读取 `capabilities` 与 `formats` 的 JSON 输出，而不是根据版本号或文件名猜测能力：

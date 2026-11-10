@@ -1,170 +1,96 @@
 # 格式能力矩阵
 
-以下“识别”仅表示前缀或有限容器元数据证据，绝不表示完整文件可打开、可转换或结构合法。扩展名不参与判断。
+本页按输入格式列出当前能力；完整命令、路线、构建依赖和示例以[能力总览](capabilities.md)为入口。**PPTX/PPT 整篇或选页导出 PNG/JPG 已支持，走 `render`；Office 导出 PDF 同样走 `render`。** `convert` 仅指存储内容转换，不能用它的目标枚举判断整个项目是否支持图片或 PDF。
 
-页图和 PDF 导出由 `render` 提供，覆盖 Office、ODF、RTF 和已有 PDF。可编辑格式转换使用 `reformat`。 [渲染路线矩阵](integration-contract.md#二页图与-pdf-渲染)
+## 一、探测结果与读取结果不同
 
-| 返回名称 | 当前识别依据 | 结构验证 | 转换输入/输出 | 备注 |
-| --- | --- | --- | --- | --- |
-| `png` | PNG 8 字节签名 | 无 | 无 / 无 | 不检查块、尺寸、像素 |
-| `jpeg` | `FF D8 FF` | 无 | 无 / 无 | 不解析标记、EXIF、色彩 |
-| `gif` | `GIF87a` 或 `GIF89a` | 无 | 无 / 无 | 不检查帧、动画 |
-| `webp` | 开头 RIFF，偏移 8 为 WEBP | 无 | 无 / 无 | 不验证容器长度 |
-| `pdf` | 开头 `%PDF-`，附带有限头部版本声明证据 | 无 | 无 / 无 | 探测层只看[头部证据](pdf-inspection.md)；`extract --format pdf` / `document` 另行执行**文本层**读取（正文、页数、`needs_ocr`），仍不渲染、不 OCR、不重建版面 |
-| `zip` | ZIP 前缀触发有界目录/本地头/标准 descriptor 检查，未找到完整 OOXML 家族标记 | 有限元数据检查，非完整验证 | 无 / 无 | 不解压，不验证 CRC |
-| `ooxml_word` | 包标记及 `word/document.xml` 条目 | 同上 | 无 / 无 | Word 家族候选，不能区分 DOCX/DOCM/模板 |
-| `ooxml_spreadsheet` | 包标记及 `xl/workbook.xml` 条目 | 同上 | 无 / 无 | 工作簿家族候选，不能区分 XLSX/XLSM/模板 |
-| `ooxml_presentation` | 包标记及 `ppt/presentation.xml` 条目 | 同上 | 无 / 无 | 演示文稿家族候选，不能区分 PPTX/PPTM/模板 |
-| `gzip` | `1F 8B 08` | 无 | 无 / 无 | 不解压、不检查 CRC |
-| `ole2` | `D0 CF 11 E0 A1 B1 1A E1` | 有限：扇区表/链、目录条目、mini stream | 无 / 无 | 容器层无法区分 Word/Excel/PowerPoint，需读目录流 |
-| `legacy_word` | OLE2 且存在 `WordDocument` 流 | 有限：FIB、片段表 | 无 / 无 | 存储正文，无版式/样式/宏 |
-| `legacy_spreadsheet` | OLE2 且存在 `Workbook` 或 `Book` 流 | 有限：BIFF8 记录流、SST | 无 / 无 | 存储单元格值，公式不计算 |
-| `legacy_presentation` | OLE2 且存在 `PowerPoint Document` 流 | 有限：记录树 | 无 / 无 | 仅幻灯片存储文本，跳过母版/备注 |
-| `rtf` | 开头 `{\rtf` | 无 | 无 / 无 | 控制字解析；双字节代码页转义无解码表 |
-| `odf` | ZIP + `mimetype` + `content.xml` | 有限：ZIP 目录、CRC、XML | 无 / 无 | 容器层无法区分 ODT/ODS/ODP，需读 `office:body` |
-| `epub` | ZIP + `META-INF/container.xml` | 有限：ZIP 目录、CRC、XML | 无 / 无 | 按 OPF spine 顺序，不是 ZIP 条目顺序 |
-| `utf8_text` | 探测片段为有效 UTF-8，且无特定低位控制字节 | 无 | 无 / 无 | 允许 TAB/LF/CR，不代表全文编码有效 |
-| `unknown` | 其他内容或空文件 | 无 | 无 / 无 | 仍可返回探测成功 |
+`inspect` 只给前缀或有限 ZIP 元数据证据，不验证正文、像素、CRC、XML 或完整结构；成功并不保证能读取/转换。扩展名不决定类型。
 
-UTF-8 判断只检查探测片段，且没有跨读取边界补全多字节字符。一个合法 UTF-8 文件若在第 8192 字节附近截断多字节字符，也可能得到 `unknown`。该文本启发式不是 MIME 分类，也不区分 CSV、Markdown、JSON、XML、HTML 或源代码。
+| `inspect` 返回名称 | 依据 | 范围 |
+| --- | --- | --- |
+| `png` / `jpeg` / `gif` / `webp` | 图片签名 | 不解码像素或确认动画/metadata；已有图片处理另走可选 `image` |
+| `pdf` | `%PDF-` 与有限头部版本证据 | 不检查正文、页数或加密；文本层读取和渲染是独立入口 |
+| `zip` | 有界 ZIP 目录、本地头及受支持 descriptor | 不解压、验证 CRC 或通用提取 |
+| `ooxml_word` / `ooxml_spreadsheet` / `ooxml_presentation` | 必要条目与家族主部件名称 | 家族候选，不是精确 DOCX/XLSX/PPTX 或宏/模板类型认证 |
+| `odf` / `epub` | ZIP 中的 ODF/EPUB 标记 | 此处不解析正文或细分 ODT/ODS/ODP |
+| `ole2` | CFB 签名 | 此处不读 FIB/BIFF/PPT 记录；具体家族由文档读取器解析 |
+| `rtf` | RTF 前缀 | 不进行正文解析 |
+| `gzip` | GZIP 签名 | 没有解压、CRC 验证或转换路线 |
+| `utf8_text` | 探测片段是受支持的 UTF-8 文本 | 不是全文编码认证，不区分 CSV/Markdown/HTML/JSON/源码 |
+| `unknown` | 无专用匹配或空文件 | 可继续尝试显式、已知格式读取；不保证成功 |
 
-OOXML 家族候选要求同时存在 `[Content_Types].xml`、`_rels/.rels` 和相应主部件条目，但不会解析这些条目的 XML 或关系。多个家族主部件同时存在会被拒绝。OpenDocument（`mimetype` + `content.xml`）与 EPUB（`META-INF/container.xml`）在 OOXML 家族判定之前结算，因此不会再被笼统标成 `zip`。其他 ZIP 派生格式没有专用分类，符合受支持元数据子集时返回 `zip`。不支持或超预算的 ZIP 不降级为成功，而是拒绝。详情见[ZIP/OOXML 检查](container-inspection.md)。视频、音频、SVG、其他压缩格式等没有专用识别器；其中某些文本内容可能落入 `utf8_text`。
-
-未显式支持的 `plan --to ...` 路线仍返回缺少引擎，目标名称本身不构成能力声明；已实现的显式规划路线见下文。新增格式时必须同时更新能力查询、这份矩阵和正反例测试。
+`legacy_word` / `legacy_spreadsheet` / `legacy_presentation` 属于旧 Office 读取器产生的具体家族证据，不能当成 `inspect` 已完成 CFB 内容解析。UTF-8 前缀可能在 8192 字节边界切开字符而返回 unknown。未知 ZIP 派生格式仍可能只标记 zip。[探测合同](container-inspection.md) · [PDF 头部证据](pdf-inspection.md)
 
 <a id="显式-csvtsv-表格提取"></a>
-
-## 一、显式 CSV/TSV 表格提取
-
-`formats` 的 `extraction_formats` 列出 `text`、`csv`、`tsv`、`xlsx`、`docx`、`pptx`、`pdf`、`doc`、`xls`、`ppt`、`odt`、`ods`、`odp`、`rtf` 和 `epub`，`extraction_method` 为 `explicit_format_reader_selection`。这是独立于上表自动识别的能力；`inspect` 仍不会返回 CSV/TSV 标签，`plan` 也不执行提取。
-
-| 提取方言 | 输入与解析 | 返回内容 | 限制 |
-| --- | --- | --- | --- |
-| `csv` | 显式逗号分隔，严格 UTF-8，可有初始 UTF-8 BOM | 字符串二维表，保留首行、空格、不等长行、引号内换行与公式文本 | 不猜测分隔符、编码、表头或值类型 |
-| `tsv` | 显式 TAB 分隔，其余同 CSV | 同上 | 逗号作为普通数据；选错方言可能成功返回单列 |
-
-两者只支持规定的引号与 LF/CRLF 记录语法，不代表支持所有 CSV/TSV 变体。输入最多 `min(--max-bytes, 4 MiB)`，最多 10000 行、每行 256 格、每格 65536 个解码后 UTF-8 字节；CLI JSON 报告含最终换行最多 16 MiB。超限或非法输入不返回部分表格，不写输出文件。详见[CSV/TSV 提取契约](delimited-extraction.md)。PDF/媒体和通用归档内容提取仍未接入主 CLI。
-
 <a id="显式-xlsx-子集提取"></a>
-
-## 二、显式 XLSX 子集提取
-
-`extract --format xlsx` 是独立的有界 Transitional XLSX 结构化数据读取路径，支持 stored/deflated 包、共享/内联字符串、稀疏单元格、普通公式文本、受限共享/数组公式元数据、合并范围、数字格式声明及文件已有缓存。既不扩大上表 `inspect` 的验证范围，也不提供转换。
-
-成功仅表示满足该提取子集：数字/日期保留存储文本，公式不展开、不计算、缓存新鲜度未知；样式、合并显示效果、图片、图表和排版不重现。Strict、宏启用包、外部关系、data-table 公式、加密及不支持的 ZIP/XML 特性会拒绝。未参与提取的 XML/元数据不是完整 OOXML 验证。输入最多 4 MiB、实际解压总量 32 MiB、32 工作表、100000 格、CLI JSON 16 MiB，另有 XML 和文本预算。详见[XLSX 提取契约](xlsx-extraction.md)。
-
-共享跟随格和数组成员以 `formula_metadata` 标记，`formula` 仍为 null；数组范围另列于 `sheet.array_formulas`，不物化缺失格。每张工作表最多 1024 个共享组、128 个数组范围。共享锚点/范围歧义、数组范围重叠或成员公式冲突拒绝，不代表执行了公式语法验证。
-
-合并范围保留在 `sheet.merged_ranges`（空时省略），每张工作表最多 1024 个；拒绝重叠、反向/越界范围或声明计数不一致。仅记录范围，不填充、删除或更改单元格，也不重现合并显示。
-
-`workbook.number_format_metadata` 只保留数字格式声明和 cellXfs 索引映射（每工作簿各 4096 条 cellXfs/基础记录、1024 个自定义格式），检查索引/引用，不解析继承、行列默认值或区域设置，不生成有效样式或显示值，原数值/日期不变。
-
 <a id="显式-docx-正文子集提取"></a>
+<a id="显式-pptx-本地文本子集提取"></a>
+<a id="存储文本读取"></a>
 
-## 三、显式 DOCX 正文子集提取
+<a id="一显式-csvtsv-表格提取"></a>
+<a id="二显式-xlsx-子集提取"></a>
+<a id="三显式-docx-正文子集提取"></a>
+<a id="七显式-pptx-本地文本子集提取"></a>
+<a id="七之二非-ooxml-存储文本读取"></a>
+<a id="局部-utf-8-窗口读取"></a>
+<a id="局部-utf-8-字面搜索"></a>
 
-`extract --format docx` 返回 Transitional DOCX 已存储正文的结构块、文本和有限 Markdown，按 XML 顺序读取段落和简单矩形表格。不是可见文本或渲染：样式继承未解析，继承的隐藏文字可能被包含，生成的列表编号/项目符号可能缺失。Markdown 转义源文字并使用 HTML 表格，渲染时空白可能归一化。
+## 二、按输入格式选择功能
 
-直接隐藏、超出子集的编号/编号修订、修订、字段（含 HYPERLINK 字段）、嵌套链接、图片/对象、页眉页脚、脚注尾注、合并/嵌套表格等超出子集，整个提取失败，不返回部分文档。4 MiB 输入、32 MiB 总解压、10000 段落/顶层块、10000 格和 16 MiB CLI 输出限制；没有完整 OPC/OOXML 验证或 Office/PDF 视觉转换；默认提取返回报告，显式 `--to text|md` 可选择表示并配合 `--output-root/--output` 使用受限不覆盖文件输出，仍受发布与持久性限制。详见[DOCX 提取契约](docx-extraction.md)。
+表中“原生内容转换”表示 `convert`，与视觉排版分开；“外部路线”表示 CLI 已实现编排，仍须配置对应引擎。所有“支持”均受具体格式子集与预算约束。
 
-XLSX 支持按精确工作表名称/一基索引与 A1 矩形选择返回的稀疏格。完整工作簿仍先通过全部解析预算/检查；元数据不裁剪，区域外共享/数组锚点只返回公式上下文、不带缓存或样式。选择不是隐私边界，不填充密集表格。
+| 输入 | 原生读取/解析 | 原生内容转换 | 外部路线 |
+| --- | --- | --- | --- |
+| UTF-8 / Markdown 等文本 | `document` / `extract --format text`；局部 `read-text` / `search-text` | text → HTML/MD | `reformat` 的 TXT/MD → DOCX/HTML，可继续将 DOCX 交给 render；没有直接浏览器排版 |
+| CSV / TSV | 显式字符串行列，可选编码/分隔符 | CSV/TSV → CSV/TSV/HTML/MD/XLSX | 没有直接 CSV/TSV 渲染路线，可先生成 XLSX 再 render |
+| DOCX | 正文、简单表格、有限编号/链接；可显式选择页眉页脚、inline 图片、合并几何模式 | DOCX → HTML；`extract --to text\|md` 可另输出正文 | WordCraft/LibreOffice → PNG/JPG/PDF；Pandoc → MD/TXT/HTML |
+| DOC | 旧 Word 主正文 | 无 convert 路线 | WordCraft/LibreOffice → PNG/JPG/PDF；LibreOffice → DOCX |
+| PPTX | 幻灯片本地文字、表格、图片引用，支持源页筛选 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
+| PPT | 旧 PowerPoint 幻灯片文字 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 PPTX |
+| XLSX | 稀疏格、存储值/公式缓存、合并/有限数字格式声明；选表/选区 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
+| XLS | BIFF8 存储单元格及已有公式缓存 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |
+| PDF | 文本层、页级文本、页数、待 OCR 页；JSON 选页及逐页部分返回 | 无 convert 路线 | Poppler → PNG/JPG；Pandoc 可经文本桥接 → DOCX，无版式恢复 |
+| ODT / ODS / ODP | 存储正文/单元格/幻灯片 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF |
+| RTF | 正文与常见 CJK 代码页 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 DOCX |
+| EPUB | 按 OPF spine 顺序的正文 | 无 convert 路线 | 没有已接入渲染/reformat 路线 |
+| PNG / JPEG / WebP | 可选 `image info`；`inspect` 只探测 | 使用独立 `image transcode`，不走 convert | 原生图片模块，不需要 Office 引擎；native WebP 是独立 feature |
+| GIF | 签名探测 | 无 | 无动画处理/转码路线 |
+| ZIP / GZIP | 有限容器或签名探测 | 无 | 无通用解包、压缩或格式转换 |
 
-DOCX 简单 `w:hyperlink` 的显示文字并入段落，目标/模式/anchor 独立保留为 `document.hyperlinks`；全局段落索引包含表格内段落，范围使用段落内 UTF-8 字节偏移。目标不被访问、URL 安全不获保证，Markdown 不生成实时链接。外部正文超链接是有限例外，不表示支持其他外部关系。目标可能含敏感参数，JSON/非 JSON 报告不脱敏。
+存储内容读取不需要外部进程或网络；只有显式 `render` / `reformat` 调用配置的本地引擎。`document` 自动按内容路由，`extract` 显式指定格式；CSV/TSV 的行列不能由统一 document 自动推断。
 
-DOCX `document.numbering` 保留有限编号定义、实例/覆盖、主样式和文档默认声明、直接段落编号及样式引用。null 不代表默认值，numId=0 保留编号抑制声明；不求解继承/有效样式，不生成编号标签。定义、实例、主样式各限 1024 条，保留字符串合计限 1 MiB，层号为 0–8。图片项目符号、自定义/未知编号格式和编号修订超出子集。
+[纯文本](plain-text.md) · [CSV/TSV](delimited-extraction.md) · [DOCX](docx-extraction.md) · [PPTX](pptx-extraction.md) · [XLSX](xlsx-extraction.md) · [PDF/旧 Office/ODF/RTF/EPUB](stored-text-extraction.md)
 
 <a id="显式-csvtsv--html"></a>
-
-## 四、显式 CSV/TSV → HTML
-
-`convert <input> --format csv|tsv --to html` 使用上述 CSV/TSV 解析边界生成独立 UTF-8 HTML 表格，默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；不根据探测标签/扩展名选择方言。保留所有已解码单元格字符串及不齐行，不推断表头、不计算公式、不生成链接。输入 4 MiB，输出 HTML 16 MiB，JSON 包装 32 MiB。完整契约见 [HTML 转换](html-conversion.md)。
-
 <a id="显式-xlsx-工作表--csvtsvhtml"></a>
 
-CSV/TSV 另支持显式 `--to csv|tsv` 分隔符转换及同方言规范化，保留解码字符串和不齐行，输出 UTF-8 无 BOM、全字段引用和 CRLF 记录。默认拒绝公式样文本（包括负数文本），显式 preserve 保留原值但有导入执行风险；不静默转数字或加前缀。详见[重新编码契约](delimited-conversion.md)。
+<a id="四显式-csvtsv--html"></a>
+<a id="五显式-xlsx-工作表--csvtsvhtml"></a>
+<a id="csvtsv--xlsx-文本工作簿增量"></a>
+<a id="docx-html-行内图片兼容增量"></a>
 
-## 五、显式 XLSX 工作表 → CSV/TSV/HTML
+## 三、内容转换、页图与可编辑格式
 
-`convert --format xlsx --sheet <名称>` 或 `--sheet-index <序号>` 必须显式选一张表，配合 `--to csv|tsv|html` 和可选 `--range A1:B2`。与稀疏提取不同，转换生成有界矩形，普通缺失格为空字段；只用存储值/已有公式缓存，缺失缓存拒绝，不执行公式。10000 行、1024 列、100000 格、16 MiB 内容、32 MiB JSON；全工作簿解析预算不变。CSV/TSV 默认拒绝公式式文本，显式 preserve 有导入执行风险，HTML 为转义文本。默认 stdout，可选[受限 Linux/Windows/macOS 实验性原子不覆盖文件保存](atomic-output.md)；详见[XLSX 表格转换](xlsx-table-conversion.md)。
+精确的 19 个原生转换组合、render 后端矩阵和 15 条 reformat 路线集中在[能力总览](capabilities.md)，并由测试与能力报告逐项对照。XLSX 转换必须选单表或显式 HTML/MD `--all-sheets`；CSV/TSV → XLSX 必须输出文件。
+
+文档 → PNG/JPG/PDF 走 render，支持整篇、多页及 PNG/JPG 选页；PDF 目标始终整篇。PPTX 的 `--slides` 仅用于存储内容，render 的 `--pages` 指导出 PDF 页码，不是同一类选择。XLSX 渲染以打印页为单位，不以单元格或表索引替代页码。
+
+[内容转换](xlsx-table-conversion.md) · [视觉导出与依赖](integration-contract.md#二页图与-pdf-渲染) · [可编辑文档转换](integration-contract.md#office-格式转换)
 
 <a id="确定性产物核对不是通用格式验证"></a>
 
-## 六、确定性产物核对（不是通用格式验证）
+<a id="六确定性产物核对不是通用格式验证"></a>
 
-`verify` 支持 text → HTML/MD、CSV/TSV → CSV/TSV/HTML/MD/XLSX、DOCX → HTML、PPTX → HTML/MD，以及 XLSX → CSV/TSV/HTML/MD，共 19 个源/目标组合。XLSX 必须明确选单表，或仅对 HTML/MD 显式 `--all-sheets`（包含 hidden/veryHidden 和空表）；DOCX 可选图片占位、PPTX 可选源页号。选项适用范围及预算见[完整 CLI 核对契约](architecture.md#十五确定性转换产物核对)。它在内存重新生成预期字节，与同一根目录中的另一已有普通文件逐字节比较；不写文件，也不接纳 `--output-root/--output`。明确的格式、目标、工作表/区域和值策略决定预期字节。相同返回 0，不同返回 6；解析/策略失败单独报告。不扩展自动识别或 Office 支持矩阵，不表示语义、视觉或格式兼容性验证。详细身份、预算与并发修改边界见[核对契约](architecture.md#十五确定性转换产物核对)。
+## 四、确定性产物核对（不是通用格式验证）
 
-<a id="显式-pptx-本地文本子集提取"></a>
-
-## 七、显式 PPTX 本地文本子集提取
-
-`extract --format pptx` 按 presentation 关系顺序保留幻灯片（含空白/隐藏页），返回局部普通文本和简单矩形表格；形状按 XML 顺序，不是视觉顺序。不合并母版/版式/主题文字，不解析占位符继承、可见性、样式或列表标签，不渲染。局部动态字段、图表/图示、媒体、备注/批注、对象、不受支持的超链接上下文及其他外部关系等整体拒绝。普通局部 run 点击链接可保留不可信惰性目标元数据，不访问/执行目标，text/HTML/MD 仅保留标签；完整结构报告可能暴露目标中的私密信息。支持有限子集不代表完整 PPTX 支持或完整提取。4 MiB 输入、256 页、32 MiB 总解压、16 MiB CLI 输出；详见[PPTX 契约](pptx-extraction.md)。
-
-PPTX 局部图片仅支持包内 image 关系且声明 PNG/JPEG 的引用：picture block 保留未信任名称/title/description 和包内目标，text 使用固定缺失内容标记。声明类型不是图片载荷验证；不解码、导出或 OCR。链接/外部图片和不支持的 MIME/图片扩展整体拒绝，图片元数据总字符串限 1 MiB，并计入形状预算。
-
-DOCX `extract --to text|md` 可输出上述已存储正文的选定表示：raw/JSON stdout 或显式实验性不覆盖文件保存，精确内容摘要随对应报告提供。内容最多 8 MiB、报告最多 16 MiB；不输出结构块/链接目标/编号声明，不生成列表标签，也不是 Word 渲染或通用 Markdown 转换。详见[DOCX 输出合同](docx-extraction.md)。
-
-PPTX `extract --to text` 输出精确的局部存储文本及生成页/图片标记：raw/JSON stdout 或实验性不覆盖文件发布，提供精确 UTF-8 摘要。仅 text（非 md），内容限 8 MiB、报告限 16 MiB；省略结构化 slide/block/picture 元数据，不补全母版文字或图片内容，不代表可见文字/渲染保真。见[PPTX 输出合同](pptx-extraction.md)。
-
-PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重复、空白、前导零与越界；按源顺序保留原 slide/picture 索引，不补缺口页。完整源解析和预算先执行，最终 JSON 预算才针对筛选结果；未选页错误仍整体失败，不是隐私或访问边界。
-
-<a id="存储文本读取"></a>
-
-## 七之二、非 OOXML 存储文本读取
-
-上表的 `pdf`、`ole2` 三兄弟、`rtf`、`odf`、`epub` 都有对应的显式读取路径，
-另有 `document` 命令按探测结果自动路由：
-
-| 命令 | 输入 | 输出 |
-| --- | --- | --- |
-| `extract --format pdf` | PDF 文本层 | 页级文本、页数、`pdf_type`、`needs_ocr` |
-| `extract --format doc\|xls\|ppt` | OLE2 家族 | 正文 / 单元格 / 幻灯片文本 |
-| `extract --format odt\|ods\|odp` | OpenDocument | 正文 / 表格 / 幻灯片文本 |
-| `extract --format rtf` | RTF | 正文文本 |
-| `extract --format epub` | EPUB | 按 spine 顺序的章节文本 |
-| `document <input>` | 任意可读格式 | 统一信封，字段对齐下游 `ExtractResult` |
-
-这些路径都**只读存储文本**：不渲染、不 OCR、不访问网络、不调用外部进程。
-`extract` 家族额外支持 `--to text` 直接输出原始 UTF-8；`document` 的 `--to` 只接受 `text`。
-预算、拒绝规则与逐格式细节见[存储文本读取契约](stored-text-extraction.md)。
+`verify` 覆盖已声明的 19 个 convert 源/目标组合，使用相同选表/范围/页筛选/值策略再生成，并与已有产物逐字节比较；不写文件。不能用它比较任意 PDF/Office 的视觉或语义等价，也不验证 render/reformat 的保真度。[核对合同](architecture.md#十五确定性转换产物核对)
 
 ## 八、实验性 MCP 暴露范围
 
-可选 `mcp` feature 提供九个只读工具。显式 `fileforge_extract` 支持 text/csv/tsv/xlsx/docx/pptx，`fileforge_document` 按内容识别 PDF、旧版 Office 等文档。两条路线的 Office 存储文本都须经调用方显式确认。MCP 报告上限为 128 KiB。外部引擎的 `render` 和 `reformat` 通过 CLI 使用。 [MCP 契约](mcp-stdio.md)
+可选 mcp feature 暴露九个只读工具。`fileforge_extract` 支持 text/CSV/TSV/XLSX/DOCX/PPTX；`fileforge_document` 另外统一读取 PDF/旧 Office/ODF/RTF/EPUB 等。Office 存储内容须按请求声明接受该语义，报告上限 128 KiB。MCP convert/plan/verify 仅 text/CSV/TSV 的 10 条路线，没有 render/reformat/image 或文件发布。[MCP 合同](mcp-stdio.md)
 
-`convert --format docx --to html` 与同路线 `verify` 已支持：严格正文子集的离线独立 HTML，保留段落与简单表格，源文字全部转义且不生成活动外链/嵌入；不恢复样式、编号或分页，不是 Office 视觉转换。HTML 16 MiB、JSON 32 MiB，仍受 DOCX 共同解析预算限制，详见[DOCX 转换契约](docx-extraction.md#docx--独立离线-html)。
+## 预算、保真与已知缺口
 
-`convert --format pptx --to html [--slides ...]` 与同参数 `verify` 已支持离线文本/简单表格转换：源页序 section、隐藏标记、固定图片缺失占位，不还原视觉；选页之前执行整份解析与预算。详见[PPTX HTML 契约](pptx-extraction.md#pptx--独立离线-html)。
+OOXML CLI 默认 lossy、库 Policy 默认 strict：strict 输入 4 MiB、单部件 8 MiB、总解压 32 MiB；lossy 分别为 64/32/128 MiB，仍受 `--max-bytes` 与 XML/文本/结构预算约束。兼容处理逐项写入 losses，表示转换保留 `lossy_partial_content`。CSV/TSV/普通文本输入仍为 4 MiB。其他模块有各自独立预算，不能把一个命令的上限当成全项目上限。[兼容策略](ooxml-compatibility.md)
 
-`extract-image` 另支持单张内嵌 PNG 原始字节文件导出，限已接纳的 PPTX 和明确图片索引/目标；受限 PNG 结构及 CRC 检查不代表像素有效、可显示或已安全净化，不自动解码。参见[PNG 导出契约](pptx-extraction.md#单张内嵌-png-原始字节导出)。
-
-同一 `extract-image` 也接受限定 8-bit baseline 单帧单扫描 JPEG；仅标记/表声明检查，不验证熵码或像素，保留 APP/COM 内潜在 EXIF/GPS/缩略图隐私，不应用裁剪/旋转。见[JPEG 子集](pptx-extraction.md#单帧单扫描-baseline-jpeg-原始字节导出)。
-
-DOCX 另有显式 `extract --include-pictures` 正文 inline 图片引用子集与 `extract-image --format docx` 单图原字节导出；默认提取/HTML不扩展，不渲染或解码。见[DOCX 图片契约](docx-extraction.md#显式正文-inline-图片引用与原图导出)。
-
-`convert --format pptx --to md [--slides ...]` 与同参数 `verify` 提供保守 Markdown 内容表示：源页序/隐藏/空白页、围栏段落、转义 GFM 简单表格和固定图片占位。不是视觉还原或提示注入净化；完整解析先于选页。详见[Markdown 契约](pptx-extraction.md#pptx--保守-markdown-文本子集)。
-
-XLSX `convert/verify --to html --all-sheets` 显式将全部表按源序放入一个离线文档，**包括 hidden/veryHidden 与空表**；range 不构成隐私边界。所有表共享矩形格数/输出预算，缓存/格式限制与单表路线一致。详见[全工作簿 HTML](xlsx-table-conversion.md#五显式全工作簿离线-html)。
-
-XLSX 单表也支持 `convert/verify --to md --sheet NAME|--sheet-index N`：生成列头与转义 GFM 单元格，保留所选隐藏表警告，默认公式式文本筛查及显式 preserve；无计算/视觉还原/提示注入净化，另支持显式 all-sheets Markdown。[具体契约](xlsx-table-conversion.md#六选定工作表--保守-markdown)。
-
-CSV/TSV `convert/verify --to md` 提供全文件转义 GFM 表格，生成列头，参差行补空格有损；原 row_widths 仅保留在JSON/文件元数据。默认公式式文本筛查包括负数文本；不计算、渲染或净化提示注入。[Markdown 契约](delimited-conversion.md#csvtsv--保守-markdown)。
-
-XLSX `convert/verify --to md --all-sheets` 按源序包含所有 hidden/veryHidden/空表，统一 range 与值策略；全篇共享矩形/输出/报告预算，失败无部分产物。[全表 Markdown](xlsx-table-conversion.md#七全工作簿--保守-markdown)。
-
-显式 `extract --format text` 完整读取4MiB以内UTF-8子集（最多去一个首BOM，拒绝NUL/指定ASCII控制），非JSON打印ASCII化报告；`convert/verify --format text --to html|md` 提供离线惰性表示及精确核对，不推断编码/执行指令、不保证视觉或提示注入净化。[纯文本契约](plain-text.md)。
-
-## CSV/TSV → XLSX 文本工作簿增量
-
-实际生成固定 Sheet1 的明确 inlineStr 文本格，源字段含负数和公式式拼写均不生成公式；不推断类型、样式或视觉布局。要求显式二进制文件发布，不覆盖，不允许 stdout/JSON 包内容；支持确定性 ZIP 字节 verify。4 MiB 源、100000实际格、每格32767 UTF-16单位、8 MiB全部XML、16 MiB ZIP、1 MiB元数据回执。参差字段、空格/换行和消费者 OOXML 转义边界见[契约](delimited-xlsx.md)；额外强制按当前XLSX读取器4 MiB及XML等预算做内存回读与文本核对，失败无输出；写入器上限并非保证可达，不代表所有Excel版本兼容。
-
-## 局部 UTF-8 窗口读取
-
-`read-text` 提供显式原字节offset/length的局部读取，不是完整格式验证或转换。单次请求4..1 MiB字节，默认64 KiB，最多3字节额外UTF-8边界上下文；整文件size仍≤max-bytes（默认64 MiB，可显式提高）。只在offset0移除一个BOM；下一页使用next_offset。无稳定快照保证，人类报告ASCII转义；详细限制见[窗口契约](text-window.md)。原完整text提取/转换路线4 MiB限制不变。
-
-## 局部 UTF-8 字面搜索
-
-`search-text --literal TEXT` 对指定物理字节范围做有界流式KMP，返回精确偏移而非正文，不提供正则/归一化/全文格式认证。默认扫描4 MiB、硬上限16 MiB、字面≤4096字节、返回≤1000命中，报告≤1 MiB；整个文件仍受max-bytes许可。范围内编码或控制失败无部分命中，结果截断不停止验证。跨页归属、两类续读游标、参数隐私及非快照限制见[契约](text-search.md)。
-
-## DOCX HTML 行内图片兼容增量
-
-`convert/verify --format docx --to html --include-pictures` 显式复用已支持的正文inline图片子集，HTML只保留固定缺图文字标记和周围正文/表格，不包含图片内容或图片引用元数据，不是渲染。默认仍拒图，未知结构/外链/预算失败仍无部分输出；共享原CSP/转义/发布，详细限制见[DOCX契约](docx-extraction.md#html-显式缺图兼容模式)。
+原始内嵌图片导出与页面渲染分开；图片模式见[图片指南](../skills/fileforge/references/images.md)。加密/DRM、OCR、公式复算、XLS 日期显示、PDF 表格/版式恢复、任意 Office 编辑、完整外部进程隔离等缺口见[已知限制](known-gaps.md)。能力与验收证据也不同：本机 macOS 的通过记录不等于所有平台和引擎通过。[当前实测](quality-validation-20261110.md)

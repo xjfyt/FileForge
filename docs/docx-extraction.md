@@ -120,7 +120,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 
 文件已发布但目录持久性未确认时为 `published_not_durable`、退出 1，仍有已发布字节和摘要；`publication_unknown` 的发布状态/字节数为 null、无摘要，不能盲目重试或删除。Windows/macOS 确认发布仍遵循未确认目录持久性合同。完整语义见输出契约，不把非零退出一概理解为“没有文件”。
 
-**格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor、编号/主样式声明和 layout_breaks 来源目录，`docx_selected_representation` 警告明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
+**格式受限导出，不是 Word 排版转换。** 仍可能包含继承的隐藏文字，缺少生成的列表标签；分页、表头语义和可见性不恢复。Markdown 使用转义文字/HTML 表格，空白渲染可能变化。选定表示省略结构块、超链接 target/anchor、编号/主样式声明和 layout_breaks 来源目录，`docx_selected_representation` 能力说明（`notices`）明确此限制；需要这些信息时不使用 `--to`。显示文字自身仍可能敏感，省略元数据不等于脱敏。
 
 选定的 text 或 markdown 内容最多 8 MiB，JSON/文件完成报告最多 16 MiB（含最终换行）。JSON 转义膨胀可先触发报告上限；文件报告不再嵌入正文，但在发布前仍做报告预算检查。完整源包的输入、解压、XML、结构和元数据预算不变；未生成的另一正文表示不计输出预算。`formats.docx_output_targets` 列出 text/md，命令仍是 extract，不将其列为通用 convert 路线。
 

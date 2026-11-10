@@ -13,6 +13,16 @@ cargo test --workspace --locked --target-dir target/check-default
 cargo test --workspace --all-features --locked --target-dir target/check-all-features
 ```
 
+能力文档对照是上述 workspace 测试的一部分，单独执行：
+
+```sh
+cargo test --locked -p fileforge-cli --test capability_docs
+cargo test --locked -p fileforge-cli --all-features --test capability_docs
+python3 scripts/check_docs.py
+```
+
+它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
+
 版本一致性还可用 Python 3.11+ 标准库单独检查（不替代 Rust 编译或运行测试）：
 
 ```sh

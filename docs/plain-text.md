@@ -29,7 +29,7 @@ fileforge --root ./inputs --json verify notes.txt --format text --to md --agains
 
 - **HTML**：固定 UTF-8 文档及离线 CSP（default-src none；只允许固定内联样式；禁止 base/form），所有源 `& < > " '` 转义，CR 为数字引用，LF/TAB 原样置于 `pre/code`。code 子节点避免 HTML 的 pre 初始换行剥离；不把源作为标签、属性、脚本、活动链接或资源地址。CSS 允许视觉软换行，不代表原布局或原字节导出。
 - **Markdown**：固定不可信数据说明及无语言标签的围栏代码块，反引号数至少 3 且严格多于源中最长连续反引号串；源代码围栏、HTML、URL、引用和标题不会突破 CommonMark/GFM 代码块。包围语法增加分隔换行；Markdown 消费器可能归一化 CR/LF，不能承诺渲染文本字节可逆。
-- 这些是文字表示，不是视觉还原、Unicode/终端/提示注入净化，也不保证非标准 Markdown 插件或后处理行为。裸产物仍含未净化 Unicode，终端查看需谨慎。产品不调用外部渲染器、编码猜测器或图像引擎，也不联网。
+- 这些是文字表示，不是视觉还原、Unicode/终端/提示注入净化，也不保证非标准 Markdown 插件或后处理行为。裸产物仍含未净化 Unicode，终端查看需谨慎。本纯文本提取/转换路径不调用外部渲染器、编码猜测器或图像引擎，也不联网。其他显式渲染路线见[能力总览](capabilities.md)。
 - 输入 **4 MiB** 硬上限不变，全部固定包装、转义和围栏共享 **16 MiB** 产物上限；最终 JSON **32 MiB**。HTML 转义膨胀或任何错误均整体失败，无部分产物；stdout I/O 故障无法撤回已写字节。
 
 JSON 转换报告 `conversion` 含 format、encoding、has_utf8_bom、source_bytes、text_bytes 和 content，另有精确 output_sha256；警告明确 BOM 丢失和格式范围。裸 stdout 仅产物，警告与摘要写 stderr。配对 `--output-root DIR --output LEAF` 复用[原子不覆盖发布](atomic-output.md)，文件收据只含转换元数据和发布状态，不重复 content；平台、文件系统、持久化与未知结果规则不变。

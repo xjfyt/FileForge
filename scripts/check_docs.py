@@ -19,6 +19,7 @@ from urllib.parse import unquote, urlsplit
 
 EXPECTED_HEADINGS = {
     "README.md": "FileForge",
+    "docs/capabilities.md": "FileForge 能力总览与调用指南",
     "docs/architecture.md": "架构与报告契约",
     "docs/atomic-output.md": "Experimental atomic output publication",
     "docs/container-inspection.md": "ZIP / OOXML 有界检查",

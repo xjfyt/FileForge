@@ -128,7 +128,7 @@ PPTX 仅支持 `--to text`，可配合 `--slides` 选择输出页；`--to md` �
 
 已发布但目录持久性未确认仍可返回退出 1 和 published_not_durable，带字节数/摘要；publication_unknown 的发布状态/字节数为 null、无摘要，须核对目标，不能盲目重试或删除。Windows/macOS 确认发布遵循未确认目录持久性合同。stdout 写入本身不原子，I/O 失败可能截断；文件已发布后的报告失败也不意味着文件不存在。
 
-**不提供渲染/可见文字保真。** 隐藏/空白页仍保留，母版/版式/主题文字仍不合并，图片像素、图片内文字及 OCR 均缺失。`pptx_selected_representation` 警告明确：选定 text 省略结构化页/段落/表格/图片引用元数据（含未信任 name/title/alt）、字段缓存来源目录及超链接目标/span，需要这些字段时不使用 `--to`。固定标记也可与源段落文字相同，不能由 raw text 反推页/图片来源或边界。省略元数据不等于正文已脱敏。
+**不提供渲染/可见文字保真。** 隐藏/空白页仍保留，母版/版式/主题文字仍不合并，图片像素、图片内文字及 OCR 均缺失。`pptx_selected_representation` 能力说明（`notices`）明确：选定 text 省略结构化页/段落/表格/图片引用元数据（含未信任 name/title/alt）、字段缓存来源目录及超链接目标/span，需要这些字段时不使用 `--to`。固定标记也可与源段落文字相同，不能由 raw text 反推页/图片来源或边界。省略元数据不等于正文已脱敏。
 
 文本最多 8 MiB，含页/图片标记和分隔符；JSON/完成报告最多 16 MiB，含最终换行。JSON 转义可使小于 8 MiB 的文本先触发报告上限；文件报告不嵌入正文，仍在发布前检查报告预算。完整解析/关系/图片元数据/解压/XML 预算照常执行，选择 text 不跳过这些检查。`capabilities.pptx_selected_output` 公布该输出合同，`formats.pptx_output_targets` 为 `["text"]`，不扩展通用 convert/verify 路线。
 

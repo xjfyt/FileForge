@@ -1,5 +1,7 @@
 # FileForge
 
+**能力入口：[当前能力总览与调用指南](docs/capabilities.md)** · [按格式查功能](docs/format-matrix.md) · [MiWork 替换对照](docs/miwork-coverage.md)。PPTX/PPT 导出整篇或选页 PNG/JPG 已支持，使用 `render`；存储内容转换使用 `convert`，两者目标格式范围不同。
+
 面向智能体和应用的独立 Rust 文件工具。FileForge 提供有界文件探测、Office/PDF 存储内容读取、结构转换和产物核对。`render` 通过本地引擎生成 Office/PDF 页图，`reformat` 执行显式文档转换。OCR、模型推理和线上接口由宿主负责。 [与 MiWork 的能力对照](docs/miwork-coverage.md)
 
 [![FileForge 产品能力全景：已实现子集、实验性能力与尚未实现的方向](docs/assets/images/01-fileforge-panorama-v2.png)](docs/assets/images/01-fileforge-panorama-v2.png)

@@ -1,5 +1,7 @@
 # FileForge 对 MiWork 文件处理能力的覆盖
 
+FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的 `capabilities` 为准。下文 MiWork 行为固定于所列源码基线；不能用其历史测试段落判断 FileForge 当前是否支持某功能。PPT/PPTX 整篇/选页导图、XLSX 可见表/A1 区域打印均已实现。
+
 审计日期 2026-11-10。MiWork 对照基线为本地相邻仓库提交 `9d1238acff1e7265552b7992cedf3bf47d708c01`，依据已注册工具、执行路由、格式读取器和宿主接线。云端部分记录客户端实现的请求与回执契约，本轮没有调用生产服务或上传样本。
 
 表中的「可承接」指同一类本地操作可用 FileForge 实现，仍需适配宿主的参数与回执。「部分」指仅覆盖明确列出的格式、输出或语义。「宿主」指产品权限、第三方服务或业务状态仍由 MiWork 负责。
@@ -61,7 +63,7 @@ Windows 实测使用 LibreOffice 25.8.7.2 和 Pandoc 3.2。对两份 DOC、一�
 
 另将 83 份真实 PDF 逐一尝试转换为仅保留文字的 DOCX。79 份通过输出结构和哈希验证，2 份有待 OCR 页，1 份存在无法解码的字形，1 份的 PDF 文本层含 Word XML 无法表示的 NUL 字符。合成 PDF 回归验证了 Markdown 链接、HTML 和反引号按原文进入 DOCX，无新增外部关系。混合页、无文本层和损坏文件均在发布前拒绝。
 
-Excel 渲染使用 1 份 XLS 和 4 份 XLSX，确认 60 张 PNG 与 5 张 JPG。打印页来自 LibreOffice Calc 的布局，精确选表/A1 打印仍需独立实现。
+Excel 渲染使用 1 份 XLS 和 4 份 XLSX，确认 60 张 PNG 与 5 张 JPG。打印页来自 LibreOffice Calc 的布局。当前已实现 XLSX 精确可见表/A1 区域打印；该条 Windows 历史统计未覆盖新增选择能力，后续合同与 macOS 实测见[渲染接入](integration-contract.md#二页图与-pdf-渲染)和[质量复测](quality-validation-20261110.md)。
 
 
 真实语料的已知对照是 138 件样本的存储读取。其中 133 件成功，3 件容器未识别，2 件临时文件被排除。Word/PPT 共 11 件有效样本，4 份 PPTX 共 50 张幻灯片，均约为 16:9 且无隐藏页。这批语料适合验证中文、表格和嵌入图像。隐藏页和 4:3 已用合成夹具覆盖，复杂图表仍需专门验收。 [存储读取证据](stored-text-extraction.md#九测试证据) · [PPTX 画质对照实验](../experiments/pptx-render-fidelity/README.md)

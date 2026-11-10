@@ -4,15 +4,21 @@
 
 ## 一、当前结构
 
+当前能力与命令入口统一见[能力总览](capabilities.md)。
+
 图示导航：[当前软件架构](01-visual-atlas.md#三当前软件架构)与[表格转换和字节核对](01-visual-atlas.md#四表格转换与字节核对)。图示是概念概览，本页与功能合同仍是具体行为的事实源。
 
 ```text
-crates/fileforge-cli   clap 参数解析、命令分发、stdout/stderr、退出码
+crates/fileforge-cli   clap、命令分发、报告与产物发布、render/reformat 外部进程编排
         |
-crates/fileforge-core 路径策略、前缀/容器探测、CSV/TSV、XLSX 与 DOCX 子集提取、单文件报告、只读规划、批量调度
+crates/fileforge-core 路径策略、探测、文档/表格存储读取与转换、原图导出、文本窗口/搜索、核对、可选图片处理
+        |
+crates/fileforge-mcp  可选只读 stdio 适配（从 CLI 启动，复用 core）
+
+demo/                 独立 Streamlit 体验界面，调用 CLI；不属于 Rust 库接口
 ```
 
-当前没有 GUI、网络监听服务、插件加载器、外部转换进程或持久化任务队列；可选 MCP stdio 适配器见下文。`fileforge-core` 不依赖 CLI，供后续调用方复用。当前处理路径不访问网络。
+`fileforge-core` 不依赖 CLI，进程内存储内容路径不访问网络或启动 Office 引擎。CLI 的 `render` / `reformat` 显式启动配置的外部程序，只接受受信输入；这不提供 OS 沙箱或断网保证。默认 Rust CLI 没有 GUI、网络监听 API、插件加载器或持久化任务队列。可选 MCP 为 stdio；独立 Demo 有仅监听本机的 Web 界面。不能把 core 的本地只读边界概括为“整个项目没有外部转换进程”。
 
 <a id="单文件探测流程"></a>
 
@@ -152,12 +158,12 @@ PPTX `--slides` 是完整解析之后的输出筛选：保留原 slide/picture �
 | `input.bytes_probed` | 探测累计读取量含 ZIP 重复区间：非 ZIP 最多 8192，ZIP 最多 4 MiB；提取为实际已读字节数（包括 I/O 失败前的数据），最多输入预算加 1 |
 | `input.sha256` / `input.bytes_hashed` | 仅可选 SHA-256 成功时出现；完整输入遍历的摘要与字节数，不包含探测读取量 |
 | `input.detected_format` | 格式名称、`unknown`，或未完成探测时的 null |
-| `input.evidence` | 探测非 ZIP 为 `prefix_only`，成功 ZIP 为 `zip_directory_and_local_headers`；提取成功为 `explicit_dialect_full_utf8_parse` |
+| `input.evidence` | 实际命令与读取器的证据；如 `prefix_only`、`zip_directory_and_local_headers` 或各格式子集解析标记 |
 | `outputs` | 普通探测、提取、规划与 stdout 转换为空；实验性文件转换仅已发布状态列出请求的目标路径 |
-| `engine` | 探测非 ZIP 为 `fileforge-prefix-probe`；成功 ZIP 为 `fileforge-container-probe`；提取为 `fileforge-delimited` |
-| `fidelity` | `not_applicable`，不声称保真度 |
-| `warnings` / `diagnostics` | `{code, message}` 数组 |
-| `losses` | 空数组，不代表执行过无损转换 |
+| `engine` | 实际执行的探测器、读取器或转换器身份，不固定为 CSV 提取器 |
+| `fidelity` | 命令的表示/保真声明；兼容省略时为 `lossy_partial_content`，不是完整还原 |
+| `notices` / `warnings` / `diagnostics` | 常规能力说明 / 实际风险 / 失败原因，均为 `{code, message}` 数组 |
+| `losses` | 解析或转换发生的已声明省略/变换；空数组也不能证明无损 |
 | `duration_ms` | 探测或提取耗时，毫秒；短任务可为 0 |
 | `exit_code` | 本项退出码 |
 | `requested_target` | 仅 plan 包含，原样记录目标字符串 |

@@ -1,5 +1,7 @@
 # 原始 Milestone A–D 验收清单
 
+本页是带提交基线的历史里程碑记录，不能据旧段落判断当前是否有 PDF 读取、PPT 导图或 MCP 工具。当前功能与依赖统一见[能力总览](capabilities.md)。
+
 ## 发布就绪近况：092cfdf（2026-11-06）
 
 源码基线为 [`092cfdfb656a9b6da7f59d6d8197a343fb745b73`](https://github.com/xjfyt/FileForge/commit/092cfdfb656a9b6da7f59d6d8197a343fb745b73)。这是实现与证据范围更新，**不是全量验收或发布声明**。以下旧摘要、日期、SHA、CI 链接及锚点保持原样，均属于各自历史基线；旧标题中的“当前”不指本节基线。
