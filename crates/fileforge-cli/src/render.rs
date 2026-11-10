@@ -1,13 +1,15 @@
 //! Explicit, operator-managed local rendering. This is not a sandbox.
 use clap::{Args, ValueEnum};
 use fileforge_core::{
-    cfb::Cfb, detect, legacy, sha256_bytes, standard_office_package, Error, Format, Policy,
+    cfb::Cfb, detect, inspect_with_options, legacy, sha256_bytes, standard_office_package, Error,
+    Format, InspectOptions, Policy,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Cursor, Read, Seek, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -17,6 +19,8 @@ const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PAGES: u32 = 256;
 const MAX_SIDE: u32 = 4096;
+const MAX_BATCH_PAGES: u32 = 8;
+const MAX_BATCH_PIXELS: u64 = 24 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Backend {
@@ -38,7 +42,7 @@ impl Backend {
 }
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
-pub(super) enum Target {
+enum Target {
     Png,
     Jpg,
     Pdf,
@@ -180,13 +184,58 @@ pub(super) fn artifact_file(path: &Path) -> Result<File, Error> {
     File::open(path).map_err(io_error)
 }
 
-pub(super) fn staged_input(
+fn staged_input(
     policy: &Policy,
     input: &Path,
     cap: u64,
     scratch: &Path,
 ) -> Result<(&'static str, PathBuf, String), Error> {
-    let bytes = read_bounded(policy.open(input)?, cap)?;
+    let mut source = policy.open(input)?;
+    let mut header = [0; 5];
+    let is_pdf = match source.read_exact(&mut header) {
+        Ok(()) => &header == b"%PDF-",
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => false,
+        Err(err) => return Err(io_error(err)),
+    };
+    source.rewind().map_err(io_error)?;
+    if is_pdf {
+        // PDF admission needs only the staged header and digest. Avoid holding
+        // an otherwise unused input-sized buffer while copying the snapshot.
+        let leaf = Path::new("input.pdf");
+        let path = scratch.join(leaf);
+        if source.metadata().map_err(io_error)?.len() > cap {
+            return Err(limit("File exceeds its byte budget"));
+        }
+        let mut snapshot = File::create_new(&path).map_err(io_error)?;
+        let copied = io::copy(&mut source.take(cap + 1), &mut snapshot).map_err(io_error)?;
+        drop(snapshot);
+        if copied > cap {
+            return Err(limit("File exceeds its byte budget"));
+        }
+        let report = inspect_with_options(
+            &Policy::new(scratch, cap)?,
+            leaf,
+            InspectOptions { sha256: true },
+        );
+        if let Some(diagnostic) = report.diagnostics.first() {
+            return Err(error(
+                "render_pdf_stage_failed",
+                &diagnostic.message,
+                report.exit_code,
+            ));
+        }
+        if report.input.detected_format != Some(Format::Pdf) {
+            return Err(bad_artifact(
+                "Staged PDF header differs from the input header",
+            ));
+        }
+        let digest = report
+            .input
+            .sha256
+            .ok_or_else(|| bad_artifact("Missing staged PDF digest"))?;
+        return Ok(("pdf", path, digest));
+    }
+    let bytes = read_bounded(source, cap)?;
     let path = scratch.join("input");
     let sha256 = sha256_bytes(&bytes);
     fs::write(&path, &bytes).map_err(io_error)?;
@@ -287,7 +336,7 @@ pub(super) fn executable(path: &Path, label: &str) -> Result<PathBuf, Error> {
     Ok(path.to_path_buf())
 }
 
-pub(super) fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
+fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
     executable(
         &bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         name,
@@ -432,12 +481,7 @@ fn libreoffice_command(
     Ok(())
 }
 
-pub(super) fn pdf_pages(
-    pdf: &Path,
-    info: &Path,
-    scratch: &Path,
-    deadline: Instant,
-) -> Result<u32, Error> {
+fn pdf_pages(pdf: &Path, info: &Path, scratch: &Path, deadline: Instant) -> Result<u32, Error> {
     let file = artifact_file(pdf)?;
     if file.metadata().map_err(io_error)?.len() > MAX_PDF_BYTES {
         return Err(limit("Intermediate PDF exceeds its byte budget"));
@@ -484,7 +528,7 @@ pub(super) fn pdf_pages(
     Ok(count)
 }
 
-pub(super) fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
+fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
     let Some(spec) = spec else {
         return Ok((1..=count).collect());
     };
@@ -509,7 +553,7 @@ pub(super) fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>,
     Ok(pages.into_iter().collect())
 }
 
-pub(super) fn png_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
+fn png_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
     let invalid_png = |_| bad_artifact("Invalid PNG image data");
     let mut reader = png::Decoder::new(Cursor::new(bytes))
         .read_info()
@@ -531,23 +575,7 @@ pub(super) fn png_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), 
     Ok((width, height))
 }
 
-pub(super) fn jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
-    let invalid_jpeg = || bad_artifact("Invalid JPEG header");
-    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
-        .set_strict_mode(true)
-        .set_max_width(max_side as usize)
-        .set_max_height(max_side as usize);
-    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
-    decoder.decode_headers().map_err(|_| invalid_jpeg())?;
-    let info = decoder.info().ok_or_else(invalid_jpeg)?;
-    let (width, height) = (u32::from(info.width), u32::from(info.height));
-    if width == 0 || height == 0 || width > max_side || height > max_side {
-        return Err(bad_artifact("JPEG dimensions exceed the requested bounds"));
-    }
-    Ok((width, height))
-}
-
-fn rendered_jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
+fn jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
     let evidence = fileforge_core::jpeg_structure::check(bytes).map_err(|err| {
         if err.exit_code == 4 {
             err
@@ -555,9 +583,9 @@ fn rendered_jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), E
             bad_artifact("Poppler returned an invalid or unsupported JPEG")
         }
     })?;
-    let dimensions = jpeg_dimensions(bytes, max_side)?;
-    if dimensions != (u32::from(evidence.width), u32::from(evidence.height)) {
-        return Err(bad_artifact("Inconsistent JPEG dimensions"));
+    let dimensions = (u32::from(evidence.width), u32::from(evidence.height));
+    if dimensions.0 > max_side || dimensions.1 > max_side {
+        return Err(bad_artifact("JPEG dimensions exceed the requested bounds"));
     }
     Ok(dimensions)
 }
@@ -583,11 +611,28 @@ pub(super) fn publish(
     })
 }
 
-pub(super) fn rasterize_page(
+fn raster_batches(pages: &[u32], max_side: u32) -> impl Iterator<Item = RangeInclusive<u32>> + '_ {
+    // Budget against square pages so changes in page size or rotation cannot
+    // raise the worst-case staging cost within a batch.
+    let page_pixels = u64::from(max_side).pow(2);
+    let batch_limit = (MAX_BATCH_PIXELS / page_pixels).min(u64::from(MAX_BATCH_PAGES)) as u32;
+    let mut pages = pages.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let first = pages.next()?;
+        let mut last = first;
+        while last - first + 1 < batch_limit && pages.peek() == Some(&(last + 1)) {
+            last += 1;
+            let _ = pages.next();
+        }
+        Some(first..=last)
+    })
+}
+
+fn rasterize_batch(
     rasterizer: &Path,
     pdf: &Path,
     prefix: &Path,
-    page: u32,
+    pages: &RangeInclusive<u32>,
     max_side: u32,
     target: Target,
     deadline: Instant,
@@ -605,16 +650,57 @@ pub(super) fn rasterize_page(
         }
         Target::Pdf => return Err(invalid("Page rasterization requires an image format")),
     }
+    if pages.start() == pages.end() {
+        command.arg("-singlefile");
+    }
     command
-        .args(["-singlefile", "-f"])
-        .arg(page.to_string())
+        .arg("-f")
+        .arg(pages.start().to_string())
         .arg("-l")
-        .arg(page.to_string())
+        .arg(pages.end().to_string())
         .arg("-scale-to")
         .arg(max_side.to_string())
         .arg(pdf)
         .arg(prefix);
     run_process(command, "pdftoppm", scratch, deadline, Stdio::null())
+}
+
+fn raster_outputs(
+    directory: &Path,
+    suffix: &str,
+    pages: &RangeInclusive<u32>,
+) -> Result<BTreeMap<u32, PathBuf>, Error> {
+    let invalid_output = || bad_artifact("Unexpected raster output filename or page number");
+    let extension = format!(".{suffix}");
+    let mut outputs = BTreeMap::new();
+    for entry in fs::read_dir(directory).map_err(io_error)? {
+        let entry = entry.map_err(io_error)?;
+        let name = entry.file_name();
+        let stem = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(&extension))
+            .ok_or_else(invalid_output)?;
+        let page = if pages.start() == pages.end() && stem == "page" {
+            *pages.start()
+        } else {
+            // Poppler pads to the document page-count width, not the width
+            // of this batch's last page.
+            stem.strip_prefix("page-")
+                .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|digits| digits.parse().ok())
+                .filter(|page| pages.contains(page))
+                .ok_or_else(invalid_output)?
+        };
+        if outputs.insert(page, entry.path()).is_some() {
+            return Err(invalid_output());
+        }
+    }
+    if outputs.len() != pages.clone().count() {
+        return Err(bad_artifact(
+            "Raster output is missing one or more selected pages",
+        ));
+    }
+    Ok(outputs)
 }
 
 pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
@@ -720,35 +806,45 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     let mut artifacts = Vec::new();
     if let Some(rasterizer) = rasterizer {
         let max_side = args.max_side.unwrap_or(1600);
+        // A Poppler PNG has bounded pixel data and only small format overhead.
+        // JPEG already has an 8 MiB structural admission limit.
+        let page_bytes = match args.to {
+            Target::Png => 4 * u64::from(max_side).pow(2) + 256 * 1024,
+            Target::Jpg => fileforge_core::embedded_image::MAX_IMAGE_BYTES as u64,
+            Target::Pdf => unreachable!("rasterizer selected for an image target"),
+        };
         let mut remaining = MAX_OUTPUT_BYTES;
-        let page_prefix = scratch.path().join("page");
+        let raster_dir = scratch.path().join("rasterized");
+        fs::create_dir(&raster_dir).map_err(io_error)?;
+        let page_prefix = raster_dir.join("page");
         let suffix = args.to.extension();
-        let image = page_prefix.with_extension(suffix);
-        for page in pages {
-            rasterize_page(
+        for batch in raster_batches(&pages, max_side) {
+            rasterize_batch(
                 &rasterizer,
                 &pdf,
                 &page_prefix,
-                page,
+                &batch,
                 max_side,
                 args.to,
                 deadline,
             )?;
-            let bytes = read_bounded(artifact_file(&image)?, remaining)?;
-            fs::remove_file(&image).map_err(io_error)?;
-            let dimensions = match args.to {
-                Target::Png => png_dimensions(&bytes, max_side)?,
-                Target::Jpg => rendered_jpeg_dimensions(&bytes, max_side)?,
-                Target::Pdf => unreachable!("rasterizer selected for an image target"),
-            };
-            remaining -= bytes.len() as u64;
-            artifacts.push(publish(
-                output.path(),
-                &format!("page-{page:04}.{suffix}"),
-                &bytes,
-                Some(page),
-                Some(dimensions),
-            )?);
+            for (page, image) in raster_outputs(&raster_dir, suffix, &batch)? {
+                let bytes = read_bounded(artifact_file(&image)?, remaining.min(page_bytes))?;
+                fs::remove_file(&image).map_err(io_error)?;
+                let dimensions = match args.to {
+                    Target::Png => png_dimensions(&bytes, max_side)?,
+                    Target::Jpg => jpeg_dimensions(&bytes, max_side)?,
+                    Target::Pdf => unreachable!("rasterizer selected for an image target"),
+                };
+                remaining -= bytes.len() as u64;
+                artifacts.push(publish(
+                    output.path(),
+                    &format!("page-{page:04}.{suffix}"),
+                    &bytes,
+                    Some(page),
+                    Some(dimensions),
+                )?);
+            }
         }
     } else {
         let bytes = read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?;
@@ -812,6 +908,69 @@ mod tests {
     }
 
     #[test]
+    fn raster_batches_preserve_gaps_and_bound_staging_pixels() {
+        let pages: Vec<_> = (1..=11).chain(14..=18).collect();
+        assert_eq!(
+            raster_batches(&pages, 1600).collect::<Vec<_>>(),
+            [1..=8, 9..=11, 14..=18]
+        );
+        assert_eq!(
+            raster_batches(&pages, 2048).collect::<Vec<_>>(),
+            [1..=6, 7..=11, 14..=18]
+        );
+        assert!(raster_batches(&pages, 4096).eq(pages.iter().map(|&page| page..=page)));
+    }
+
+    #[test]
+    fn raster_outputs_reject_missing_duplicate_and_extra_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |name: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, []).unwrap();
+            path
+        };
+        let collect = || raster_outputs(dir.path(), "png", &(9..=10));
+        let last = write("page-010.png");
+        assert!(collect().is_err());
+        let first = write("page-009.png");
+        assert_eq!(
+            collect().unwrap().into_iter().collect::<Vec<_>>(),
+            [(9, first), (10, last)]
+        );
+        let duplicate = write("page-9.png");
+        assert!(collect().is_err());
+        fs::remove_file(duplicate).unwrap();
+        write("page-011.png");
+        assert!(collect().is_err());
+
+        let single = tempfile::tempdir().unwrap();
+        let image = single.path().join("page.jpg");
+        fs::write(&image, []).unwrap();
+        assert_eq!(
+            raster_outputs(single.path(), "jpg", &(101..=101)).unwrap()[&101],
+            image
+        );
+    }
+
+    #[test]
+    fn stages_pdf_digest_from_the_bounded_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let policy = Policy::new(dir.path(), 1024).unwrap();
+        let input = Path::new("misleading.txt");
+        let pdf = b"%PDF-1.7\nStaged bytes for the input hash";
+        fs::write(dir.path().join(input), pdf).unwrap();
+        let (format, path, digest) =
+            staged_input(&policy, input, pdf.len() as u64, scratch.path()).unwrap();
+        assert_eq!(format, "pdf");
+        assert_eq!(path, scratch.path().join("input.pdf"));
+        assert_eq!(fs::read(path).unwrap(), pdf);
+        assert_eq!(digest, sha256_bytes(pdf));
+        let limit = staged_input(&policy, input, pdf.len() as u64 - 1, scratch.path()).unwrap_err();
+        assert_eq!(limit.code, "security_rejected");
+    }
+
+    #[test]
     fn profile_uri_encodes_whitespace_and_non_ascii() {
         #[cfg(windows)]
         let (path, expected) = (
@@ -861,16 +1020,13 @@ mod tests {
     }
 
     #[test]
-    fn jpeg_header_accepts_progressive_but_rendered_jpeg_checks_baseline() {
+    fn rendered_jpeg_checks_baseline_markers_and_dimensions() {
         let baseline = include_bytes!("../../fileforge-core/tests/fixtures/pillow-baseline-s0.jpg");
         let progressive =
             include_bytes!("../../fileforge-core/tests/fixtures/pillow-progressive-s0.jpg");
-        assert_eq!(
-            jpeg_dimensions(baseline, 4096).unwrap(),
-            rendered_jpeg_dimensions(baseline, 4096).unwrap()
-        );
-        assert!(jpeg_dimensions(progressive, 4096).is_ok());
-        assert!(jpeg_dimensions(progressive, 1).is_err());
-        assert!(rendered_jpeg_dimensions(progressive, 4096).is_err());
+        assert!(jpeg_dimensions(baseline, 4096).is_ok());
+        assert!(jpeg_dimensions(baseline, 1).is_err());
+        assert!(jpeg_dimensions(&baseline[..baseline.len() / 2], 4096).is_err());
+        assert!(jpeg_dimensions(progressive, 4096).is_err());
     }
 }

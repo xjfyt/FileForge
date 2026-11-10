@@ -22,7 +22,6 @@ serde_json.workspace = true
 clap.workspace = true
 tempfile = "3.14"
 png = "=0.18.1"
-zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
