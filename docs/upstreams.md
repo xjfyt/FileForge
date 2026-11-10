@@ -1,6 +1,6 @@
 # 上游选型审计
 
-审计日期：2026-11-04。范围：离线 Rust CLI 的文档内容提取与渲染候选。**当前 FileForge 没有接入下列引擎。** 本文是选型材料，不是全依赖许可证合规证明、兼容性认证或生产性能基准。
+初次审计于 2026-11-04，覆盖离线 Rust CLI 的文档内容提取与渲染候选。正文保留初次审计的版本口径，后续样本验证单独记录。本文是上游选型材料。
 
 <a id="证据口径"></a>
 
@@ -17,7 +17,7 @@
 
 | 上游 | 核查版本/来源 | 代码许可证 | 声明 MSRV | 适合的范围与结论 |
 | --- | --- | --- | --- | --- |
-| [WordCraft](https://github.com/storytold/wordcraft) | main manifest 0.15.0 | MIT OR Apache-2.0 | 1.95 | Word 风格完整应用；优先研究其解析、文本布局与导出组件，不整体依赖桌面应用。未构建/未验收。 |
+| [WordCraft](https://github.com/storytold/wordcraft) | 初审 main manifest 0.15.0，后续实测 Windows x64 0.17.0 | MIT OR Apache-2.0 | 1.95（初审） | 提供 DOC/DOCX 分页与 PDF、PNG 导出。真实语料表现及发行版选项见第七节。 |
 | [GridCraft](https://github.com/storytold/gridcraft) | main manifest 0.16.0 | MIT OR Apache-2.0 | 1.95 | 表格应用；公式与分页需单独测试，不能等同 Excel。未构建/未验收。 |
 | [DeckCraft](https://github.com/storytold/deckcraft) | main manifest 0.15.0 | MIT OR Apache-2.0 | 1.95 | 演示应用；母版、主题、占位符继承与字体是必要验收项。未构建/未验收。 |
 | [PdfCraft](https://github.com/storytold/pdfcraft) | main manifest 0.18.0 | MIT OR Apache-2.0 | 1.95 | PDF 读写、渲染应用；有 Hayro/lopdf 等本地 patch，不能假设直接使用上游同名版本行为相同。未构建/未验收。 |
@@ -33,7 +33,7 @@
 
 ## 三、集成与维护风险
 
-Storytold 四项目均为多 crate 应用 workspace，有 CLI、GUI 与共享库边界，但稳定独立库 API 尚未在此验证。WordCraft/DeckCraft 使用固定 git revision 的 craft-libs，并 patch Krilla；四项目还涉及 egui fork，PdfCraft 有 vendored Hayro/lopdf/render patch。把内部 crate 拆出来不等于只增加一个 crates.io 依赖。应锁定完整来源、测试 headless 构建，并排除应用更新检查/网络功能。上述清单可直接核实这些依赖；本审计没有执行这些仓库的软件。
+Storytold 四项目均为多 crate 应用 workspace，有 CLI、GUI 与共享库边界。WordCraft/DeckCraft 使用固定 git revision 的 craft-libs，并 patch Krilla。四项目还涉及 egui fork，PdfCraft 有 vendored Hayro/lopdf/render patch。直接引入内部 crate 需要锁定完整来源、验证 headless 构建与网络行为，并验证库 API 的稳定性。
 
 AnyDoc 与 office_oxide 有官方注册表包、语言绑定与版本化源码，可先做窄范围 adapter。AnyDoc 的清单包含 pdf-inspector；office_oxide 默认 features 为空，可避免 Python/WASM/mmap/parallel/default-password 等非必要特性。这仍不构成安全审计或“零依赖”证明。
 
@@ -89,3 +89,26 @@ OfficeCLI 所读清单的 repository 字段指向不同地址，与实际 RainLi
 不在 FileForge 的依赖图中。
 
 最终决策见 [ADR-0001](decisions/ADR-0001-dependency-selection.md)。
+
+## 七、WordCraft Windows 样本验证
+
+2026-11-10 在 Windows x64 解压 WordCraft 0.17.0 官方 portable zip，使用 `SHA256SUMS.txt` 核对压缩包后直接运行随包的 `wordcraft-cli.exe`。样本来自本地测试语料，含 2 个二进制 DOC 和 4 个 DOCX，路径覆盖中文和空格。对照用 WPS 12.1.0.28022 对暂存副本导出 PDF，两组均用 Poppler 26.07.0 以 120 DPI 生成 PNG。[WordCraft 0.17.0 发行包](https://github.com/storytold/wordcraft/releases/tag/v0.17.0)
+
+| 样本 | WordCraft 页数 | WPS 页数 |
+| --- | ---: | ---: |
+| DOC 1 | 3 | 3 |
+| DOC 2 | 4 | 4 |
+| DOCX 1 | 3 | 3 |
+| DOCX 2 | 10 | 8 |
+| DOCX 3 | 2 | 2 |
+| DOCX 4 | 2 | 2 |
+
+两组共生成 46 张 993×1404 的 PNG，均可解码且每页均有非白内容。页数一致的 5 个样本中，第 2 个 DOC 的逐页文本量也有差异。10 页与 8 页的 DOCX 中，经 Unicode NFKC 归一化并去空白的 PDF 文本完全相同，可见相同文本仍可产生不同分页。另有 3 个样本的中文提取字符数略有差异。这个对照只覆盖当前样本和本机字体环境，WPS 是版式参考。
+
+另用仓库中的 [DOCX 行内图片夹具](../crates/fileforge-core/tests/fixtures/python-docx-inline-pictures.docx) 检查图片是否进入页面。该夹具内嵌 2×1 红色 PNG。WordCraft 导出的单页 PDF 经 Poppler 以 120 DPI 转成 PNG 后可解码，页面中有 7,200 个纯红像素。
+
+通过 FileForge `render --backend wordcraft --max-side 1200` 重跑 6 个真实样本，共得到 24 张 849×1200 PNG。逐张解码，并核对 `manifest.json` 中的宽高、字节数和 SHA-256。额外覆盖中文输出目录、部分页选取、PDF 输出、重复页选取失败，以及上述行内图片夹具。同批样本通过 `--backend libreoffice` 和 LibreOffice 25.8.7.2 得到 23 张同尺寸 PNG。LibreOffice 对第 2 个 DOCX 输出 9 页，其余 5 个样本的页数与表中一致。
+
+发行版使用 `wordcraft-cli convert input.docx output.pdf`，也接受 `.doc` 源文件。把合成夹具的嵌入 PNG 换成不可解码字节后，0.17.0 仍以退出码 0 输出 PDF，光栅化后红色像素为 0。该版本的 `--strict` 会报未知选项。
+
+在 Windows x64 用 Rust 1.98.1 执行 `cargo build --locked -p wordcraft-cli`，验证了上游主分支固定提交 `2922fe566b575794f896077467cf92825ccba7c9`。该提交的 CLI 自报 `0.15.1`。直接执行 `convert --strict` 时，6 个真实样本仍导出 24 页，损坏嵌图和缺字的两份合成夹具均以退出码 3 拒绝生成 PDF，并在 stderr 给出对应的 JSON 诊断。FileForge 默认使用兼容 0.17.0 发行版的参数。[固定提交的 CLI 源码](https://github.com/storytold/wordcraft/blob/2922fe566b575794f896077467cf92825ccba7c9/apps/wordcraft-cli/src/main.rs)

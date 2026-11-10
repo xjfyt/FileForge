@@ -2,6 +2,8 @@
 
 以下“识别”仅表示前缀或有限容器元数据证据，绝不表示完整文件可打开、可转换或结构合法。扩展名不参与判断。
 
+页图和 PDF 导出由 `render` 提供，覆盖 Office、ODF、RTF 和已有 PDF。可编辑格式转换使用 `reformat`。 [渲染路线矩阵](integration-contract.md#二页图与-pdf-渲染)
+
 | 返回名称 | 当前识别依据 | 结构验证 | 转换输入/输出 | 备注 |
 | --- | --- | --- | --- | --- |
 | `png` | PNG 8 字节签名 | 无 | 无 / 无 | 不检查块、尺寸、像素 |
@@ -127,7 +129,7 @@ PPTX `--slides 1,3-5` 接受规范的一基页号/闭区间，拒绝重叠、重
 
 ## 八、实验性 MCP 暴露范围
 
-可选、默认关闭的 mcp feature 把 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract 暴露为四个 stdio 只读工具。MCP inspect 与本表探测范围相同，不验证完整格式；MCP plan 不执行转换，标签不表示支持路线。convert/verify/文件发布/媒体/PDF 渲染均未通过 MCP 暴露；不能把 CLI 能力矩阵直接当成 MCP 工具矩阵。extract 显式支持 text/csv/tsv/xlsx/docx/pptx；Office 每次请求须在打开文件前提供 `accept_stored_content:true`。它返回已存储内容子集，可能包含隐藏表/页、继承隐藏文字、过时缓存与私密链接元数据，不是可见文字、隐私过滤或提示注入净化。仅接受 input、format 和 accept_stored_content，不开放选表/区域/选页、图片/页眉页脚可选模式或目标表示。输入至多 `min(启动 max-bytes, 4 MiB)`，核心解压/结构预算继续生效，序列化报告限 128 KiB，超限不返回部分正文；无硬超时、进程内存限制或 OS 隔离。显式启动 root、协议/并发/会话预算和取消限制见[MCP 契约](mcp-stdio.md)，最终跨平台验收仍待补证。
+可选 `mcp` feature 提供九个只读工具。显式 `fileforge_extract` 支持 text/csv/tsv/xlsx/docx/pptx，`fileforge_document` 按内容识别 PDF、旧版 Office 等文档。两条路线的 Office 存储文本都须经调用方显式确认。MCP 报告上限为 128 KiB。外部引擎的 `render` 和 `reformat` 通过 CLI 使用。 [MCP 契约](mcp-stdio.md)
 
 `convert --format docx --to html` 与同路线 `verify` 已支持：严格正文子集的离线独立 HTML，保留段落与简单表格，源文字全部转义且不生成活动外链/嵌入；不恢复样式、编号或分页，不是 Office 视觉转换。HTML 16 MiB、JSON 32 MiB，仍受 DOCX 共同解析预算限制，详见[DOCX 转换契约](docx-extraction.md#docx--独立离线-html)。
 

@@ -5,8 +5,10 @@
 //! and everything else accumulates as characters. It is not a layout engine, so
 //! fonts, colours, tables, fields and embedded objects are reported as omitted
 //! rather than reproduced.
-use crate::textutil::{decode_escaped_bytes, normalize_lines};
+use crate::textutil::{cp1252, decode_escaped_bytes, normalize_lines};
 use crate::{Diagnostic, Error, Format, Policy, Report};
+use encoding_rs::Encoding;
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -121,17 +123,44 @@ fn break_word(word: &[u8]) -> Option<char> {
     })
 }
 
+fn ansi_encoding(code_page: i64) -> Option<&'static Encoding> {
+    Some(match code_page {
+        932 => encoding_rs::SHIFT_JIS,
+        936 => encoding_rs::GBK,
+        949 => encoding_rs::EUC_KR,
+        950 => encoding_rs::BIG5,
+        1250 => encoding_rs::WINDOWS_1250,
+        1251 => encoding_rs::WINDOWS_1251,
+        1252 => encoding_rs::WINDOWS_1252,
+        1253 => encoding_rs::WINDOWS_1253,
+        1254 => encoding_rs::WINDOWS_1254,
+        1255 => encoding_rs::WINDOWS_1255,
+        1256 => encoding_rs::WINDOWS_1256,
+        1257 => encoding_rs::WINDOWS_1257,
+        1258 => encoding_rs::WINDOWS_1258,
+        54936 => encoding_rs::GB18030,
+        65001 => encoding_rs::UTF_8,
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+struct TextSettings {
+    encoding: Option<&'static Encoding>,
+    /// Bytes to drop after a `\uN` escape, per `\ucN`.
+    uc: usize,
+}
+
 struct Parser {
-    depth: usize,
+    scopes: Vec<TextSettings>,
     /// Group depth at which a skipped destination started.
     skip_at: Option<usize>,
-    /// Characters to drop after a `\uN` escape, per `\ucN`.
-    uc: usize,
+    settings: TextSettings,
     pending_skip: usize,
     /// High half of a surrogate pair split across two `\uN` escapes.
     pending_high: Option<u16>,
-    /// Pending `\'hh` bytes, decoded as a run so UTF-8 sequences survive.
-    hex: Vec<u8>,
+    /// Escaped bytes and, with a declared encoding, adjacent literal bytes.
+    bytes: Vec<u8>,
     out: String,
     /// Characters already emitted, so the text budget is checked in O(1).
     chars: usize,
@@ -140,12 +169,15 @@ struct Parser {
 impl Parser {
     fn new() -> Self {
         Self {
-            depth: 0,
+            scopes: Vec::new(),
             skip_at: None,
-            uc: 1,
+            settings: TextSettings {
+                encoding: None,
+                uc: 1,
+            },
             pending_skip: 0,
             pending_high: None,
-            hex: Vec::new(),
+            bytes: Vec::new(),
             out: String::new(),
             chars: 0,
         }
@@ -156,14 +188,18 @@ impl Parser {
     }
 
     fn flush(&mut self) {
-        if self.hex.is_empty() {
+        if self.bytes.is_empty() {
             return;
         }
-        let decoded = decode_escaped_bytes(&self.hex);
-        self.hex.clear();
-        for c in decoded.chars() {
-            self.emit(c);
+        let decoded = match self.settings.encoding {
+            Some(encoding) => encoding.decode_without_bom_handling(&self.bytes).0,
+            None => Cow::Owned(decode_escaped_bytes(&self.bytes)),
+        };
+        for c in decoded.chars().take(MAX_TEXT_CHARS - self.chars) {
+            self.out.push(c);
+            self.chars += 1;
         }
+        self.bytes.clear();
     }
 
     fn emit(&mut self, c: char) {
@@ -183,30 +219,46 @@ impl Parser {
         self.emit(c);
     }
 
-    fn push_byte(&mut self, byte: u8) {
+    fn push_byte(&mut self, byte: u8) -> Result<(), Error> {
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
-            return;
+            return Ok(());
         }
-        if self.hex.len() < MAX_TEXT_CHARS {
-            self.hex.push(byte);
+        if self.bytes.len() == MAX_TEXT_CHARS {
+            return Err(budget());
+        }
+        self.bytes.push(byte);
+        Ok(())
+    }
+
+    fn push_literal_byte(&mut self, byte: u8) -> Result<(), Error> {
+        if self.settings.encoding.is_some() {
+            self.push_byte(byte)
+        } else {
+            self.push_char(cp1252(byte));
+            Ok(())
         }
     }
 
     fn open(&mut self) -> Result<(), Error> {
-        self.depth += 1;
-        if self.depth > MAX_GROUP_DEPTH {
+        if self.scopes.len() == MAX_GROUP_DEPTH {
             return Err(budget());
         }
+        self.flush();
+        self.pending_skip = 0;
+        self.scopes.push(self.settings);
         Ok(())
     }
 
     fn close(&mut self) {
         self.flush();
-        if self.skip_at == Some(self.depth) {
+        self.pending_skip = 0;
+        if self.skip_at == Some(self.scopes.len()) {
             self.skip_at = None;
         }
-        self.depth = self.depth.saturating_sub(1);
+        if let Some(previous) = self.scopes.pop() {
+            self.settings = previous;
+        }
     }
 
     fn word(&mut self, word: &[u8], parameter: Option<i64>) {
@@ -214,7 +266,7 @@ impl Parser {
             return;
         }
         if SKIP_DESTINATIONS.iter().any(|name| name.as_bytes() == word) {
-            self.skip_at = Some(self.depth);
+            self.skip_at = Some(self.scopes.len());
             return;
         }
         if let Some(c) = break_word(word) {
@@ -226,7 +278,11 @@ impl Parser {
             return;
         }
         match word {
-            b"uc" => self.uc = parameter.unwrap_or(1).clamp(0, 32) as usize,
+            b"ansicpg" => {
+                self.flush();
+                self.settings.encoding = parameter.and_then(ansi_encoding);
+            }
+            b"uc" => self.settings.uc = parameter.unwrap_or(1).clamp(0, 32) as usize,
             b"u" => {
                 // Negative values wrap into the UTF-16 range.
                 let raw = parameter.unwrap_or(0).clamp(-32768, 65535);
@@ -246,7 +302,7 @@ impl Parser {
                             + (u32::from(unit) - 0xdc00);
                         if let Some(character) = char::from_u32(combined) {
                             self.emit(character);
-                            self.pending_skip = self.uc;
+                            self.pending_skip = self.settings.uc;
                             return;
                         }
                     }
@@ -255,7 +311,7 @@ impl Parser {
                 }
                 if (0xd800..=0xdbff).contains(&u32::from(unit)) {
                     self.pending_high = Some(unit);
-                    self.pending_skip = self.uc;
+                    self.pending_skip = self.settings.uc;
                     return;
                 }
                 match char::from_u32(u32::from(unit)) {
@@ -265,7 +321,7 @@ impl Parser {
                 }
                 // The escape is followed by `uc` substitute characters that
                 // approximate the code point for readers without Unicode.
-                self.pending_skip = self.uc;
+                self.pending_skip = self.settings.uc;
             }
             _ => {}
         }
@@ -297,7 +353,7 @@ fn rtf_text(data: &[u8]) -> Result<String, Error> {
             b'\r' | b'\n' => i += 1,
             byte => {
                 if !parser.skipping() {
-                    parser.push_char(crate::textutil::cp1252(byte));
+                    parser.push_literal_byte(byte)?;
                 }
                 i += 1;
             }
@@ -309,7 +365,7 @@ fn rtf_text(data: &[u8]) -> Result<String, Error> {
         parser.emit('\u{fffd}');
     }
     parser.flush();
-    if parser.depth != 0 {
+    if !parser.scopes.is_empty() {
         return Err(invalid(
             "RTF group is not closed; the stream ends inside a brace",
         ));
@@ -358,7 +414,7 @@ fn control(data: &[u8], at: usize, parser: &mut Parser) -> Result<usize, Error> 
         if data.get(i) == Some(&b' ') {
             i += 1;
         }
-        if !parser.skipping() && word == b"bin" {
+        if word == b"bin" {
             // `\binN` is followed by N raw bytes that are never text.
             let count = parameter.unwrap_or(0).clamp(0, data.len() as i64) as usize;
             return Ok((i + count).min(data.len()));
@@ -371,23 +427,22 @@ fn control(data: &[u8], at: usize, parser: &mut Parser) -> Result<usize, Error> 
         let low = data.get(i + 2).and_then(|b| (*b as char).to_digit(16));
         if let (Some(high), Some(low)) = (high, low) {
             if !parser.skipping() {
-                parser.push_byte((high as u8) << 4 | low as u8);
+                parser.push_byte((high as u8) << 4 | low as u8)?;
             }
             return Ok(i + 3);
         }
         return Err(invalid("RTF hexadecimal escape is truncated"));
     }
     i += 1;
+    if parser.skipping() {
+        return Ok(i);
+    }
     match first {
-        b'\\' | b'{' | b'}' => parser.push_char(char::from(first)),
+        b'\\' | b'{' | b'}' => parser.push_literal_byte(first)?,
         b'~' => parser.push_char(' '),
         b'_' => parser.push_char('-'),
         b'-' => {}
-        b'*' => {
-            if !parser.skipping() {
-                parser.skip_at = Some(parser.depth);
-            }
-        }
+        b'*' => parser.skip_at = Some(parser.scopes.len()),
         b'\n' | b'\r' => parser.push_char('\n'),
         _ => {}
     }
@@ -503,6 +558,25 @@ mod tests {
     fn hexadecimal_escapes_decode_as_a_run() {
         assert_eq!(text("caf\\'e9"), "café");
         assert_eq!(text("\\'e4\\'b8\\'ad"), "中");
+    }
+
+    #[test]
+    fn declared_chinese_code_pages_decode_raw_and_escaped_bytes() {
+        assert_eq!(text(r"\ansicpg936 \'d6\'d0\'ce\'c4"), "中文");
+        assert_eq!(text(r"\ansicpg950 \'a4\'a4\'a4\'e5"), "中文");
+        assert_eq!(
+            rtf_text(b"{\\rtf1\\ansi\\ansicpg936 \\'d6\xd0\xce\\'c4}").unwrap(),
+            "中文"
+        );
+    }
+
+    #[test]
+    fn groups_restore_encoding_and_unicode_fallback_count() {
+        assert_eq!(
+            text(r"\ansicpg936 \'d6\'d0{\ansicpg950\uc2 \'a4\'e5\u22909\'a6\'6e}\u20320?\'ce\'c4"),
+            "中文好你文"
+        );
+        assert_eq!(text(r"\ansicpg936 \'d6"), "\u{fffd}");
     }
 
     #[test]

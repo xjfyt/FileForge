@@ -1,6 +1,7 @@
 //! Read-only, bounded foundation. Detection is not decoding or validation.
 pub mod cfb;
 mod container;
+pub use container::standard_office_package;
 pub mod delimited;
 pub mod delimited_markdown;
 pub mod delimited_table;

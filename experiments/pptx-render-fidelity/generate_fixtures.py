@@ -84,7 +84,9 @@ def generate(out):
         ['Validate timing in actual PowerPoint slideshow; capture before first click with application/build/font provenance.',
          'Ordinary PDF print/export is not proof of first animation frame. No baseline currently exists.'],True)
     manifest={'schema_version':1,'scope':'original synthetic fixtures only; no rendering performed','cases':cases}
-    (out/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')
+    (out/'manifest.json').write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8'
+    )
     return manifest
 
 if __name__=='__main__':

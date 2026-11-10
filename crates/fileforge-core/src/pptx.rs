@@ -36,7 +36,7 @@ const P: &str = "http://schemas.openxmlformats.org/presentationml/2006/main";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
-const MAIN_TYPE: &str =
+pub(crate) const MAIN_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml";
 const LAYOUT_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml";

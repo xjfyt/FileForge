@@ -1,9 +1,8 @@
 # PPTX render fidelity regression experiment
 
-**Tests and original synthetic fixtures, not a renderer or a production acceptance
-certificate.** This isolated directory does not change FileForge CLI, MCP, PDF
-inspection or CI. No DeckCraft/WordCraft or new LibreOffice execution occurs.
-No engine is downloaded, installed, launched or selected by this experiment.
+The evaluator checks synthetic fixtures and output from a renderer selected
+and run by the caller. See the Windows DeckCraft run below for a separate
+engine evaluation.
 
 ## 一、What is now testable
 
@@ -118,9 +117,8 @@ rendered at **96 DPI**, add `--candidate-format png`. Multi-page PNG sets and
 non-96-DPI normalization are intentionally not implemented.
 
 For the four additional cases, use `fixtures/additional/manifest.json` and the
-matching case/source hash after an authorized rendering run. Until an independent
-reference is captured, even correct structural/text checks return incomplete.
-No actual renders of those new fixtures were produced in this increment.
+matching case/source hash after a rendering run. Until an independent reference
+is captured, even correct structural/text checks return incomplete.
 
 ## 四、Animation first frame is a separate requirement
 
@@ -141,7 +139,7 @@ artifacts. The explicit CLI flag is an acknowledgment, not a sandbox. PyMuPDF/Pi
 parse in-process; file/page/pixel limits do not bound all internal parser work.
 There are **no hard CPU, wall-clock or peak-memory limits** on the in-process
 PyMuPDF observer. Never process untrusted PDFs or expose this as a service.
-No untrusted or user documents were processed. Observed caps are 16 MiB per file,
+The evaluator runs only on synthetic artifacts. Observed caps are 16 MiB per file,
 4 MiB source PPTX, 1 MiB manifest, 16 PDF pages, 16 million pixels per page and
 32 million pixels total per document, and 1 MiB UTF-8 extracted text per page.
 Candidate and reference images may coexist. Boundary tests lower observer limits
@@ -171,7 +169,58 @@ headless/profile separation is a sandbox. See
 [render ADR](../../docs/decisions/ADR-0003-pptx-rendering.md) and
 [existing sandbox experiment](../linux-sandbox/README.md).
 
-## 六、Primary technical references
+## 六、DeckCraft on Windows, 2026-11-10
+
+This run used the signed x64 CLI from the official [DeckCraft v0.17.0 release](https://github.com/storytold/deckcraft/releases/tag/v0.17.0)
+at `fc51f46c83067da0f0425204fb8a2e5270e114be`. The portable ZIP was verified against
+the release's `SHA256SUMS.txt` and extracted to a temporary directory. The ZIP
+SHA-256 was `53f1fd1bd669c9f3fc6ecb704a749b679325b5ea27f7e86e7a51bafe9ff768d3`.
+The CLI reported `0.17.0`, had a valid Windows Authenticode signature and SHA-256
+`ac01133a31e0e619f0b079b8b6b995757ba8ce68d7080e35011cb3c63a4b6f52`.
+The run used the machine's installed fonts. User files stayed in the local
+sample directory and conversion outputs stayed in the temporary directory.
+
+```powershell
+deckcraft-cli render input.pptx --all --scale 1.3333333333333333 output-folder
+deckcraft-cli convert input.pptx output.pdf
+```
+
+- Five synthetic PPTX inputs each exported one 720 × 540 pt PDF page and one
+  960 × 720 PNG at 96 DPI. The inherited-layout PDF passed the automated checks
+  against the existing LibreOffice baseline with mean RGB difference `0.01122`
+  and changed-pixel fraction `0.01695`. The PNG passed the pixel thresholds and
+  stayed `incomplete` under the evaluator's manual text check. Inspection showed
+  the inherited title and body, readable Chinese with different glyph styling
+  from the reference, the green-only image crop and the expected 3 × 3 table.
+  The static animation export displayed the green shape. First-click playback
+  still lacks an independent reference.
+- Four local real PPTX inputs exported 12, 10, 8 and 20 pages to both PNG and
+  PDF. All 50 pages matched the presentation's `sldIdLst` counts. One deck used
+  generated slide part names such as `slide1_expanded1.xml`, so counting only
+  `slideN.xml` would miss pages. PNG geometry was 1280 × 720 for all four decks.
+  The old binary `.ppt` sample was rejected by both DeckCraft commands.
+- In a separate two-slide synthetic check, the slide list was reordered and
+  one slide marked hidden. `render --all` emitted two PNGs. `convert` emitted
+  a PDF with one page containing the visible slide. FileForge's LibreOffice
+  backend exported both slides in presentation order with `ExportHiddenSlides`
+  enabled. DeckCraft's single-slide `--slide` argument takes a zero-based index,
+  while its filenames from `--all` start at `slide-01.png`. FileForge reports
+  page numbers from the exported PDF.
+
+The LibreOffice comparison is limited to the synthetic inherited-layout
+reference for the automated regression gate. For the real samples, FileForge
+also ran both `render --backend deckcraft` and `render --backend libreoffice`
+with Poppler and a 1280 px longest edge. DeckCraft produced 50 PNGs for the
+four PPTX inputs. LibreOffice produced those 50 pages and 20 more for the binary
+PPT. Visual spot checks showed the same
+template title masking and slide-edge clipping in both engines on the
+affected pages. The engines differed in Chinese and Latin spacing, small
+shadow effects and some gradients. In the two decks with a 959.976 × 540 pt
+slide, Poppler emitted 1280 × 721 images for both backends, while DeckCraft's
+direct PNG export rounded to 1280 × 720. These comparisons use LibreOffice
+25.8.7.2. Microsoft PowerPoint fidelity remains unverified.
+
+## 七、Primary technical references
 
 - [Microsoft slide-size semantics](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.presentation.slidesize?view=openxml-3.0.1)
 - [Microsoft PresentationML set behavior](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.presentation.setbehavior?view=openxml-2.20.0)

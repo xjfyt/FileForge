@@ -10,6 +10,7 @@
 //! read, and nothing is rendered. Encrypted documents are rejected.
 use crate::textutil::{cp1252, normalize_lines};
 use crate::{cfb::Cfb, Diagnostic, Error, Format, Policy, Report};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -395,6 +396,53 @@ fn read_sst(segments: Vec<&[u8]>) -> Result<Vec<String>, Error> {
     Ok(strings)
 }
 
+type CellAddress = (u32, u16, u32); // sheet, row, column
+
+struct FormulaString<'a> {
+    cell: CellAddress,
+    segments: Vec<&'a [u8]>,
+}
+
+impl FormulaString<'_> {
+    fn into_cell(self) -> Result<(u32, u16, u32, String), Error> {
+        let malformed = || invalid("Malformed BIFF8 formula string cache");
+        let [low, high, flags] = *self.segments[0].first_chunk::<3>().ok_or_else(malformed)?;
+        let count = u16::from_le_bytes([low, high]) as usize;
+        if count > 32_767 {
+            return Err(malformed());
+        }
+        let mut units = Vec::with_capacity(count);
+        for (index, segment) in self.segments.into_iter().enumerate() {
+            let (flags, chars) = if index == 0 {
+                (flags, &segment[3..])
+            } else {
+                // CONTINUE records restart the width flag for string data.
+                let (&flags, chars) = segment.split_first().ok_or_else(malformed)?;
+                (flags, chars)
+            };
+            let width = if flags & 1 == 0 { 1 } else { 2 };
+            if chars.len() % width != 0 || chars.len() / width > count - units.len() {
+                return Err(malformed());
+            }
+            if width == 1 {
+                // Compressed BIFF8 Unicode stores just the low byte of each unit.
+                units.extend(chars.iter().copied().map(u16::from));
+            } else {
+                units.extend(
+                    chars
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]])),
+                );
+            }
+        }
+        if units.len() != count {
+            return Err(malformed());
+        }
+        let (sheet, row, col) = self.cell;
+        Ok((sheet, row, col, String::from_utf16_lossy(&units)))
+    }
+}
+
 fn rk_value(rk: u32) -> f64 {
     let value = if rk & 0x02 != 0 {
         f64::from((rk as i32) >> 2)
@@ -431,13 +479,15 @@ fn format_number(value: f64) -> String {
 fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
     let mut strings: Vec<String> = Vec::new();
     let mut sheet_names: Vec<String> = Vec::new();
-    let mut sheet_offsets: Vec<u32> = Vec::new();
+    let mut sheet_offsets = HashMap::new();
+    let mut sheet_stack = Vec::new();
     let mut cells: Vec<(u32, u16, u32, String)> = Vec::new(); // sheet, row, col, value
-    let mut current_sheet = 0u32;
     let mut records = 0usize;
     let mut at = 0usize;
     // SST and its CONTINUE records arrive as a run, so collect them together.
     let mut pending_sst: Option<Vec<&[u8]>> = None;
+    let mut pending_formula: Option<CellAddress> = None;
+    let mut pending_string: Option<FormulaString<'_>> = None;
 
     while at + 4 <= workbook.len() {
         records += 1;
@@ -462,12 +512,36 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
             if let Some(segments) = pending_sst.as_mut() {
                 segments.push(body);
             }
+            if let Some(string) = pending_string.as_mut() {
+                if body.len() < 2 || string.segments.len() >= 32_768 {
+                    return Err(invalid("Malformed BIFF8 formula string continuation"));
+                }
+                string.segments.push(body);
+            }
+            pending_formula = None;
             at = end;
             continue;
         }
         if let Some(segments) = pending_sst.take() {
             strings = read_sst(segments)?;
         }
+        if let Some(string) = pending_string.take() {
+            cells.push(string.into_cell()?);
+        }
+        if !matches!(id, 0x0207 | 0x0221 | 0x0236 | 0x04bc) {
+            // A cache belongs only to the adjacent formula. Array, Table and
+            // ShrFmla descriptors may intervene within that formula record run.
+            pending_formula = None;
+        }
+
+        let current_sheet = sheet_stack.last().copied().flatten().unwrap_or({
+            // A workbook without BOUNDSHEET records keeps the legacy Sheet1 fallback.
+            if sheet_names.is_empty() {
+                0
+            } else {
+                u32::MAX
+            }
+        });
 
         match id {
             0x0809 => {
@@ -480,15 +554,16 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                         ));
                     }
                 }
-                if !sheet_offsets.is_empty() {
-                    current_sheet = sheet_offsets.len() as u32 - 1;
-                }
+                sheet_stack.push(sheet_offsets.get(&(at as u32)).copied());
             }
-            0x000a => {}
+            0x000a => {
+                sheet_stack.pop();
+            }
             0x002f => return Err(encrypted()),
             0x0085 => {
                 if body.len() >= 6 {
-                    sheet_offsets.push(u32::from_le_bytes([body[0], body[1], body[2], body[3]]));
+                    let offset = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                    sheet_offsets.insert(offset, sheet_names.len() as u32);
                     sheet_names.push(sheet_name(body));
                 }
             }
@@ -568,6 +643,14 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                     }
                 }
             }
+            0x0207 => {
+                if let Some(cell) = pending_formula.take() {
+                    pending_string = Some(FormulaString {
+                        cell,
+                        segments: vec![body],
+                    });
+                }
+            }
             0x0006 => {
                 // FORMULA: the cached result is the only value available; the
                 // expression itself is never evaluated.
@@ -577,7 +660,10 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                     let result = &body[6..14];
                     let text = if result[6] == 0xff && result[7] == 0xff {
                         match result[0] {
-                            0 => None, // string result lives in a following STRING record
+                            0 => {
+                                pending_formula = Some((current_sheet, row, u32::from(col)));
+                                None
+                            }
                             1 => Some(if result[2] != 0 { "TRUE" } else { "FALSE" }.to_owned()),
                             2 => Some("#ERROR".to_owned()),
                             _ => None,
@@ -597,6 +683,9 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
             _ => {}
         }
         at = end;
+    }
+    if let Some(string) = pending_string {
+        cells.push(string.into_cell()?);
     }
     if sheet_names.is_empty() {
         sheet_names.push("Sheet1".into());
@@ -942,6 +1031,64 @@ pub(crate) fn extract_opened(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn biff_record(out: &mut Vec<u8>, id: u16, body: &[u8]) {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend_from_slice(body);
+    }
+
+    fn biff_string_formula(out: &mut Vec<u8>) {
+        let mut formula = [0; 22];
+        formula[12..14].fill(0xff);
+        biff_record(out, 0x0006, &formula);
+    }
+
+    #[test]
+    fn xls_formula_strings_follow_their_worksheet_offsets() {
+        let bof = &[0, 6, 16, 0];
+        let mut workbook = Vec::new();
+        biff_record(&mut workbook, 0x0809, &[0, 6, 5, 0]);
+        biff_record(&mut workbook, 0x0085, b"\0\0\0\0\0\0\x03\0One");
+        biff_record(&mut workbook, 0x0085, b"\0\0\0\0\0\0\x03\0Two");
+        biff_record(&mut workbook, 0x000a, &[]);
+        let first_offset = workbook.len() as u32;
+        workbook[12..16].copy_from_slice(&first_offset.to_le_bytes());
+        biff_record(&mut workbook, 0x0809, bof);
+        biff_string_formula(&mut workbook);
+        biff_record(&mut workbook, 0x04bc, &[]); // Shared formula descriptor.
+        biff_record(&mut workbook, 0x0207, &[5, 0, 0, b'A']);
+        let mut wide = vec![1];
+        wide.extend(utf16("中😀"));
+        biff_record(&mut workbook, 0x003c, &wide);
+        biff_record(&mut workbook, 0x003c, &[0, b'B']);
+        biff_record(&mut workbook, 0x000a, &[]);
+        let second_offset = workbook.len() as u32;
+        workbook[27..31].copy_from_slice(&second_offset.to_le_bytes());
+        biff_record(&mut workbook, 0x0809, bof);
+        biff_string_formula(&mut workbook);
+        biff_record(&mut workbook, 0x0207, b"\x06\0\0second");
+        biff_record(&mut workbook, 0x000a, &[]);
+
+        let sections = xls_text(&workbook).unwrap();
+        assert_eq!(sections[0].name, "One");
+        assert_eq!(sections[0].text, "A中😀B\n");
+        assert_eq!(sections[1].name, "Two");
+        assert_eq!(sections[1].text, "second\n");
+    }
+
+    #[test]
+    fn xls_formula_cache_is_rejected_when_truncated_and_ignored_when_unrelated() {
+        let mut workbook = Vec::new();
+        biff_string_formula(&mut workbook);
+        biff_record(&mut workbook, 0x000a, &[]);
+        biff_record(&mut workbook, 0x0207, b"\x02\0\0x");
+        assert_eq!(xls_text(&workbook).unwrap()[0].text, "");
+
+        biff_string_formula(&mut workbook);
+        biff_record(&mut workbook, 0x0207, b"\x02\0\0x");
+        assert_eq!(xls_text(&workbook).unwrap_err().code, "invalid_legacy");
+    }
 
     #[test]
     fn rk_values_decode_both_encodings() {

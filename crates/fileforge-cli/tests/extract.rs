@@ -88,6 +88,56 @@ fn explicit_dialect_and_safe_text_stdout() {
         .unwrap()
         .contains("\\u001b"));
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn csv_cli_accepts_an_explicit_windows_encoding_and_separator() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("table.csv"),
+        b"kind;value\r\n\xd6\xd0\xce\xc4;\"a;b\"",
+    )
+    .unwrap();
+    let output = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "table.csv",
+            "--format",
+            "csv",
+            "--encoding",
+            "gbk",
+            "--delimiter",
+            "semicolon",
+        ],
+    );
+    assert!(output.status.success());
+    let report = json(&output);
+    assert_eq!(
+        report["table"]["rows"],
+        serde_json::json!([["kind", "value"], ["中文", "a;b"]])
+    );
+    assert_eq!(report["table"]["encoding"], "gbk");
+    assert_eq!(report["table"]["delimiter"], "semicolon");
+    let wrong_route = run(
+        dir.path(),
+        &[
+            "--json",
+            "extract",
+            "missing.pdf",
+            "--format",
+            "pdf",
+            "--encoding",
+            "gbk",
+        ],
+    );
+    assert_eq!(wrong_route.status.code(), Some(2));
+    assert_eq!(
+        json(&wrong_route)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
+}
 #[cfg(any(unix, windows))]
 #[test]
 fn serialized_output_budget_is_all_or_error() {

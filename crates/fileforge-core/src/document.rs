@@ -19,6 +19,8 @@ use std::path::Path;
 use std::time::Instant;
 
 pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+/// Cap the tab-expanded XLSX representation before allocating it.
+pub const MAX_WORKBOOK_TEXT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 pub struct DocumentText {
@@ -35,7 +37,7 @@ pub struct DocumentText {
     pub sections: Vec<Section>,
     /// Page count, PDF only.
     pub pages: Option<u32>,
-    /// True when a PDF page carries no text layer and would need OCR elsewhere.
+    /// True when all PDF pages lack text; mixed PDFs use pages_needing_ocr.
     pub needs_ocr: bool,
     /// `text_based`, `scanned` or `mixed`, PDF only.
     pub pdf_type: Option<String>,
@@ -46,6 +48,7 @@ pub struct DocumentText {
     pub input: Input,
     pub diagnostics: Vec<Diagnostic>,
     pub warnings: Vec<Diagnostic>,
+    pub losses: Vec<Diagnostic>,
     pub duration_ms: u128,
     pub exit_code: u8,
 }
@@ -94,6 +97,7 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         input: probe,
         diagnostics: report.diagnostics.clone(),
         warnings: report.warnings.clone(),
+        losses: report.losses.clone(),
         duration_ms: start.elapsed().as_millis(),
         exit_code: report.exit_code,
     }
@@ -131,6 +135,7 @@ fn rejected(
         input: probe,
         diagnostics: vec![Diagnostic { code, message }],
         warnings: Vec::new(),
+        losses: Vec::new(),
         duration_ms: start.elapsed().as_millis(),
         exit_code,
     }
@@ -217,30 +222,23 @@ fn cells(policy: &Policy, path: &Path, probe: Input, start: Instant) -> Document
     let mut parts = Parts::stored("stored_cell_values", "xlsx", String::new());
     if let Some(workbook) = &result.workbook {
         for sheet in &workbook.sheets {
-            let mut rows: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
-            for cell in &sheet.cells {
-                let text = cell.value.as_ref().map(cell_text).unwrap_or_default();
-                let index = cell.column.saturating_sub(1) as usize;
-                let row = rows.entry(cell.row).or_default();
-                if row.len() <= index {
-                    row.resize(index + 1, String::new());
-                }
-                row[index] = text;
-            }
-            let text = rows
-                .values()
-                .map(|row| {
-                    let mut line = row.join("\t");
-                    while line.ends_with('\t') {
-                        line.pop();
-                    }
-                    line
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            parts
-                .text
-                .push_str(&format!("## {}\n{}\n", sheet.name, text));
+            let heading = format!("## {}\n", sheet.name);
+            let cap = MAX_WORKBOOK_TEXT_BYTES.saturating_sub(parts.text.len());
+            let Some(text) = cap
+                .checked_sub(heading.len() + 1)
+                .and_then(|remaining| sheet_text(&sheet.cells, remaining))
+            else {
+                return rejected(
+                    probe,
+                    "workbook_text_limit".into(),
+                    "Expanded workbook text exceeds its byte budget. Use extract with an explicit sheet or range for sparse cells.".into(),
+                    4,
+                    start,
+                );
+            };
+            parts.text.push_str(&heading);
+            parts.text.push_str(&text);
+            parts.text.push('\n');
             parts.sections.push(Section {
                 name: sheet.name.clone(),
                 text,
@@ -251,13 +249,51 @@ fn cells(policy: &Policy, path: &Path, probe: Input, start: Instant) -> Document
     assemble(probe, &result.report, parts, start)
 }
 
-fn cell_text(value: &xlsx::Value) -> String {
+fn sheet_text(cells: &[xlsx::Cell], cap: usize) -> Option<String> {
+    let mut text = String::new();
+    let mut row = None;
+    let mut column = 1;
+    // The XLSX reader returns sparse cells in row/column order.
+    for cell in cells {
+        if row != Some(cell.row) {
+            if row.is_some() {
+                while text.ends_with('\t') {
+                    text.pop();
+                }
+                if text.len() == cap {
+                    return None;
+                }
+                text.push('\n');
+            }
+            row = Some(cell.row);
+            column = 1;
+        }
+        let value = cell.value.as_ref().map(cell_text).unwrap_or_default();
+        if value.is_empty() {
+            continue;
+        }
+        let tabs = (cell.column - column) as usize;
+        if text.len() + tabs + value.len() > cap {
+            return None;
+        }
+        text.extend(std::iter::repeat_n('\t', tabs));
+        text.push_str(value);
+        column = cell.column;
+    }
+    while text.ends_with('\t') {
+        text.pop();
+    }
+    Some(text)
+}
+
+fn cell_text(value: &xlsx::Value) -> &str {
     match value {
         xlsx::Value::String(text)
         | xlsx::Value::Number(text)
         | xlsx::Value::Error(text)
-        | xlsx::Value::Date(text) => text.clone(),
-        xlsx::Value::Boolean(flag) => flag.to_string(),
+        | xlsx::Value::Date(text) => text,
+        xlsx::Value::Boolean(true) => "true",
+        xlsx::Value::Boolean(false) => "false",
     }
 }
 
@@ -390,4 +426,34 @@ pub fn extract_delimited(
     let probe = crate::inspect(policy, path);
     let input = probe.input;
     delimited_text(policy, path, input, start, format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(row: u32, column: u32, value: Option<&str>) -> xlsx::Cell {
+        xlsx::Cell {
+            row,
+            column,
+            style_index: None,
+            formula: None,
+            formula_metadata: None,
+            value: value.map(|value| xlsx::Value::String(value.into())),
+        }
+    }
+
+    #[test]
+    fn sparse_workbook_text_retains_columns_and_rejects_expansion() {
+        let cells = [
+            cell(1, 3, Some("a")),
+            cell(1, 4, Some("b")),
+            cell(2, 8, None),
+            cell(9, 1, Some("c")),
+        ];
+        assert_eq!(sheet_text(&cells, 9).as_deref(), Some("\t\ta\tb\n\nc"));
+        let wide = [cell(1, 16_384, Some("value"))];
+        assert_eq!(sheet_text(&wide, 16_387), None);
+        assert_eq!(sheet_text(&wide, 16_388).unwrap().len(), 16_388);
+    }
 }

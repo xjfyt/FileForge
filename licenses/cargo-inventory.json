@@ -2,6 +2,27 @@
   "schema": 1,
   "packages": [
     {
+      "name": "adler2",
+      "version": "2.0.1",
+      "license": "0BSD OR MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
+      "files": {
+        "LICENSE-0BSD": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17",
+        "LICENSE-APACHE": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      },
+      "inline_notices": {
+        "README.md": {
+          "sha256": "cd955d5d6a49161e6f7a04df4a5963581b66ed43fd5096b2dedca8e295efe4f9",
+          "lines": [
+            1,
+            3
+          ]
+        }
+      }
+    },
+    {
       "name": "android_system_properties",
       "version": "0.1.6",
       "license": "MIT OR Apache-2.0",
@@ -741,6 +762,33 @@
       }
     },
     {
+      "name": "encoding_rs",
+      "version": "0.8.35",
+      "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "75030f3c4f45dafd7586dd6780965a8c7e8e285a5ecb86713e63a79c5b2766f3",
+      "files": {
+        "COPYRIGHT": "11789f45bb180841cd362a5eee6789c68ddb573a11105e30768c308a6add0190",
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "3fa4ca83dcc9237839b1bdeb2e6d16bdfb5ec0c5ce42b24694d8bbf0dcbef72c",
+        "LICENSE-WHATWG": "838118388fe5c2e7f1dbbaeed13e1c7f3ebf88be91319c7c1d77c18e987d1a50"
+      },
+      "inline_notices": {
+        "src/data.rs": {
+          "sha256": "b93f34025fe5c6a85b4b9f0037bf58961352bf19c83f91b09b35eb8495625eec",
+          "lines": [1, 39]
+        },
+        "src/gb18030_2022.rs": {
+          "sha256": "3c2e06492c5e00fcd39515e4af4c560d8cee5c31e7a7e388db682bc9ee33ee32",
+          "lines": [1, 26]
+        },
+        "src/lib.rs": {
+          "sha256": "c4d9fa1c43105e2310122f1b9197125032e607fe6f79bc22769b340de76e2430",
+          "lines": [1, 39]
+        }
+      }
+    },
+    {
       "name": "equivalent",
       "version": "1.0.3",
       "license": "Apache-2.0 OR MIT",
@@ -801,6 +849,17 @@
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "fdeflate",
+      "version": "0.3.7",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c",
+      "files": {
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3"
       }
     },
     {
@@ -1153,6 +1212,57 @@
       }
     },
     {
+      "name": "miniz_oxide",
+      "version": "0.8.9",
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316",
+      "files": {
+        "LICENSE": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
+        "LICENSE-APACHE.md": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+        "LICENSE-ZLIB.md": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
+      },
+      "inline_notices": {
+        "src/inflate/core.rs": {
+          "sha256": "59611659879c2b2bd70f840565fe618602a64650901b20ee7246a7aea8491d08",
+          "lines": [
+            2187,
+            2188
+          ]
+        }
+      }
+    },
+    {
+      "name": "miniz_oxide",
+      "version": "0.9.1",
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c",
+      "files": {
+        "LICENSE": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b",
+        "LICENSE-APACHE.md": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT.md": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d",
+        "LICENSE-ZLIB.md": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
+      },
+      "inline_notices": {
+        "src/deflate/stored.rs": {
+          "sha256": "581385d31c42f1a2f6761be5b889f016f9edf3048b6ca66a1c3ff7762c75d6ac",
+          "lines": [
+            32,
+            33
+          ]
+        },
+        "src/inflate/core.rs": {
+          "sha256": "41a52ea2145885701df41e77b4427aecfa0669971bbc7abb7c90bfe2cfe9fd74",
+          "lines": [
+            2250,
+            2251
+          ]
+        }
+      }
+    },
+    {
       "name": "num-traits",
       "version": "0.2.19",
       "license": "MIT OR Apache-2.0",
@@ -1215,6 +1325,55 @@
         "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
       }
+    },
+    {
+      "name": "png",
+      "version": "0.18.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "60769b8b31b2a9f263dae2776c37b1b28ae246943cf719eb6946a1db05128a61",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652"
+      },
+      "inline_notices": {
+        "README.md": {
+          "sha256": "2a69e61783cf6433b712acfe5b32ba1c539f947ccd00b1c07312d5eec3445b46",
+          "lines": [
+            19,
+            32
+          ]
+        },
+        "src/filter/mod.rs": {
+          "sha256": "0078abe0ea3d654429c393fa08fbd841be232d321a2eceb14938749c16bd31b3",
+          "lines": [
+            550,
+            551
+          ]
+        },
+        "src/filter/paeth.rs": {
+          "sha256": "ffb4bd183b313e15f2be44f247b5bb1596a02d1fc46ca6c9f2e09ce250e59bf5",
+          "lines": [
+            35,
+            36
+          ]
+        },
+        "src/filter/simd.rs": {
+          "sha256": "0828b91a13ef4178247920de7ba7097dab89c3786ababb8d9cecf2ea499a37ef",
+          "lines": [
+            12,
+            14
+          ]
+        }
+      },
+      "upstream_notices": [
+        {
+          "path": "upstream/stb-5c205738c/LICENSE",
+          "sha256": "bebfe904b14301657e4e5d655c811d51fd31b97c455b9cc2d8600d6bac6cff63",
+          "git_blob_sha1": "a77ae91f3ec0abb0028c9d9bd8d34d880b454d38",
+          "source_url": "https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE"
+        }
+      ]
     },
     {
       "name": "proc-macro2",
@@ -1441,6 +1600,25 @@
           "lines": [
             1,
             4
+          ]
+        }
+      }
+    },
+    {
+      "name": "simd-adler32",
+      "version": "0.3.10",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea",
+      "files": {
+        "LICENSE.md": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d"
+      },
+      "inline_notices": {
+        "src/imp/neon.rs": {
+          "sha256": "41a418417214ca11634d93d38824fbb51edfa7e77b874aba7f36c4e89665c2e3",
+          "lines": [
+            76,
+            77
           ]
         }
       }
@@ -1881,6 +2059,300 @@
           "source_url": "https://github.com/vitaut/zmij/blob/b32688a1849d1b8f092c1740c61a6b05ea4679ae/LICENSE"
         }
       ]
+    },
+    {
+      "name": "zune-core",
+      "version": "0.5.1",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "cb8a0807f7c01457d0379ba880ba6322660448ddebc890ce29bb64da71fb40f9",
+      "files": {
+        "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "LICENSE-MIT": "d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745",
+        "LICENSE-ZLIB": "d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c"
+      },
+      "inline_notices": {
+        "src/bit_depth.rs": {
+          "sha256": "879b5b4b3ac99fc567f8d281662dc4125109f835b3944d023d038a084b2c0dd9",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/bytestream.rs": {
+          "sha256": "9f7910790caa1a71751bf5f5a7b0004b287d373f6d1f1b97f5fdac2b3eb0bf21",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/bytestream/traits.rs": {
+          "sha256": "ff864a329da213b51bb38cbbf5c763661d78b52f9f8e62e33ebe2eed47458025",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/bytestream/writer.rs": {
+          "sha256": "8152b7cdc966828025a4edf417d522c665339c906ca0892cab8410ffb9d54990",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/colorspace.rs": {
+          "sha256": "696e5a10f3e80e42228f03b72e8d4bda36d12e3545400322567a1cced971ed67",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/lib.rs": {
+          "sha256": "7a6943465b77d9827c3a1db1113b4f44e25afee6622fb6abcd378da79afd2a64",
+          "lines": [
+            1,
+            5
+          ]
+        },
+        "src/log.rs": {
+          "sha256": "1655ea004aee621e4a93e57b6787693348348d8bb23f06feffc1e49537ea7565",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/options/decoder.rs": {
+          "sha256": "187a1bd16e51ecad3edbd6ca5fdad8be2b84af581434aad132b92a780cabb7b8",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/options/encoder.rs": {
+          "sha256": "57a5c12b1808a67c3bd70bce490cf7dea249263c67432bbafb0465c7769f7fa1",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/result.rs": {
+          "sha256": "92a098ba09ae4e5202da45a2d2165a6df804d3952e8c657950d064e4714afcaa",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/serde.rs": {
+          "sha256": "aad9fa47df57bbfc851cfd63c4e9b2f0fe061c1f76bfbd6bb5acdda840799a22",
+          "lines": [
+            1,
+            7
+          ]
+        }
+      }
+    },
+    {
+      "name": "zune-jpeg",
+      "version": "0.5.15",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296",
+      "files": {
+        "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "LICENSE-MIT": "d30047bca3b516639339a3c279bb84c3483124fb5a9dafe3c75056a85090e745",
+        "LICENSE-ZLIB": "d201d14804d3bcd3b944147173175e4abfbd838b7c8069b6bd3452496bf13e6c"
+      },
+      "inline_notices": {
+        "src/bitstream.rs": {
+          "sha256": "0f053b8d4443b8818fe187be90304a4f3c645ee43bc9984b8baad4c8b39ce387",
+          "lines": [
+            1,
+            39
+          ]
+        },
+        "src/color_convert.rs": {
+          "sha256": "e401a9c71beffd50a0b17330a5f64de82ad944e7f7cfe42a8a8bbf6b24ac245a",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/color_convert/avx.rs": {
+          "sha256": "7be52b218a32ca06d8727dbd5d9ff18f0e09ee05c2147e2469e1b78f25e4f1f5",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/color_convert/neon64.rs": {
+          "sha256": "7f7f1bf474a9a4778d1a021ebddba7cd98bbd256f14e8158c37c364592fe14d5",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/color_convert/scalar.rs": {
+          "sha256": "daf7a7595775ce00bec28997330bc72f0fd3cd113d764cf742a7b502ca93c108",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/components.rs": {
+          "sha256": "1699aab5b99818e51bdbfc43afb9567e4ac0ac67e68fbda9bfb3ac86b62489ea",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/decoder.rs": {
+          "sha256": "7fdf4e5f585a1f7bfdba51b3ab3a851fb519a326324fdb9f44a236864c26a554",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/errors.rs": {
+          "sha256": "106e9bca458efccd9b290ff5cf9365ad195d7afc3e414108111cc88b9c344e8f",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/headers.rs": {
+          "sha256": "95d98217434a99171cc17453018658475659516eacefad63f4136550407b6147",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/huffman.rs": {
+          "sha256": "921649bd61aeeecb11bf91d7e76afad583e54717255824bf0c2d4bb6160d6b10",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/idct.rs": {
+          "sha256": "be856aec47d17f28dfaa98072f2317eb78be0f6b9dc9535f5d309e97da5cf8e8",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/idct/avx2.rs": {
+          "sha256": "7e2d93e1e0cfe6735a75562866162f3a5d78072301d6189b7b02fba4dfbd2d88",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/idct/neon.rs": {
+          "sha256": "33ef1506f2d14889f2039e483988ad3afe58c7daadd2d241be61e69908dd32dc",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/idct/scalar.rs": {
+          "sha256": "1994c32030ac7ff9ab904f3b890dcd44dfa231551bd033749faab565c014b3f9",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/lib.rs": {
+          "sha256": "31cfd2c21b47b86595dde3b39e93e2754031541f35deb35a43ee8a56488de68d",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/marker.rs": {
+          "sha256": "10014f879004c0b1ca4bca66155eb2385820cce02ae6e48a9e9b37ca60ecd294",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/mcu.rs": {
+          "sha256": "b2234b35227ee76fc43df76b64f5b68e44a395250d187016765d5922849dcfb3",
+          "lines": [
+            576,
+            576
+          ]
+        },
+        "src/mcu_prog.rs": {
+          "sha256": "bfeba9b8f801baf0ce66b73ed9c688fd789244fe380d7223d3ea39d1ece26fa1",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/misc.rs": {
+          "sha256": "1ba8300b38095fc0cb2e91f615d401d7a6b45d20115f314df66153add7b776da",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/unsafe_utils_avx2.rs": {
+          "sha256": "2e2a8294a8c8c6ca3e92356b47a088090c2c62853b37cfcadeba4ab55f545721",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/unsafe_utils_neon.rs": {
+          "sha256": "1c869e09726cec6ae699fddcc8c0551a9e798ebaa5d55b3514b3bfb4874282c5",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/upsampler.rs": {
+          "sha256": "81ca309c31baf578b293abc6dbeb4d37b69f14b0e2811d15fe3bb9aa637cc01a",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/upsampler/avx2.rs": {
+          "sha256": "3416787605115cee9f7eb918b3dd05f6596c8ed15e4942d18a12d301f5d843bc",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/upsampler/neon.rs": {
+          "sha256": "91465d872b387de31919d1e29688bd33ca54046f8e1825056bd61f2a28c6b6c8",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/upsampler/portable_simd.rs": {
+          "sha256": "36bfef56cc9c36c796cfccca77c13c7e394042c9ebf53bb18ffaaeba2311913d",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/upsampler/scalar.rs": {
+          "sha256": "cc86288e29db2d6cbb25f5238f3064e3ad30179d0c1cfdab35d51fd54b074710",
+          "lines": [
+            1,
+            7
+          ]
+        },
+        "src/worker.rs": {
+          "sha256": "6f939fa614844d11b826c196ea56ea13846ba7725025da0e2418b2d453fecc6d",
+          "lines": [
+            1,
+            22
+          ]
+        }
+      }
     }
   ]
 }

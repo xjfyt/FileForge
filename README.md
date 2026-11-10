@@ -1,10 +1,10 @@
 # FileForge
 
-面向可追踪文件处理的 Rust 工程基础。当前交付包含 **Milestone A 的部分骨架：只读探测与转换规划**，以及有界 UTF-8 CSV/TSV 表格、XLSX 子集结构化提取、DOCX 已存储正文与 PPTX 幻灯片本地存储文本子集提取；PDF 文本层、旧版 Office（OLE2）、OpenDocument、RTF 与 EPUB 的存储文本读取，统一由 `document` 命令路由；另提供显式 CSV/TSV → CSV/TSV/HTML、选定 XLSX 工作表 → CSV/TSV/HTML 转换切片，并非通用文件转换器，也不做渲染或 OCR。
+面向智能体和应用的独立 Rust 文件工具。FileForge 提供有界文件探测、Office/PDF 存储内容读取、结构转换和产物核对。`render` 通过本地引擎生成 Office/PDF 页图，`reformat` 执行显式文档转换。OCR、模型推理和线上接口由宿主负责。 [与 MiWork 的能力对照](docs/miwork-coverage.md)
 
 [![FileForge 产品能力全景：已实现子集、实验性能力与尚未实现的方向](docs/assets/images/01-fileforge-panorama-v2.png)](docs/assets/images/01-fileforge-panorama-v2.png)
 
-> **一图认识 FileForge**：本地文件经过明确路线处理，返回报告或指定产物；不是任意格式互转。Agent Skill 已提供，只读 MCP 和受限文件输出仍为实验性能力。PDF 正文已可按文本层读取，**Office 视觉渲染与 OCR 仍未实现**。点击图片可查看原图。
+> 图示记录早期能力。当前 CLI 提供受信输入渲染，具体路线见下方及 `capabilities`。点击图片可查看原图。
 
 <a id="当前能做什么"></a>
 
@@ -26,7 +26,7 @@
 - 成功转换返回精确产物字节的 SHA-256；JSON 用 `output_sha256`，raw 模式通过 stderr 确认，文件发布回执用 `publication.sha256`；不代表来源认证或持久性。
 - 转换默认写 stdout；可显式使用 `--output-root DIR --output LEAF` 启用实验性 Linux / Windows 本地 NTFS / macOS 本地 APFS 原子不覆盖文件保存，文件模式只返回元数据报告；需要受支持的内核/文件系统；macOS 要求启用所有权检查、当前有效用户拥有且不可组/全局写入、无扩展 ACL 的输出根，[4cf17fc CI](https://github.com/xjfyt/FileForge/actions/runs/41780372093) 的 APFS 专项、macOS workspace/corpus 作业已通过（该提交整次 Rust CI 已成功，不代表后续修改已验证）；Windows 已通过 [c31e4d1 原生 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928)，仍为实验性；Windows/macOS 确认发布仍返回未验证目录持久性（退出 1），未知发布结果不能重试，详见[输出边界](docs/atomic-output.md)。
 - 显式 `plan --format text|csv|tsv --to html|md`，以及 CLI `plan --format csv|tsv --to csv|tsv` 复用已有有界转换器完整验证后丢弃产物；只返回报告，不输出正文、产物或文件。CSV/TSV Markdown 和重编码固定使用默认公式式文本拒绝策略，不开放 preserve；MCP plan 同样支持这十条显式路线。未指定格式不猜测路线，其他路线仍返回 `unsupported`。
-- 使用显式 CSV/TSV 方言完整读取有界 UTF-8 表格，向 stdout 返回字符串单元格，不写输出文件。
+- 使用显式 CSV/TSV 方言读取有界表格。CLI 可选择 UTF-8、UTF-16LE/BE、GBK、GB18030，以及逗号、分号、制表符或竖线。 [读取契约](docs/delimited-extraction.md)
 - 显式提取受限 Transitional XLSX 的稀疏单元格、公式文本、共享/数组公式元数据、合并范围、数字格式声明与已有缓存，可按工作表/区域选择输出，严格限制解压量；不填充合并格、不展开或计算公式、不解析有效样式或显示值。
 
 - 显式提取 DOCX 已存储正文段落和简单矩形表格，返回结构块、文本、有限 Markdown 和惰性超链接元数据（不访问目标或生成实时链接）；另保留有限编号/主样式声明，不解析样式继承或可见性，不生成列表标签；可用 `--to text|md` 选定 raw/JSON 输出或实验性不覆盖文件保存，附精确内容 SHA-256；不支持的内容使整个提取失败。
@@ -36,11 +36,19 @@
 - **真实 Office 语料兼容策略**：`--ooxml-compatibility <strict|lossy>`（CLI 默认 `lossy`，library 默认 `strict`）。lossy 只省略已声明且不含正文文本的扩展/元数据与惰性外部关系，逐项写入 `report.losses`、降级 `fidelity=lossy_partial_content`；含正文的未知结构仍整体失败，安全检查一律不放宽。另默认按叶子文件名自动排除 `~$`、`.~`、`.tmp/.part/.swp`、`Thumbs.db` 等临时/锁文件：单文件返回 `transient_file_excluded`，`batch` 写入 `skipped`，`--include-transient` 可显式关闭。全程不移动、改名或删除文件。详见[兼容策略契约](docs/ooxml-compatibility.md)。
 
 - 可选 `image-processing` 提供有界静态 PNG/JPEG/WebP 处理子集，包括受限 PNG 变换及显式图片转码；`native-webp` 额外启用原生 WebP 编码并隐含 `image-processing`。这不是音视频解码、动画处理或任意图片格式支持，具体色型、metadata、尺寸与损失边界见[图片工作流](skills/fileforge/references/images.md)。
-- **默认构建不启用 `image-processing`、`native-webp` 或 `mcp`。** 普通图片前缀探测不等于启用图片解码；可选 MCP 是另行启用的八工具、不写文件子集，不开放图片处理。MCP 检测到请求已取消时可在工作启动前拒绝执行，SDK 会抑制已取消请求的响应；已开始的同步核心工作仍继续，占用 worker 配额直到完成，不是硬取消或硬超时。见[构建方式](#快速开始)与[MCP 合同](docs/mcp-stdio.md)。
+- **默认构建不启用 `image-processing`、`native-webp` 或 `mcp`。** 可选 MCP 提供九个只读工具，包括按内容识别的 `fileforge_document`。已开始的同步核心工作在请求取消后仍占用 worker，直到完成。 [构建方式](#快速开始) · [MCP 合同](docs/mcp-stdio.md)
 
 **尚未实现：** 任意格式互转、音视频解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、通用硬超时及执行中工作的强制取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
-**PPT/Word → 图片/PDF 等视觉转换同样不属于当前能力**：`capabilities.rendering` 的所有字段均为 `false`，`formats.conversion_output` 是封闭枚举且不含图片或 PDF；`extract-image` 只导出包内已嵌入图片的原始字节，不是页面渲染。接入其它系统前请先读[消费方集成契约](docs/integration-contract.md)，避免把「文本提取成功」误当作「高保真转换成功」。
+**Office → PNG、JPG 或 PDF** 使用 `render`。调用方显式选择 WordCraft、DeckCraft 或 LibreOffice。已有 PDF 可直接选 Poppler 生成页图。结果包含页码、像素尺寸、SHA-256 和 `manifest.json`。传入 `--trusted-input` 后，引擎以调用方权限执行。 [渲染路线](docs/integration-contract.md#二页图与-pdf-渲染)
+
+```powershell
+fileforge --root C:\docs --json render demo.pptx --backend deckcraft `
+  --office-exe C:\tools\deckcraft-cli.exe --poppler-bin C:\tools\poppler\bin `
+  --output-dir C:\out --trusted-input --pages 1,3-5 --max-side 1600
+```
+
+`reformat` 可把旧版 Office 升级成对应 OOXML，或在 DOCX、Markdown、HTML 和 TXT 间走明确的转换路线。文本型 PDF → DOCX 仅重建存储文字。 [格式转换](docs/integration-contract.md#office-格式转换)
 
 <a id="架构边界"></a>
 
@@ -50,7 +58,7 @@ CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Sk
 
 [![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
 
-> **读图重点**：图中 MCP 为早期三工具示意；当前提供 capabilities、inspect、plan、extract、read_text、search_text、convert、verify 共八个不写文件的工具；convert 仅返回显式文本路线的有界转换内容，verify 仅核对同十条路线的已有产物，不开放文件发布。以[当前 MCP 合同](docs/mcp-stdio.md)为准。图中核心区域是职责分组，不是固定调用顺序；右侧文件输出属于显式启用的 CLI 路线。隔离提取监督器仍是独立实验，未接入主链路，不能把路径与预算检查视为 OS 沙箱。
+> 图中 MCP 为早期示意。当前提供九个只读工具，包括统一文档读取。视觉输出和外部引擎转换使用独立 CLI 命令。 [MCP 合同](docs/mcp-stdio.md)
 
 代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
 
@@ -228,7 +236,7 @@ cargo test --workspace --locked
 - [FileForge Agent Skill：当前 CLI 子集用法](skills/fileforge/SKILL.md)
 - [实验性只读 MCP stdio](docs/mcp-stdio.md)
 
-仓库提供的 Agent Skill 只指导当前 CLI 子集用法，不附带 FileForge 二进制；需自行构建或使用已安装的可执行文件。可选 Python 样例验证器仅供开发检查，正常使用不依赖 Python。该 Skill 本身不提供 MCP 服务、PDF 转换、渲染或 OCR。
+仓库提供的 Agent Skill 指导当前 CLI 用法，需要另行构建或安装 FileForge。可选 Python 样例验证器用于开发检查。
 
 FileForge 暂不作为开源项目，不授予项目开源许可证。第三方依赖及嵌入资产仍保留各自的许可与 notice 义务；项目安排不免除这些义务，二进制分发仍须通过[再分发审查](docs/license-packaging.md)。
 
@@ -249,7 +257,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，Linux/macOS 用 `target/debug/fileforge --root /absolute/trusted/directory serve mcp` 启动；Windows 用 `target\debug\fileforge.exe --root C:\trusted\directory serve mcp`。必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-提供 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_read_text`、`fileforge_search_text`、`fileforge_convert`、`fileforge_verify` 八个不写文件的工具。只有显式调用 `fileforge_convert` 才返回转换内容；不开放文件发布、Office 转换或图片处理。`fileforge_plan` 显式 `format:text|csv|tsv` 配合 `target:html|md`，或 `format:csv|tsv` 配合 `target:csv|tsv` 时复用 CLI 的有界转换器，内部生成后丢弃产物，仅返回报告；省略 format 仍为探测加未支持路线报告。CSV/TSV Markdown 与重编码固定拒绝公式式文本，不能指定 preserve。完整源会被读取，规划不是隐私边界或稳定快照，也不保证后续转换成功。
+提供九个只读工具。`fileforge_document` 自动识别存储文本格式，支持 PDF 文本层和旧版 Office，调用时传 `accept_stored_content:true`。`fileforge_convert` 返回显式文本路线的转换内容，`fileforge_plan` 返回路线检查报告。 [完整工具表与预算](docs/mcp-stdio.md)
 
 
 `fileforge_convert` 必须明确给出 `input`、`format`、`target`，仅支持 `text|csv|tsv` → `html|md`，以及 `csv|tsv` → `csv|tsv`，合计十条路线（不支持 text→CSV/TSV）。成功时 `structuredContent.conversion.content` 返回完整生成的 UTF-8 HTML/Markdown/CSV/TSV，同一 JSON 还会出现在 MCP text content 中；`outputs` 仍为空，不返回文件发布回执或产物哈希。它复用现有转换器，CSV/TSV Markdown 与重编码固定拒绝公式式文本（含负数文本），不能指定 preserve；HTML 保持已有惰性文本语义。不支持自动探测、选区、分页、root/output 参数或其他路线。`fileforge_plan` 的报告-only 行为不变。

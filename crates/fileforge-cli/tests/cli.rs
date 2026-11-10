@@ -85,19 +85,27 @@ fn truthful_capabilities() {
     );
 }
 #[test]
-fn rendering_capability_is_explicitly_absent() {
+fn rendering_is_an_explicit_route_separate_from_conversion() {
     let caps = json(&run(&["--json", "capabilities"]));
-    assert_eq!(caps["rendering"]["available"], false);
     for key in [
+        "available",
         "document_to_image",
         "document_to_pdf",
         "pdf_to_image",
         "page_rasterization",
+    ] {
+        assert_eq!(caps["rendering"][key], cfg!(any(unix, windows)), "{key}");
+    }
+    assert_eq!(caps["rendering"]["command"], "render");
+    assert_eq!(caps["rendering"]["required_flag"], "--trusted-input");
+    assert_eq!(caps["rendering"]["backends"].as_array().unwrap().len(), 4);
+    for key in [
         "office_visual_fidelity",
         "html_conversion_is_rendering",
         "text_extraction_is_rendering",
         "extract_image_is_rendering",
-        "external_process_or_network_used",
+        "sandboxed",
+        "automatic_fallback",
     ] {
         assert_eq!(caps["rendering"][key], false, "{key}");
     }
@@ -128,6 +136,29 @@ fn rendering_capability_is_explicitly_absent() {
     for t in ["png", "pdf", "jpeg", "webp"] {
         assert!(!outputs.contains(&serde_json::json!(t)), "{t}");
     }
+}
+
+#[test]
+fn render_requires_trusted_input_before_starting_an_engine() {
+    let output = run(&[
+        "--json",
+        "render",
+        "missing.pdf",
+        "--backend",
+        "poppler",
+        "--poppler-bin",
+        "missing",
+        "--output-dir",
+        ".",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let result = json(&output);
+    assert_eq!(result["diagnostics"][0]["code"], "invalid_arguments");
+    assert!(result["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--trusted-input"));
+    assert_eq!(result["outputs"], serde_json::json!([]));
 }
 #[test]
 fn arguments_are_json_and_exit_two() {

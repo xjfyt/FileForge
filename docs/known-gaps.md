@@ -1,24 +1,20 @@
 # 未完成事项与已知限制
 
-这份文档记录 FileForge 存储文本读取路径**目前不做的事**，按「能不能修」分成两类：
+这份文档记录 FileForge 的设计边界与已知缺口。
 
-- **设计边界**：有意不做，改它需要新开 ADR（例如渲染、OCR、解密）。不会因为「文件读不出来」
-  而被当成 bug。
+- **设计边界**：各入口的职责和使用条件。
 - **已知缺口**：应该做、现在还没做，写明触发条件、当前表现和建议方案。
 
-读这份文档的人通常是准备把它接到下游服务里的调用方：这里的每一条都是**你会真实遇到的**
-差异，不是免责声明。
-
-## 一、设计边界（不会改）
+## 一、设计边界
 
 | 边界 | 现状 | 原因 |
 | --- | --- | --- |
-| 不做渲染 | 任何格式都不产出图片 / PDF / 视觉版式 | ADR-0001 划定的范围。`capabilities.rendering` 全为 false |
-| 不做 OCR | 扫描件只标 `needs_ocr=true` 与 `pages_needing_ocr` | 需要模型与运行环境，不属于「本地纯解析」 |
+| 视觉导出走独立入口 | `render` 显式调用外部引擎生成 PDF 或 PNG，仅适用于受信输入 | 文本读取与视觉布局有独立的能力和验收条件。见[渲染接入](integration-contract.md#二页图与-pdf-渲染) |
+| OCR 与模型由宿主负责 | 文本层读取报告 `pages_needing_ocr` | FileForge 负责确定性的本地文件处理 |
 | 不解密 | `/Encrypt`、FIB 加密位、ODF `encryption-data`、EPUB 正文加密一律拒绝 | 不猜密码、不做暴力尝试、不内置密钥 |
-| 不联网 | 没有任何 HTTP / 云转换 / 云 OCR 兜底 | 明确的产品约束 |
-| 不起外部进程 | 不调用 `soffice`、`pandoc`、`pdftotext`、ImageMagick | 同上；进程模型也不可审计 |
-| 不做格式互转 | `document` 只读文本，`--to` 只接受 `text` | Markdown/HTML 是 `convert` 的转换目标 |
+| 本地处理 | FileForge 不提供云转换或云 OCR，`render` 外部引擎的网络权限由运行环境控制 | 宿主决定其云端与进程策略 |
+| 文本解析在进程内完成 | `document`、`extract` 等存储内容读取入口使用 Rust 核心 | `render` 的外部进程由调用方显式配置 |
+| 文本读取与转换分开 | `document` 只读文本，`--to` 只接受 `text` | Markdown/HTML 等目标走 `convert` |
 
 ## 二、已知缺口
 
@@ -64,13 +60,9 @@
 **建议方案**：读 `FORMAT`/`XF` 记录，把内置日期格式（14–22、45–47、27–36、50–58）与含
 `yy/mm/dd` 的自定义格式标记出来，输出 ISO 日期。需要一张格式表与区域设置假设，属于中等工作量。
 
-### 5. XLS：公式产生的字符串丢失
+### 5. XLS：消费生产者保存的公式结果
 
-**触发**：`FORMULA` 记录的结果类型为字符串（`t=0`），真实文本在随后的 `STRING` 记录里。
-
-**当前表现**：该单元格被跳过（不输出空串，也不输出 `#N/A`），所以整行可能少一列。
-
-**建议方案**：缓存「上一条 FORMULA 的坐标」，遇到 `STRING`（`0x0207`）时回填。约 20 行。
+已恢复 FORMULA 后的字符串和跨记录长缓存，按工作表归属输出。缺少缓存时留空，损坏缓存拒绝。公式计算和缓存新鲜度由办公引擎负责。
 
 ### 6. XLS：只支持 BIFF8
 
@@ -87,44 +79,27 @@ BIFF5/BIFF7（Excel 5.0/95）以 `unsupported_legacy` 拒绝。这类文件仍�
 **建议方案**：按 FIB 里的 `ccp*` 分区读出各区间并分别标注来源（例如 `section: "Header"`）。
 需要额外处理「同一 CP 区间被多个故事复用」的情况。
 
-### 8. RTF：双字节代码页没有解码表
+### 8. RTF：未知代码页沿用回退
 
-**触发**：`\'hh` 序列实际是 GBK/GB18030 双字节编码（部分国产软件导出，且声明
-`\ansicpg936`）。
+已支持显式声明的 GBK、GB18030、Big5 等常见代码页。缺少或使用未知 `\ansicpg` 的文件仍沿用 UTF-8/Windows-1252 回退。 [支持的代码页](stored-text-extraction.md#六rtf)
 
-**当前表现**：连续 `\'hh` 优先按 UTF-8 解码，失败回退 Windows-1252，于是 `ÖÐ` 这类
-「看起来像乱码」的结果。Word 自己生成的 CJK RTF 用 `\uN`，不受影响。
+### 9. ODF：列表符号和格式化显示值
 
-**建议方案**：识别 `\ansicpg936`/`\ansicpg950` 等声明，内置 GBK 与 Big5 解码表（各约 20k
-映射，可放独立 crate 或紧凑表）。这是唯一需要新增数据表才能修的缺口。
+ODF 列表按存储段落读取，生成的序号和符号依赖列表样式。ODS 缺少显示文本时已读取有类型的存储值。显示格式和公式计算仍依赖办公引擎。
 
-### 9. ODF：列表符号与 ODS 显示值缺失
+### 10. 三份 XLSX 样本使用未知容器
 
-- 列表：项目符号/编号来自 `styles.xml` 的 `text:list-style`，`content.xml` 里只有
-  `text:list-item`，所以输出没有 `-` / `1.` 前缀，只有缩进后的文字。
-- ODS：公式单元格若没有缓存文本（`office:value` 存在但 `text:p` 为空），输出为空；
-  不计算 `table:formula`。
+**触发**：`test_data/报销/` 下 3 个 `.xlsx`，前四字节分别为 `89 7D 1C D3`、
+`89 7D 1C DC` 和 `89 7D 1C 35`。
 
-**建议方案**：列表按 `text:list` 计数生成有序/无序前缀（不读样式也能给出近似编号）；
-ODS 在 `text:p` 为空时回退到 `office:value`/`office:date-value`。
+**当前表现**：`unsupported_document`（退出码 3）。三份文件的格式和保护状态均未确认。
 
-### 10. 加密 OOXML 变体只报「未知容器」
+标准加密 OOXML 使用 CFB 容器中的 `EncryptionInfo` 和 `EncryptedPackage` 流，这三份样本缺少
+CFB 文件头。新增识别规则需要原始生成器或容器格式的可复现证据。 [Microsoft 格式规范](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-offcrypto/b60c8b35-2db2-4409-8710-59d88a793f83) · [英国国家档案馆格式登记](https://pronom.nationalarchives.gov.uk/fmt/494)
 
-**触发**：`test_data/报销/` 下 3 个 `.xlsx`，文件头是 `89 7D 1C D3`。
+### 11. 大文档的全文与章节预算
 
-**当前表现**：`unsupported_document`（退出码 3），诊断码没有说明它其实是加密文档。
-
-**建议方案**：把该前缀识别为「ECMA-376 加密包」，返回 `encrypted_document`。需要在
-`detect()` 里加签名并确认该前缀的适用范围（目前只在这批样本上见过，未做广泛验证，
-所以没有直接改）。
-
-### 11. `document` 信封会把正文存两遍
-
-`sections` 是逐页/逐表/逐章的切分，`text` 是它们的拼接。两者同时返回，序列化体积约为正文的
-两倍，接近 `MAX_JSON_BYTES`（32 MiB）的大 PDF 可能在**读完并组装之后**才被 CLI 拒绝。
-
-**建议方案**：给 `document` 增加 `--no-sections`，或在超过阈值时只返回 `sections`
-（`text` 置空并给出警告）。当前行为是「宁可拒绝也不截断」，但没有提前预判。
+`document` 默认返回全文和章节。传 `--no-sections` 可缩小报告。XLSX 制表符展开已在生成前检查 8 MiB 文本预算。超大文档的逐页或分段读取仍待完成。
 
 ### 12. 文档级并发与批量路由
 
@@ -133,35 +108,30 @@ ODS 在 `text:p` 为空时回退到 `office:value`/`office:date-value`。
 
 **建议方案**：`document --batch <list>`，复用 `batch` 的 worker 模型与顺序保证。
 
-### 13. MCP 未暴露 `document`
+### 13. MCP 文档报告预算
 
-MCP 的四个只读工具（`capabilities`/`inspect`/`plan`/`extract`）仍只覆盖
-text/csv/tsv/xlsx/docx/pptx。PDF、旧版 Office、ODF、RTF、EPUB 只能走 CLI。
-
-**建议方案**：`fileforge_document` 工具，参数与 CLI 一致，报告限 128 KiB（与其它 MCP 工具
-同级），超出不返回部分正文。
+第九个只读工具 `fileforge_document` 提供统一读取，默认省略章节，报告上限 128 KiB。超出预算可用 CLI 获取更大的报告。 [MCP 合同](mcp-stdio.md)
 
 ### 14. CSV/TSV 仍需要显式方言
 
 `document` 不把 `.csv` 拆成列：`inspect` 只把它识别为文本，行结构需要
-`extract --format csv|tsv`（含方言与转义策略）。这是有意的——分隔符、引号、换行规则无法
-从字节可靠推断，猜错比失败更糟。
+`extract --format csv|tsv`，可按来源显式设置编码与分隔符。结构查询、坏行报告与游标等高级读表语义仍由上层负责。 [CSV/TSV 读取契约](delimited-extraction.md)
+
+### 15. 可信输入渲染仍需要外部引擎
+
+`render` 支持配置 WordCraft、DeckCraft、LibreOffice 或 Poppler。Office 页图基于引擎导出的 PDF，
+页数和版式受导出设置、字体与引擎版本影响。当前入口依赖调用方确认输入可信，并在宿主处理权限、
+进程生命周期和产物登记。若要处理不可信文件，需要独立验证文件系统与网络隔离、资源上限和进程树清理。 [渲染接入](integration-contract.md#二页图与-pdf-渲染)
 
 ## 三、优先级建议
 
-按「下游会真实遇到 + 修复成本」排序：
-
-1. **XLS 日期序列号**（4）：接到业务数据后第一次看表就会发现，修复中等。
-2. **XLS 公式字符串**（5）：约 20 行，影响整行错位。
-3. **加密 OOXML 诊断码**（10）：只需一个签名判断，能把「不知道」变成「已加密」。
-4. **PDF 部分成功**（1）：需要契约变更，但决定「200 页里 1 页坏掉」时是全部失败还是返回 199 页。
-5. **ODF 列表前缀 / ODS 显示值**（9）：影响可读性，不影响正确性。
-6. 其余：等真实语料出现再投入。
+1. **Word/PPT 视觉回归**（15）。已有 Windows 真文件和 4:3、隐藏页合成测试。下一步固定引擎和字体，对照 Office 导出核验分页与图表，并补齐 Linux、macOS 的真实后端测试。
+2. **XLS 日期显示**（4）。补齐日期格式和 1900/1904 日期系统的解释。
+3. **PDF 部分成功**（1）。新增逐页失败信息，并与调用方约定退出码和部分内容的消费方式。
+4. **MiWork 仍需宿主提供的路线**。保留版式的 PDF → DOCX、精确 Excel 打印区域、浏览器排版、云 OCR、权限和知识库写入。 [逐项覆盖](miwork-coverage.md)
 
 ## 四、这些结论的证据
 
-- `test_data` 138 个文件：133 成功、3 个加密变体、2 个临时文件。失败样本只覆盖第 10 条。
-- 第 4、5 条来自代码阅读（`legacy.rs` 的 `NUMBER`/`FORMULA` 分支），当前语料里的
-  `.xls` 恰好没有日期列和字符串公式，所以没有暴露。
-- 其余各条都有对应的单测或负例覆盖拒绝路径，见
-  [存储文本读取契约](stored-text-extraction.md#九测试证据)。
+- 逐个执行 `document` 读取 `test_data` 的 138 个文件，133 成功，3 个容器未识别，2 个临时文件被排除。该结果只验证存储文本读取。
+- BIFF8 字符串缓存用 LibreOffice 生成的双工作表和 5,000 字符结果回归。真实 XLS 也通过文本读取和渲染。
+- 存储文本读取的其他单测及拒绝路径见[测试证据](stored-text-extraction.md#九测试证据)。

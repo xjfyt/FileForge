@@ -334,7 +334,7 @@ fn admit_color(input: &[u8]) -> Result<ColorAdmission, Error> {
             "Uncalibrated EXIF requires a supported ICC profile",
         ));
     }
-    if jfif.is_none() && !exif.is_some_and(|e| e.1 == Some(true)) && profile.is_none() {
+    if jfif.is_none() && exif.is_none_or(|e| e.1 != Some(true)) && profile.is_none() {
         return Err(unsupported(
             "Non-JFIF JPEG requires explicit EXIF sRGB color space",
         ));

@@ -150,48 +150,67 @@ fn repeat(element: &Element, attribute: &str) -> usize {
 }
 
 /// Collect the paragraphs of a Word-processing body in document order.
-fn collect_blocks(element: &Element, out: &mut Vec<String>) {
+fn collect_blocks(
+    element: &Element,
+    out: &mut Vec<String>,
+    table_bytes_left: &mut usize,
+) -> Result<(), Error> {
     for child in element.elements() {
         match child.name.as_str() {
             "p" | "h" => out.push(paragraph(child)),
             // A table is one block of tab-delimited rows, not a list of cells.
-            "table" => rows_into(child, out),
+            "table" => collect_rows(child, out, false, table_bytes_left)?,
             "annotation" | "tracked-changes" => {}
-            _ => collect_blocks(child, out),
+            _ => collect_blocks(child, out, table_bytes_left)?,
         }
     }
+    Ok(())
 }
 
-/// Render one OpenDocument table as tab-delimited rows.
-fn table_rows(table: &Element) -> Vec<String> {
-    let mut rows = Vec::new();
-    collect_rows(table, &mut rows);
-    rows
-}
-
-fn rows_into(table: &Element, out: &mut Vec<String>) {
-    collect_rows(table, out);
-}
-
-fn collect_rows(element: &Element, rows: &mut Vec<String>) {
+fn collect_rows(
+    element: &Element,
+    rows: &mut Vec<String>,
+    stored_values: bool,
+    bytes_left: &mut usize,
+) -> Result<(), Error> {
     for child in element.elements() {
         match child.name.as_str() {
             "table-row" => {
-                let row = row_text(child);
-                for _ in 0..repeat(child, "number-rows-repeated") {
+                let copies = repeat(child, "number-rows-repeated");
+                let limit = (*bytes_left / copies).checked_sub(1).ok_or_else(budget)?;
+                if rows.len() + copies > markup::MAX_NODES {
+                    return Err(budget());
+                }
+                let row = row_text(child, stored_values, limit)?;
+                *bytes_left -= (row.len() + 1) * copies;
+                for _ in 0..copies {
                     rows.push(row.clone());
                 }
             }
             // A nested table is a separate sheet-like object; keep the outer
             // table's geometry intact and skip it.
             "table" => {}
-            _ => collect_rows(child, rows),
+            _ => collect_rows(child, rows, stored_values, bytes_left)?,
         }
     }
+    Ok(())
 }
 
-fn row_text(row: &Element) -> String {
-    let mut cells: Vec<String> = Vec::new();
+fn stored_cell_value(cell: &Element) -> Option<&str> {
+    let attr = match cell.attr("value-type")? {
+        "float" | "percentage" | "currency" => "value",
+        "date" => "date-value",
+        "time" => "time-value",
+        "boolean" => "boolean-value",
+        "string" => "string-value",
+        _ => return None,
+    };
+    cell.attr(attr)
+}
+
+fn row_text(row: &Element, stored_values: bool, limit: usize) -> Result<String, Error> {
+    let mut line = String::new();
+    let mut tabs = 0;
     for cell in row.elements() {
         if !matches!(cell.name.as_str(), "table-cell" | "covered-table-cell") {
             continue;
@@ -203,35 +222,56 @@ fn row_text(row: &Element) -> String {
             }
             text.push_str(&paragraph(paragraph_element));
         }
-        for _ in 0..repeat(cell, "number-columns-repeated") {
-            cells.push(text.clone());
+        let value = if text.is_empty() && stored_values && cell.is("table-cell") {
+            stored_cell_value(cell).unwrap_or("")
+        } else {
+            &text
+        };
+        let copies = repeat(cell, "number-columns-repeated");
+        if value.is_empty() {
+            tabs += copies;
+            continue;
         }
+        let cell_bytes = value
+            .len()
+            .saturating_mul(copies)
+            .saturating_add(tabs + copies - 1);
+        if cell_bytes > limit - line.len() {
+            return Err(budget());
+        }
+        line.extend(std::iter::repeat_n('\t', tabs));
+        line.push_str(value);
+        for _ in 1..copies {
+            line.push('\t');
+            line.push_str(value);
+        }
+        tabs = 1;
     }
-    while cells.last().is_some_and(|cell| cell.is_empty()) {
-        cells.pop();
-    }
-    cells.join("\t")
+    Ok(line)
 }
 
-fn text_sections(body: &Element) -> Vec<Section> {
+fn text_sections(body: &Element) -> Result<Vec<Section>, Error> {
     let mut blocks = Vec::new();
-    collect_blocks(body, &mut blocks);
+    let mut table_bytes_left = MAX_PARAGRAPH_BYTES;
+    collect_blocks(body, &mut blocks, &mut table_bytes_left)?;
     let text = normalize_lines(&blocks.join("\n"), false);
-    vec![Section {
+    Ok(vec![Section {
         name: "Body".into(),
         text,
-    }]
+    }])
 }
 
-fn spreadsheet_sections(body: &Element) -> Vec<Section> {
+fn spreadsheet_sections(body: &Element) -> Result<Vec<Section>, Error> {
     let mut sections = Vec::new();
+    let mut bytes_left = MAX_PARAGRAPH_BYTES;
     for table in body.elements().filter(|element| element.is("table")) {
         let name = table.attr("name").unwrap_or("Sheet").to_owned();
-        let rows = table_rows(table);
+        let mut rows = Vec::new();
+        collect_rows(table, &mut rows, true, &mut bytes_left)?;
         let text = normalize_lines(&rows.join("\n"), true);
         sections.push(Section { name, text });
     }
-    sections
+    Ok(sections)
 }
 
 fn presentation_sections(body: &Element) -> Vec<Section> {
@@ -338,8 +378,8 @@ fn parse_package(bytes: &[u8]) -> Result<(Flavor, Document), Error> {
         })?;
     let container = found.map(|(_, element)| element).unwrap_or(body);
     let sections = match flavor {
-        Flavor::Text => text_sections(container),
-        Flavor::Spreadsheet => spreadsheet_sections(container),
+        Flavor::Text => text_sections(container)?,
+        Flavor::Spreadsheet => spreadsheet_sections(container)?,
         Flavor::Presentation => presentation_sections(container),
     };
     let document = assemble(flavor, sections)?;
@@ -485,6 +525,39 @@ mod tests {
         assert_eq!(document.format, "ods");
         assert_eq!(document.sections[0].name, "Sheet1");
         assert!(document.text.contains("Widget\t3\t3"), "{}", document.text);
+    }
+
+    #[test]
+    fn spreadsheet_uses_typed_stored_values_only_when_cell_text_is_empty() {
+        let archive = archive(
+            "application/vnd.oasis.opendocument.spreadsheet",
+            r#"<office:spreadsheet><table:table table:name="Caches"><table:table-row>
+                 <table:table-cell table:formula="of:=SUM([.A1])" office:value-type="float" office:value="42" table:number-columns-repeated="2"><text:p/></table:table-cell>
+                 <table:table-cell office:value-type="date" office:date-value="2026-11-10"/>
+                 <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
+                 <table:table-cell office:value-type="string" office:string-value="中文"/>
+                 <table:covered-table-cell office:value-type="string" office:string-value="covered"/>
+                 <table:table-cell office:value-type="float" office:value="42"><text:p>42.00</text:p></table:table-cell>
+               </table:table-row></table:table></office:spreadsheet>"#,
+        );
+        let (_, document) = parse_package(&archive).unwrap();
+        assert_eq!(
+            document.sections[0].text,
+            "42\t42\t2026-11-10\ttrue\t中文\t\t42.00"
+        );
+    }
+
+    #[test]
+    fn spreadsheet_checks_repetition_budget_before_expanding_a_cache() {
+        let row = markup::parse(
+            br#"<table-row><table-cell number-columns-repeated="3" value-type="float" value="42"/></table-row>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            row_text(&row, true, 7).unwrap_err().code,
+            "security_rejected"
+        );
+        assert_eq!(row_text(&row, true, 8).unwrap(), "42\t42\t42");
     }
 
     #[test]

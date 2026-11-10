@@ -23,7 +23,7 @@ pub const MAX_LAYOUT_BREAKS: usize = 10_000;
 pub const MAX_LINK_METADATA_BYTES: usize = 1024 * 1024;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-const DOC_TYPE: &str =
+pub(crate) const DOC_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 #[derive(Debug, Serialize)]
 pub struct Document {

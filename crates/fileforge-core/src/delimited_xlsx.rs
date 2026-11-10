@@ -318,6 +318,7 @@ mod tests {
         delimited::Table {
             format: delimited::Delimiter::Csv,
             encoding: "utf-8",
+            delimiter: None,
             row_count: rows.len(),
             column_count: rows.iter().map(Vec::len).max().unwrap_or(0),
             rows: rows

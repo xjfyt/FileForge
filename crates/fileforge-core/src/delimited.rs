@@ -1,11 +1,14 @@
-//! Explicit-dialect, all-or-error UTF-8 CSV/TSV extraction. No output files.
+//! Explicit-dialect, all-or-error CSV/TSV extraction. UTF-8 by default.
 use crate::{Diagnostic, Error, Format, Policy, Report};
+use encoding_rs::DecoderResult;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
 pub const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_DECODED_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ROWS: usize = 10_000;
 pub const MAX_COLUMNS: usize = 256;
@@ -19,9 +22,12 @@ pub enum Delimiter {
 }
 impl Delimiter {
     pub(crate) fn byte(self) -> u8 {
+        self.separator().byte()
+    }
+    fn separator(self) -> Separator {
         match self {
-            Self::Csv => b',',
-            Self::Tsv => b'\t',
+            Self::Csv => Separator::Comma,
+            Self::Tsv => Separator::Tab,
         }
     }
     pub fn name(self) -> &'static str {
@@ -31,10 +37,61 @@ impl Delimiter {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Encoding {
+    #[default]
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Gbk,
+    Gb18030,
+}
+
+impl Encoding {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16Le => "utf-16le",
+            Self::Utf16Be => "utf-16be",
+            Self::Gbk => "gbk",
+            Self::Gb18030 => "gb18030",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Separator {
+    Comma,
+    Semicolon,
+    Tab,
+    Pipe,
+}
+
+impl Separator {
+    fn byte(self) -> u8 {
+        match self {
+            Self::Comma => b',',
+            Self::Semicolon => b';',
+            Self::Tab => b'\t',
+            Self::Pipe => b'|',
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExtractOptions {
+    pub encoding: Encoding,
+    pub delimiter: Option<Separator>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Table {
     pub format: Delimiter,
     pub encoding: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delimiter: Option<Separator>,
     pub row_count: usize,
     pub column_count: usize,
     pub rows: Vec<Vec<String>>,
@@ -52,6 +109,70 @@ fn invalid(message: impl Into<String>) -> Error {
         exit_code: 2,
     }
 }
+
+fn encoding_error(encoding: Encoding) -> Error {
+    let message = if encoding == Encoding::Utf8 {
+        "Only valid UTF-8 is supported; no encoding guessing or replacement is performed".into()
+    } else {
+        format!(
+            "Input does not match the declared {} encoding",
+            encoding.name()
+        )
+    };
+    Error {
+        code: "unsupported_encoding",
+        message,
+        exit_code: 3,
+    }
+}
+
+fn decode(bytes: &[u8], encoding: Encoding) -> Result<Cow<'_, str>, Error> {
+    let (codec, utf16_bom) = match encoding {
+        Encoding::Utf8 => {
+            let text = std::str::from_utf8(bytes).map_err(|_| encoding_error(encoding))?;
+            return Ok(Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text)));
+        }
+        Encoding::Utf16Le => (encoding_rs::UTF_16LE, Some([0xff, 0xfe])),
+        Encoding::Utf16Be => (encoding_rs::UTF_16BE, Some([0xfe, 0xff])),
+        Encoding::Gbk => (encoding_rs::GBK, None),
+        Encoding::Gb18030 => (encoding_rs::GB18030, None),
+    };
+    let bytes = if let Some(bom) = utf16_bom {
+        if bytes.starts_with(&[bom[1], bom[0]]) {
+            return Err(encoding_error(encoding));
+        }
+        bytes.strip_prefix(bom.as_slice()).unwrap_or(bytes)
+    } else {
+        // A UTF-8 BOM prefix can also begin a valid GBK character sequence.
+        bytes
+    };
+    if encoding == Encoding::Gbk {
+        // The library's web-compatible GBK decoder also accepts GB18030's
+        // four-byte sequences. A digit after a lead byte starts such a sequence.
+        let mut iter = bytes.iter().copied();
+        while let Some(byte) = iter.next() {
+            if (0x81..=0xfe).contains(&byte)
+                && iter.next().is_some_and(|trail| trail.is_ascii_digit())
+            {
+                return Err(encoding_error(encoding));
+            }
+        }
+    }
+    let budget = || Error::security("delimited input exceeds decoded UTF-8 byte budget");
+    let mut decoder = codec.new_decoder_without_bom_handling();
+    // One Unicode scalar of slack lets the decoder finish at the exact limit.
+    let capacity = decoder
+        .max_utf8_buffer_length_without_replacement(bytes.len())
+        .ok_or_else(budget)?
+        .min(MAX_DECODED_BYTES + 4);
+    let mut text = String::with_capacity(capacity);
+    let (result, _) = decoder.decode_to_string_without_replacement(bytes, &mut text, true);
+    match result {
+        DecoderResult::InputEmpty if text.len() <= MAX_DECODED_BYTES => Ok(Cow::Owned(text)),
+        DecoderResult::InputEmpty | DecoderResult::OutputFull => Err(budget()),
+        DecoderResult::Malformed(..) => Err(encoding_error(encoding)),
+    }
+}
 fn push_field(row: &mut Vec<String>, field: &mut Vec<u8>) -> Result<(), Error> {
     if row.len() >= MAX_COLUMNS {
         return Err(Error::security("delimited input exceeds column budget"));
@@ -66,14 +187,15 @@ fn push_row(rows: &mut Vec<Vec<String>>, row: &mut Vec<String>) -> Result<(), Er
     rows.push(std::mem::take(row));
     Ok(())
 }
-fn parse(bytes: &[u8], format: Delimiter) -> Result<Table, Error> {
-    let text = std::str::from_utf8(bytes).map_err(|_| Error {
-        code: "unsupported_encoding",
-        message: "Only valid UTF-8 is supported; no encoding guessing or replacement is performed"
-            .into(),
-        exit_code: 3,
-    })?;
-    let bytes = text.strip_prefix('\u{feff}').unwrap_or(text).as_bytes();
+fn parse_with_options(
+    bytes: &[u8],
+    format: Delimiter,
+    options: ExtractOptions,
+) -> Result<Table, Error> {
+    let text = decode(bytes, options.encoding)?;
+    let bytes = text.as_bytes();
+    let separator = options.delimiter.unwrap_or(format.separator());
+    let delimiter = separator.byte();
     if bytes.contains(&0) {
         return Err(invalid("NUL bytes are not accepted as delimited text"));
     }
@@ -98,7 +220,7 @@ fn parse(bytes: &[u8], format: Delimiter) -> Result<Table, Error> {
             } else {
                 field.push(b);
             }
-        } else if b == format.byte() {
+        } else if b == delimiter {
             push_field(&mut row, &mut field)?;
             closed = false;
             field_started = false;
@@ -145,7 +267,9 @@ fn parse(bytes: &[u8], format: Delimiter) -> Result<Table, Error> {
     }
     Ok(Table {
         format,
-        encoding: "utf-8",
+        encoding: options.encoding.name(),
+        delimiter: (options.delimiter.is_some() || options.encoding != Encoding::Utf8)
+            .then_some(separator),
         row_count: rows.len(),
         column_count: rows.iter().map(Vec::len).max().unwrap_or(0),
         rows,
@@ -158,10 +282,30 @@ pub fn extract(policy: &Policy, path: &Path, format: Delimiter) -> ExtractionRep
     extract_opened(policy, path, format, policy.open(path))
 }
 
+/// Read using a caller-selected encoding and optional separator override.
+pub fn extract_with_options(
+    policy: &Policy,
+    path: &Path,
+    format: Delimiter,
+    options: ExtractOptions,
+) -> ExtractionReport {
+    extract_opened_with_options(policy, path, format, options, policy.open(path))
+}
+
 pub(crate) fn extract_opened(
     policy: &Policy,
     path: &Path,
     format: Delimiter,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
+    extract_opened_with_options(policy, path, format, ExtractOptions::default(), file)
+}
+
+fn extract_opened_with_options(
+    policy: &Policy,
+    path: &Path,
+    format: Delimiter,
+    options: ExtractOptions,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
     let start = Instant::now();
@@ -184,9 +328,13 @@ pub(crate) fn extract_opened(
                 "delimited input exceeds actual read byte budget",
             ));
         }
-        let table = parse(&bytes, format)?;
-        report.input.detected_format = Some(Format::Utf8Text);
-        report.input.evidence = Some("explicit_dialect_full_utf8_parse");
+        let table = parse_with_options(&bytes, format, options)?;
+        if options.encoding == Encoding::Utf8 {
+            report.input.detected_format = Some(Format::Utf8Text);
+            report.input.evidence = Some("explicit_dialect_full_utf8_parse");
+        } else {
+            report.input.evidence = Some("explicit_dialect_full_declared_encoding_parse");
+        }
         Ok(table)
     })();
     let table = match result {
@@ -208,6 +356,10 @@ pub(crate) fn extract_opened(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(bytes: &[u8], format: Delimiter) -> Result<Table, Error> {
+        parse_with_options(bytes, format, ExtractOptions::default())
+    }
     #[test]
     fn quoting_bom_and_unicode() {
         let t = parse(
@@ -224,6 +376,147 @@ mod tests {
             parse(b"a\tb\n1\t2", Delimiter::Tsv).unwrap().rows[1],
             ["1", "2"]
         );
+    }
+
+    #[test]
+    fn utf16_honors_endianness_and_the_declared_separator() {
+        let input = "\u{feff}name;note\r\n雪;\"a;\"\"b\"\"\r\n😀\"";
+        for encoding in [Encoding::Utf16Le, Encoding::Utf16Be] {
+            let bytes: Vec<u8> = input
+                .encode_utf16()
+                .flat_map(|unit| match encoding {
+                    Encoding::Utf16Le => unit.to_le_bytes(),
+                    _ => unit.to_be_bytes(),
+                })
+                .collect();
+            let table = parse_with_options(
+                &bytes,
+                Delimiter::Csv,
+                ExtractOptions {
+                    encoding,
+                    delimiter: Some(Separator::Semicolon),
+                },
+            )
+            .unwrap();
+            assert_eq!(table.encoding, encoding.name());
+            assert_eq!(table.delimiter, Some(Separator::Semicolon));
+            assert_eq!(table.rows, [["name", "note"], ["雪", "a;\"b\"\r\n😀"]]);
+        }
+        assert_eq!(decode(b"A\0,\0B\0", Encoding::Utf16Le).unwrap(), "A,B");
+        assert_eq!(
+            decode(b"\xfe\xff\xfe\xff\0A", Encoding::Utf16Be).unwrap(),
+            "\u{feff}A"
+        );
+    }
+
+    #[test]
+    fn gbk_and_gb18030_keep_legacy_fields_and_four_byte_sequences_distinct() {
+        let gbk = parse_with_options(
+            b"\xd6\xd0\xce\xc4|\"a|b\"",
+            Delimiter::Csv,
+            ExtractOptions {
+                encoding: Encoding::Gbk,
+                delimiter: Some(Separator::Pipe),
+            },
+        )
+        .unwrap();
+        assert_eq!(gbk.rows, [["中文", "a|b"]]);
+        assert_eq!(gbk.encoding, "gbk");
+        assert_eq!(decode(b"\xef\xbb\xbf\xa1", Encoding::Gbk).unwrap(), "锘俊");
+        let bytes = b"\x94\x39\xfc\x36\t\xd6\xd0";
+        let gb18030 = parse_with_options(
+            bytes,
+            Delimiter::Tsv,
+            ExtractOptions {
+                encoding: Encoding::Gb18030,
+                delimiter: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(gb18030.rows, [["😀", "中"]]);
+        assert_eq!(gb18030.delimiter, Some(Separator::Tab));
+        assert_eq!(
+            decode(bytes, Encoding::Gbk).unwrap_err().code,
+            "unsupported_encoding"
+        );
+    }
+
+    #[test]
+    fn separators_can_override_either_default_and_default_json_is_stable() {
+        let table = parse(b"a,b", Delimiter::Csv).unwrap();
+        assert_eq!(
+            serde_json::to_value(table).unwrap(),
+            serde_json::json!({
+                "format": "csv", "encoding": "utf-8", "row_count": 1,
+                "column_count": 2, "rows": [["a", "b"]]
+            })
+        );
+        for (format, separator, bytes) in [
+            (Delimiter::Csv, Separator::Tab, b"a\tb"),
+            (Delimiter::Tsv, Separator::Comma, b"a,b"),
+        ] {
+            let table = parse_with_options(
+                bytes,
+                format,
+                ExtractOptions {
+                    delimiter: Some(separator),
+                    ..ExtractOptions::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(table.rows, [["a", "b"]]);
+            assert_eq!(table.delimiter, Some(separator));
+        }
+    }
+
+    #[test]
+    fn explicit_decoders_reject_malformed_bytes_and_mismatched_boms() {
+        for (encoding, bytes) in [
+            (Encoding::Utf16Le, b"A".as_slice()),
+            (Encoding::Utf16Le, b"\x00\xd8"),
+            (Encoding::Utf16Be, b"\xdc\x00"),
+            (Encoding::Utf16Le, b"\xfe\xff\0A"),
+            (Encoding::Utf16Be, b"\xff\xfeA\0"),
+            (Encoding::Gbk, b"\x81\x22"),
+            (Encoding::Gb18030, b"\x94\x39\xfc"),
+        ] {
+            assert_eq!(
+                decode(bytes, encoding).unwrap_err().code,
+                "unsupported_encoding"
+            );
+        }
+        let options = ExtractOptions {
+            encoding: Encoding::Utf16Le,
+            delimiter: None,
+        };
+        assert_eq!(
+            parse_with_options(b"A\0\0\0", Delimiter::Csv, options)
+                .unwrap_err()
+                .code,
+            "invalid_delimited_text"
+        );
+        assert_eq!(
+            parse_with_options(b"\"\0A\0", Delimiter::Csv, options)
+                .unwrap_err()
+                .code,
+            "invalid_delimited_text"
+        );
+    }
+
+    #[test]
+    fn decoded_expansion_budget_has_an_exact_boundary() {
+        // Windows GBK's one-byte euro maps to three UTF-8 bytes.
+        let mut bytes = vec![0x80; MAX_DECODED_BYTES / 3];
+        bytes.extend(std::iter::repeat_n(b'a', MAX_DECODED_BYTES % 3));
+        assert!(bytes.len() < MAX_INPUT_BYTES as usize);
+        assert_eq!(
+            decode(&bytes, Encoding::Gbk).unwrap().len(),
+            MAX_DECODED_BYTES
+        );
+        bytes.push(b'a');
+        let error = decode(&bytes, Encoding::Gbk).unwrap_err();
+        assert_eq!(error.code, "security_rejected");
+        assert!(error.message.contains("decoded UTF-8 byte budget"));
     }
     #[test]
     fn empty_and_trailing_cells() {

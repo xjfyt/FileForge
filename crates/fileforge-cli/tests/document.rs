@@ -92,9 +92,28 @@ fn document_envelope_carries_the_downstream_fields() {
         assert_eq!(report["pdf_type"], Value::Null, "{name}");
         assert_eq!(report["pages_needing_ocr"], serde_json::json!([]));
         assert!(report["warnings"].is_array());
+        assert!(report["losses"].is_array());
         assert!(report["diagnostics"].is_array());
         assert_eq!(report["input"]["detected_format"], detected, "{name}");
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn json_text_target_can_omit_duplicate_sections() {
+    let output = run(&[
+        "--json",
+        "document",
+        "book.epub",
+        "--to",
+        "text",
+        "--no-sections",
+    ]);
+    assert!(output.status.success());
+    let report = json(&output);
+    assert_eq!(report["format"], "epub");
+    assert_eq!(report["sections"], serde_json::json!([]));
+    assert!(report["text"].as_str().unwrap().contains("第二章"));
 }
 
 #[cfg(any(unix, windows))]

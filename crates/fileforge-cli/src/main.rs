@@ -1,6 +1,8 @@
 mod file_output;
 #[cfg(feature = "image-processing")]
 mod image_cli;
+mod reformat;
+mod render;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fileforge_core::delimited::{self, Delimiter};
 use fileforge_core::ooxml_compat::{OoxmlCompatibility, MAX_COMPAT_INPUT_BYTES};
@@ -24,7 +26,7 @@ use std::process::ExitCode;
 #[command(
     name = "fileforge",
     version,
-    about = "Bounded file inspection, document/table extraction and table conversion; experimental Linux/Windows/macOS output files"
+    about = "File inspection, document/table extraction, structured conversion and trusted local page rendering"
 )]
 struct Cli {
     /// Emit one JSON document on stdout. Diagnostics never mix with JSON.
@@ -143,6 +145,50 @@ enum DocumentTarget {
     Text,
     Md,
 }
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TableEncoding {
+    #[value(name = "utf-8", alias = "utf8")]
+    Utf8,
+    #[value(name = "utf-16le", alias = "utf16le")]
+    Utf16Le,
+    #[value(name = "utf-16be", alias = "utf16be")]
+    Utf16Be,
+    Gbk,
+    Gb18030,
+}
+
+impl From<TableEncoding> for delimited::Encoding {
+    fn from(value: TableEncoding) -> Self {
+        match value {
+            TableEncoding::Utf8 => Self::Utf8,
+            TableEncoding::Utf16Le => Self::Utf16Le,
+            TableEncoding::Utf16Be => Self::Utf16Be,
+            TableEncoding::Gbk => Self::Gbk,
+            TableEncoding::Gb18030 => Self::Gb18030,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum TableSeparator {
+    Comma,
+    Semicolon,
+    Tab,
+    Pipe,
+}
+
+impl From<TableSeparator> for delimited::Separator {
+    fn from(value: TableSeparator) -> Self {
+        match value {
+            TableSeparator::Comma => Self::Comma,
+            TableSeparator::Semicolon => Self::Semicolon,
+            TableSeparator::Tab => Self::Tab,
+            TableSeparator::Pipe => Self::Pipe,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum ServeCommand {
     /// Experimental read-only MCP stdio; requires feature mcp and explicit --root.
@@ -220,6 +266,12 @@ enum Command {
         input: PathBuf,
         #[arg(long, value_enum)]
         format: ExtractionFormat,
+        /// CSV/TSV only: explicit encoding. Defaults to UTF-8.
+        #[arg(long, value_enum)]
+        encoding: Option<TableEncoding>,
+        /// CSV/TSV only: override the format's default separator.
+        #[arg(long, value_enum)]
+        delimiter: Option<TableSeparator>,
         /// DOCX only: include separate stored header/footer stories in the full report.
         /// Does not infer pages, section application or visual order. Conflicts with --to.
         #[arg(long)]
@@ -262,16 +314,22 @@ enum Command {
         #[arg(long)]
         range: Option<String>,
     },
+    /// Render trusted Office documents or PDFs with explicitly configured local tools.
+    Render(render::RenderArgs),
+    /// Convert trusted documents with explicitly configured LibreOffice or Pandoc.
+    Reformat(reformat::ReformatArgs),
     /// Read any supported document: sniff the container, route to the reader that
     /// owns it, and answer with one text envelope (`format`, `text`, `source`,
     /// `pages`, `needs_ocr`, `pdf_type`, `pages_needing_ocr`).
     /// Stored text only: no rendering, no OCR, no network and no cloud fallback.
     Document {
         input: PathBuf,
-        /// Emit raw UTF-8 text instead of the report envelope.
-        /// Conflicts with --output-root/--output; nothing is written to disk.
+        /// Emit raw UTF-8 text, or its report envelope with --json.
         #[arg(long, value_enum)]
         to: Option<DocumentTarget>,
+        /// Omit the duplicate per-page, per-sheet or per-chapter text in the report.
+        #[arg(long)]
+        no_sections: bool,
     },
     /// CSV/TSV -> XLSX: fixed Sheet1 explicit text cells, mandatory output file, no formula/type inference.
     /// Consumer display/empty cells/OOXML escapes may differ; copy/paste or later CSV export can activate formula-like text.
@@ -493,6 +551,37 @@ fn pdf_header_capability() -> serde_json::Value {
 fn error_value(code: &str, message: &str, exit_code: u8) -> serde_json::Value {
     json!({ "schema_version": SCHEMA_VERSION, "job_id": fileforge_core::new_job_id(), "status": "failed", "input": null, "outputs": [], "engine": "fileforge", "fidelity": "not_applicable", "warnings": [], "losses": [], "diagnostics": [{"code": code, "message": message}], "duration_ms": 0, "exit_code": exit_code })
 }
+
+fn emit_local_job(
+    result: Result<serde_json::Value, fileforge_core::Error>,
+    as_json: bool,
+    summary: impl FnOnce(&serde_json::Value) -> String,
+) -> io::Result<u8> {
+    match result {
+        Ok(report) => {
+            let message = if as_json {
+                String::new()
+            } else {
+                summary(&report)
+            };
+            emit(&report, as_json, &message)?;
+            Ok(0)
+        }
+        Err(error) => {
+            if as_json {
+                emit(
+                    &error_value(error.code, &error.message, error.exit_code),
+                    true,
+                    "",
+                )?;
+            } else {
+                eprintln!("{}: {}", error.code, error.message);
+            }
+            Ok(error.exit_code)
+        }
+    }
+}
+
 fn run(cli: Cli) -> io::Result<u8> {
     if matches!(
         cli.command,
@@ -532,7 +621,7 @@ fn run(cli: Cli) -> io::Result<u8> {
     }
     match &cli.command {
         Command::Capabilities => {
-            let mut value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "pdf_header_evidence", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_plain_utf8_text_extraction_and_conversion", "bounded_local_utf8_text_windows", "bounded_streaming_utf8_literal_search", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "bounded_docx_selected_text_markdown_output", "bounded_pptx_subset_extraction", "bounded_pptx_selected_text_output", "bounded_pdf_text_layer_extraction", "bounded_legacy_ole2_text_extraction", "bounded_odf_text_extraction", "bounded_rtf_text_extraction", "bounded_epub_text_extraction", "format_agnostic_document_command", "opt_in_sha256_inspection", "bounded_csv_tsv_html_conversion", "bounded_csv_tsv_explicit_text_xlsx_conversion", "bounded_csv_tsv_markdown_conversion", "bounded_docx_body_html_conversion", "bounded_pptx_slide_html_conversion", "bounded_pptx_slide_markdown_conversion", "bounded_xlsx_table_conversion", "bounded_xlsx_selected_markdown_conversion", "bounded_xlsx_all_sheets_html_conversion", "bounded_xlsx_all_sheets_markdown_conversion", "exact_conversion_byte_verification"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx", "pdf", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "epub"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "pptx_extraction_limits": {"max_input_bytes": pptx::MAX_INPUT_BYTES, "max_json_bytes": pptx::MAX_JSON_BYTES, "max_slides": pptx::MAX_SLIDES, "max_shapes": pptx::MAX_SHAPES, "max_paragraphs": pptx::MAX_PARAGRAPHS, "max_table_cells": pptx::MAX_TABLE_CELLS, "max_output_bytes": pptx::MAX_OUTPUT_BYTES, "max_relationships": pptx::MAX_RELATIONSHIPS, "max_relationship_bytes": pptx::MAX_RELATIONSHIP_BYTES, "max_picture_metadata_bytes": pptx::MAX_PICTURE_METADATA_BYTES, "max_xml_nodes": pptx::MAX_XML_NODES, "max_xml_retained_bytes": pptx::MAX_XML_RETAINED_BYTES}, "pptx_support": {"representation": "slide_local_stored_text_and_picture_references", "outputs": ["slides", "text"], "pictures": {"representation": "untrusted_picture_reference_metadata", "declared_content_types": ["image/png", "image/jpeg"], "image_payload_verified": false, "image_decoded": false, "ocr_performed": false, "image_exported": false, "rendering_performed": false, "alt_text_scope": "structured_metadata_only", "plain_text_marker": "generated_not_source_alt", "external_images": "unsupported"}, "slide_order": "presentation_relationship_order", "block_order": "shape_xml_order", "includes_hidden_and_blank_slides": true, "rendering_performed": false, "template_text_inherited": false, "visual_reading_order_resolved": false, "slide_local_unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "not_complete_presentation_content": true}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_numbering_definitions_per_collection": docx::numbering::MAX_NUMBERING_DEFINITIONS, "max_numbering_metadata_bytes": docx::numbering::MAX_NUMBERING_METADATA_BYTES, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks", "numbering", "layout_breaks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "numbering": {"interpretation": "declared_only_labels_and_effective_styles_unresolved", "direct_paragraph_declarations": true, "primary_style_declarations": true, "effective_styles_computed": false, "list_counters_computed": false, "list_labels_generated": false, "paragraph_index": "zero_based_including_table_cell_paragraphs"}, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "verification": {"scope": "exact_generated_bytes", "routes": [{"from": ["csv", "tsv"], "to": ["html"]}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_sheet_required": true}], "explicit_source_format_required": true, "max_artifact_bytes": verify::MAX_ARTIFACT_BYTES, "artifact_limit_also_uses_max_bytes": true, "max_report_bytes": MAX_VERIFY_REPORT_BYTES, "mismatch_exit_code": 6, "writes_files": false, "emits_generated_content": false, "semantic_equivalence": false, "stable_snapshot": false}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [{"from": ["csv", "tsv"], "to": "html", "explicit_format_required": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_output_bytes": html::MAX_HTML_BYTES, "max_json_bytes": html::MAX_JSON_BYTES}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_format_required": true, "explicit_sheet_required": true, "scope":"single_selected_sheet", "optional_range": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_rows": xlsx_table::MAX_ROWS, "max_columns": xlsx_table::MAX_COLUMNS, "max_cells": xlsx_table::MAX_CELLS, "max_output_bytes": xlsx_table::MAX_OUTPUT_BYTES, "max_json_bytes": xlsx_table::MAX_JSON_BYTES, "default_value_policy": "reject_formula_like", "preserve_policy": "explicit_with_warning", "value_policy_scope": "csv_tsv_markdown_text_values", "formula_calculation": false, "missing_formula_caches": "reject"}], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "Only the explicit routes listed in conversions are implemented; all-sheets XLSX HTML includes hidden data; stdout by default, experimental Linux/Windows/macOS output files require supported kernel/filesystem; no general media decoding (optional image-processing admits a narrow PNG subset), general archive extraction or full structural validation", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX/PPTX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement", "Concurrent changes to file contents are not prevented"]});
+            let mut value = json!({"schema_version": SCHEMA_VERSION, "version": env!("CARGO_PKG_VERSION"), "inspection_available": cfg!(any(unix, windows)), "features": ["prefix_detection", "pdf_header_evidence", "bounded_zip_metadata_detection", "read_only_plan", "bounded_batch", "json_reports", "bounded_utf8_csv_tsv_extraction", "bounded_plain_utf8_text_extraction_and_conversion", "bounded_local_utf8_text_windows", "bounded_streaming_utf8_literal_search", "bounded_xlsx_subset_extraction", "bounded_docx_subset_extraction", "bounded_docx_selected_text_markdown_output", "bounded_pptx_subset_extraction", "bounded_pptx_selected_text_output", "bounded_pdf_text_layer_extraction", "bounded_legacy_ole2_text_extraction", "bounded_odf_text_extraction", "bounded_rtf_text_extraction", "bounded_epub_text_extraction", "format_agnostic_document_command", "opt_in_sha256_inspection", "bounded_csv_tsv_html_conversion", "bounded_csv_tsv_explicit_text_xlsx_conversion", "bounded_csv_tsv_markdown_conversion", "bounded_docx_body_html_conversion", "bounded_pptx_slide_html_conversion", "bounded_pptx_slide_markdown_conversion", "bounded_xlsx_table_conversion", "bounded_xlsx_selected_markdown_conversion", "bounded_xlsx_all_sheets_html_conversion", "bounded_xlsx_all_sheets_markdown_conversion", "exact_conversion_byte_verification"], "extraction_formats": ["text", "csv", "tsv", "xlsx", "docx", "pptx", "pdf", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "epub"], "extraction_limits": {"max_input_bytes": delimited::MAX_INPUT_BYTES, "max_rows": delimited::MAX_ROWS, "max_columns": delimited::MAX_COLUMNS, "max_field_bytes": delimited::MAX_FIELD_BYTES, "max_json_bytes": delimited::MAX_JSON_BYTES}, "pptx_extraction_limits": {"max_input_bytes": pptx::MAX_INPUT_BYTES, "max_json_bytes": pptx::MAX_JSON_BYTES, "max_slides": pptx::MAX_SLIDES, "max_shapes": pptx::MAX_SHAPES, "max_paragraphs": pptx::MAX_PARAGRAPHS, "max_table_cells": pptx::MAX_TABLE_CELLS, "max_output_bytes": pptx::MAX_OUTPUT_BYTES, "max_relationships": pptx::MAX_RELATIONSHIPS, "max_relationship_bytes": pptx::MAX_RELATIONSHIP_BYTES, "max_picture_metadata_bytes": pptx::MAX_PICTURE_METADATA_BYTES, "max_xml_nodes": pptx::MAX_XML_NODES, "max_xml_retained_bytes": pptx::MAX_XML_RETAINED_BYTES}, "pptx_support": {"representation": "slide_local_stored_text_and_picture_references", "outputs": ["slides", "text"], "pictures": {"representation": "untrusted_picture_reference_metadata", "declared_content_types": ["image/png", "image/jpeg"], "image_payload_verified": false, "image_decoded": false, "ocr_performed": false, "image_exported": false, "rendering_performed": false, "alt_text_scope": "structured_metadata_only", "plain_text_marker": "generated_not_source_alt", "external_images": "unsupported"}, "slide_order": "presentation_relationship_order", "block_order": "shape_xml_order", "includes_hidden_and_blank_slides": true, "rendering_performed": false, "template_text_inherited": false, "visual_reading_order_resolved": false, "slide_local_unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "not_complete_presentation_content": true}, "docx_extraction_limits": {"max_input_bytes": docx::MAX_INPUT_BYTES, "max_json_bytes": docx::MAX_JSON_BYTES, "max_blocks": docx::MAX_BLOCKS, "max_table_cells": docx::MAX_TABLE_CELLS, "max_output_bytes_per_representation": docx::MAX_OUTPUT_BYTES, "max_relationships": docx::MAX_RELATIONSHIPS, "max_hyperlinks": docx::MAX_HYPERLINKS, "max_numbering_definitions_per_collection": docx::numbering::MAX_NUMBERING_DEFINITIONS, "max_numbering_metadata_bytes": docx::numbering::MAX_NUMBERING_METADATA_BYTES, "max_link_metadata_bytes": docx::MAX_LINK_METADATA_BYTES, "link_metadata_budget_scope": "independent_caps_for_relationship_strings_and_copied_occurrences"}, "docx_support": {"representation": "stored_body_text_in_xml_order", "outputs": ["blocks", "text", "markdown", "hyperlinks", "numbering", "layout_breaks"], "rendering_performed": false, "styles_resolved": false, "list_labels_generated": false, "numbering": {"interpretation": "declared_only_labels_and_effective_styles_unresolved", "direct_paragraph_declarations": true, "primary_style_declarations": true, "effective_styles_computed": false, "list_counters_computed": false, "list_labels_generated": false, "paragraph_index": "zero_based_including_table_cell_paragraphs"}, "unsupported_content": "fails_entire_extraction", "external_relationships_fetched": false, "hyperlinks": {"representation": "untrusted_inert_metadata", "offsets": "half_open_utf8_bytes_within_paragraph", "paragraph_index": "zero_based_including_table_cell_paragraphs", "targets_fetched": false, "targets_safety_checked": false, "live_markdown_links": false, "anchors_resolved": false, "external_relationship_scope": "main_document_hyperlinks_only"}}, "xlsx_extraction_limits": {"max_input_bytes": xlsx::MAX_INPUT_BYTES, "max_json_bytes": xlsx::MAX_JSON_BYTES, "max_part_bytes": xlsx::MAX_PART_BYTES, "max_decoded_bytes": xlsx::MAX_DECODED_BYTES, "max_sheets": xlsx::MAX_SHEETS, "max_cells": xlsx::MAX_CELLS, "max_text_bytes": xlsx::MAX_TEXT_BYTES, "max_shared_formula_groups_per_sheet": xlsx::MAX_SHARED_FORMULA_GROUPS, "max_array_formulas_per_sheet": xlsx::MAX_ARRAY_FORMULAS, "max_merged_ranges_per_sheet": xlsx::MAX_MERGED_RANGES, "max_cell_formats": xlsx::MAX_CELL_FORMATS, "max_base_styles": xlsx::MAX_CELL_FORMATS, "max_custom_number_formats": xlsx::MAX_CUSTOM_NUMBER_FORMATS}, "xlsx_selection": {"sheet_name": "exact_case_sensitive", "sheet_index": "one_based", "range": "uppercase_A1_or_rectangle", "range_without_sheet": "all_sheets", "parsing_scope": "entire_workbook", "privacy_boundary": false, "outside_range_formula_anchors": "formula_only_no_values_or_styles"}, "xlsx_number_format_support": {"interpretation": "declared_only_not_effective", "effective_format_computed": false, "display_rendering_performed": false, "date_serial_conversion_performed": false}, "xlsx_merge_support": {"representation": "merged_ranges_metadata", "fills_missing_cells": false, "alters_stored_cells": false}, "xlsx_formula_support": {"normal": "stored_text", "shared": "anchor_text_and_follower_metadata", "array": "anchor_text_range_and_member_metadata", "translation_performed": false, "calculation_performed": false, "cached_values_freshness": "unknown", "data_tables": "unsupported"}, "verification": {"scope": "exact_generated_bytes", "routes": [{"from": ["csv", "tsv"], "to": ["html"]}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_sheet_required": true}], "explicit_source_format_required": true, "max_artifact_bytes": verify::MAX_ARTIFACT_BYTES, "artifact_limit_also_uses_max_bytes": true, "max_report_bytes": MAX_VERIFY_REPORT_BYTES, "mismatch_exit_code": 6, "writes_files": false, "emits_generated_content": false, "semantic_equivalence": false, "stable_snapshot": false}, "hashing": {"algorithms": ["sha256"], "opt_in": true, "command": "inspect --sha256", "max_input_bytes": "policy_max_bytes", "default_max_input_bytes": DEFAULT_MAX_BYTES, "stable_snapshot": false}, "conversions": [{"from": ["csv", "tsv"], "to": "html", "explicit_format_required": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_output_bytes": html::MAX_HTML_BYTES, "max_json_bytes": html::MAX_JSON_BYTES}, {"from": ["xlsx"], "to": ["csv", "tsv", "html", "md"], "explicit_format_required": true, "explicit_sheet_required": true, "scope":"single_selected_sheet", "optional_range": true, "destination": "stdout", "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace", "max_rows": xlsx_table::MAX_ROWS, "max_columns": xlsx_table::MAX_COLUMNS, "max_cells": xlsx_table::MAX_CELLS, "max_output_bytes": xlsx_table::MAX_OUTPUT_BYTES, "max_json_bytes": xlsx_table::MAX_JSON_BYTES, "default_value_policy": "reject_formula_like", "preserve_policy": "explicit_with_warning", "value_policy_scope": "csv_tsv_markdown_text_values", "formula_calculation": false, "missing_formula_caches": "reject"}], "security": {"descriptor_relative_no_follow": cfg!(unix), "handle_relative_no_follow": cfg!(windows), "max_batch_files": fileforge_core::MAX_BATCH_FILES, "max_jobs": fileforge_core::MAX_JOBS, "prefix_probe_bytes": 8192, "zip_max_read_bytes": 4 * 1024 * 1024, "zip_max_directory_bytes": 1024 * 1024, "zip_max_entries": 4096, "zip_max_declared_expanded_bytes": 256 * 1024 * 1024, "zip_max_declared_entry_ratio": 1000}, "limitations": ["Unix and Windows inspection implemented; other platforms fail closed", "Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified", "Windows absolute inputs require the same lexical root spelling; prefer relative inputs", "Only the explicit routes listed in conversions are implemented; all-sheets XLSX HTML includes hidden data; stdout by default, experimental Linux/Windows/macOS output files require supported kernel/filesystem; no general media decoding (optional image-processing admits a narrow PNG subset), general archive extraction or full structural validation", "Inspect ZIP checks cover bounded metadata only; explicit XLSX/DOCX/PPTX extraction separately checks bounded ZIP payloads, CRC, XML and relationships", "OOXML labels are family candidates, not confirmed DOCX/XLSX/PPTX or macro/template subtypes", "Unsupported, ambiguous or over-budget ZIP metadata is rejected, including ZIP64, encryption and nonstandard data descriptor layouts", "Standard non-ZIP64 12/16-byte data descriptors are checked for metadata consistency only; inspect does not calculate payload CRCs", "No timeout or cancellation enforcement for inspection, extraction or structured conversion", "Concurrent changes to file contents are not prevented"]});
             value["ooxml_compatibility"] = json!({"command":"--ooxml-compatibility <strict|lossy>","default":"lossy","strict":{"max_input_bytes":xlsx::MAX_INPUT_BYTES,"unknown_markup":"fails_entire_extraction"},"lossy":{"max_input_bytes":MAX_COMPAT_INPUT_BYTES,"max_part_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_PART_BYTES,"max_decoded_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_DECODED_BYTES,"omits_only_declared_non_text_markup":true,"text_bearing_unknown_markup":"still_fails_entire_extraction","external_targets":"inert_never_fetched","loss_codes":["ooxml_omitted_markup","ooxml_omitted_relationship","ooxml_external_target_inert","ooxml_omitted_shape","ooxml_omitted_orphan_part","ooxml_textbox_linearized"],"warning_code":"ooxml_compatibility_policy","fidelity":"lossy_partial_content","security_checks_relaxed":false,"source_and_zip_unmodified":true}});
             value["document"] = json!({
                 "command": "document <input> [--to text]",
@@ -552,6 +641,8 @@ fn run(cli: Cli) -> io::Result<u8> {
                     "text": "decoded_utf8_text"
                 },
                 "sections": "page_per_pdf_page, sheet_per_worksheet, slide_per_slide, chapter_per_spine_item",
+                "section_omission_flag": "--no-sections",
+                "max_workbook_text_bytes": fileforge_core::document::MAX_WORKBOOK_TEXT_BYTES,
                 "pdf_only_fields": ["pages", "needs_ocr", "pdf_type", "pages_needing_ocr"],
                 "read_targets": ["text"],
                 "markdown_target": "not_a_read_target_use_convert",
@@ -568,22 +659,17 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "unsupported_examples":["png","jpeg","webp","gif","pdf","docx","pptx"],
                 "plan_unsupported_target":{"diagnostic":"no_conversion_engine","exit_code":3,"outputs":[]},
                 "convert_unsupported_target":{"diagnostic":"invalid_arguments","exit_code":2,"outputs":[]},
-                "note":"A target name does not declare a capability. There is no image or PDF conversion target."
+                "note":"This enum is for structured conversion. See rendering for PDF and page image routes."
             });
-            value["rendering"] = json!({
-                "available":false,
-                "document_to_image":false,
-                "document_to_pdf":false,
-                "pdf_to_image":false,
-                "page_rasterization":false,
-                "office_visual_fidelity":false,
-                "html_conversion_is_rendering":false,
-                "text_extraction_is_rendering":false,
-                "extract_image_is_rendering":false,
-                "external_process_or_network_used":false,
-                "extract_image_contract":"original_embedded_bytes_structure_only",
-                "reason":"Content extraction and visual rendering are deliberately separate capabilities; ADR-0001 does not admit a general conversion or rendering engine, and does not hide data loss behind a success response.",
-                "consumer_guidance":"Do not use FileForge for PPT/Word to image or PDF conversion. HTML and Markdown outputs are escaped stored text, not visual pages."
+            value["rendering"] = render::capabilities();
+            value["reformat"] = reformat::capabilities();
+            value["delimited_input"] = json!({
+                "command": "extract --format csv|tsv",
+                "encodings": ["utf-8", "utf-16le", "utf-16be", "gbk", "gb18030"],
+                "delimiters": ["comma", "semicolon", "tab", "pipe"],
+                "default_encoding": "utf-8",
+                "max_input_bytes": delimited::MAX_INPUT_BYTES,
+                "max_decoded_bytes": delimited::MAX_DECODED_BYTES
             });
             value["image_transcode_geometry"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","crop":"--crop x,y,width,height (EXIF-oriented visual pixels)","rotate":[90,180,270],"flip":["horizontal","vertical"],"order":["icc_to_srgb","exif_orientation","crop","rotate_clockwise","flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"target_bytes_compatible":false,"max_geometry_pixels":4194304,"max_geometry_side":4096,"retained_samples_exact":true,"hidden_rgb_preserved":true,"no_overwrite":true,"hard_memory_or_time_bound":false});
             value["image_transcode_resize"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","required_pair":["--max-width","--max-height"],"algorithm_flag":"--resize-algorithm","algorithms":["lanczos3","nearest"],"default_algorithm":"lanczos3","source_formats":["png","jpeg","webp"],"target_formats":["png","jpeg","webp"],"max_output_pixels":4194304,"max_output_side":4096,"max_output_bytes":8388608,"source_admission_unchanged":true,"allow_upscale":false,"fit":"inside_box_floor_minimum_one_pixel","order":["source_admission","icc_to_srgb","exif_orientation","optional_crop_rotate_flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"lossless_resampling":false,"hard_memory_or_time_bound":false});
@@ -717,6 +803,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             value["mcp"] = json!({
                 "experimental":true,"build_feature":"mcp","enabled":cfg!(feature = "mcp"),
                 "command":"serve mcp","transport":"stdio_json_rpc","explicit_root_required":true,
+                "document_tool":"fileforge_document",
                 "client_root_expansion":false,"read_only":true,"max_launch_input_bytes":DEFAULT_MAX_BYTES,
                 "stdout":"protocol_only","json_flag_supported":false
             });
@@ -773,7 +860,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 "published_not_durable_retains_digest":true,
                 "authenticity_or_durability_guarantee":false
             });
-            emit(&value, cli.json, "Implemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nPDF inspection reports header declaration evidence only in input.pdf_header; no PDF text extraction, rendering, document validation or safety scan. Inspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. search-text streams at most 16 MiB for exact overlapping UTF-8 literals, emits bounded offset matches only and validates the entire scan range even when result limits are reached; not regex or a stable snapshot. Literal CLI arguments may be locally visible. read-text provides bounded local UTF-8 byte windows up to 1 MiB with at most 3 lookahead bytes; explicit max-bytes still bounds entire file size. Unread bytes are unvalidated, pagination is not a stable snapshot, and human output is ASCII-escaped. Explicit text extraction reads complete bounded UTF-8, removes one initial BOM with metadata, preserves CR/LF, and rejects ASCII controls except TAB/CR/LF. Non-JSON output is an ASCII-escaped JSON report; convert/verify --format text --to html|md uses escaped pre/code or a bounded Markdown fence, not prompt-injection sanitization. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. DOCX HTML --include-pictures explicitly accepts supported body-inline references as fixed missing-image markers; no image pixels, source alt/name/URL, decoding or visual reconstruction, default still rejects pictures. DOCX body to standalone offline HTML conversion is available with convert --format docx --to html: escaped paragraphs/tables only, no active links, external resources, pagination, styles or numbering reconstruction; not visual fidelity. CSV/TSV to file-only explicit-text XLSX (fixed Sheet1, no formulas, consumer/copy-paste risks), CSV/TSV/HTML/Markdown and selected XLSX sheet to CSV/TSV/HTML conversion are available. Delimited Markdown pads ragged rows with empty cells (lossy; row_widths retained in metadata), uses generated labels and escaped GFM cells; source text remains untrusted, not prompt-injection sanitized. Delimited re-encoding preserves decoded strings and ragged rows, quotes every field, emits UTF-8 without BOM and CRLF records, and retains embedded field newlines. Every delimited source cell is text, so negative numeric text also requires explicit preserve. XLSX single-sheet Markdown uses generated column labels and escaped GFM cells, not prompt-injection sanitization; default text-value screening still applies. XLSX requires an explicit sheet, or --all-sheets for HTML/Markdown including hidden/veryHidden and empty sheets; optional range is not a privacy boundary. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. DOCX --include-pictures explicitly admits body-inline references with generated markers in a full report only, conflicting with --to/--include-headers-footers. extract-image --format docx exports one admitted body-inline original image; source defaults to pptx. PPTX extract-image exports one original PNG or limited baseline JPEG by --picture index to mandatory --output-root/--output only; structural checks without pixel decoding or sanitization. PPTX to offline HTML also supports --slides, source-order sections with hidden markers and fixed missing-image placeholders, without visual restoration. PPTX convert --to md produces fenced paragraphs and escaped GFM tables with no active source links, not trusted or prompt-injection sanitized content. Verify supports DOCX/PPTX to HTML and PPTX to Markdown with the same options. Verify checks exact regenerated bytes for explicit CSV/TSV to CSV/TSV/HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is available via convert --format pptx --to md (not extract --to md); source content remains untrusted, not prompt-injection sanitized. Optional --slides 1,3-5 filters after full presentation validation and core budgets; source order and original slide/picture indices are retained. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
+            emit(&value, cli.json, "Render trusted Office/PDF pages with the separate render command and configured local executables. See render --help.\nImplemented: prefix and bounded ZIP metadata inspection, OOXML family candidates, read-only planning, bounded inspection batch, JSON reports.\nPDF inspection reports header declaration evidence only in input.pdf_header; no PDF text extraction, rendering, document validation or safety scan. Inspection is implemented on Unix and Windows. Windows requires drive-letter roots and rejects reparse points and alternate data streams; network-backed filesystems are unverified. Prefer relative input paths. Inspect does not validate ZIP payloads, CRCs, XML or relationships. OOXML candidates do not confirm exact Office subtypes. search-text streams at most 16 MiB for exact overlapping UTF-8 literals, emits bounded offset matches only and validates the entire scan range even when result limits are reached; not regex or a stable snapshot. Literal CLI arguments may be locally visible. read-text provides bounded local UTF-8 byte windows up to 1 MiB with at most 3 lookahead bytes; explicit max-bytes still bounds entire file size. Unread bytes are unvalidated, pagination is not a stable snapshot, and human output is ASCII-escaped. Explicit text extraction reads complete bounded UTF-8, removes one initial BOM with metadata, preserves CR/LF, and rejects ASCII controls except TAB/CR/LF. Non-JSON output is an ASCII-escaped JSON report; convert/verify --format text --to html|md uses escaped pre/code or a bounded Markdown fence, not prompt-injection sanitization. CSV/TSV UTF-8 table extraction is available with an explicit dialect and hard limits. Explicit XLSX subset extraction preserves stored cells, normal formula text, shared anchors/followers and array anchors/ranges/members. Merged ranges are metadata only; stored cells are not filled or altered. Number formats are declarations only, not effective formats; inheritance and locale are unresolved, with no display rendering or date-serial conversion. Formula caches may be absent or stale. No formula translation, calculation or rendering is performed. Optional inspect --sha256 streams a complete-input hash within --max-bytes; concurrent file changes are not prevented. DOCX extract --to text|md selects exact UTF-8 text/escaped Markdown output; blocks, hyperlink targets and numbering/style metadata are omitted. Default extraction remains the full report. Raw output sends warnings and SHA-256 to stderr; JSON uses output_format plus text/markdown and output_sha256. Paired output flags publish the selected artifact with the same experimental platform/root/no-overwrite restrictions as convert. Explicit DOCX extraction preserves stored body paragraphs and simple rectangular tables in XML order, not rendered/visible text. Styles and visibility are unresolved; inherited hidden text may be included. Numbering and primary-style declarations are metadata only; effective styles and list counters are not computed, and list labels are not generated. Unsupported objects, revisions, fields, notes, headers and footers fail the entire extraction. Markdown escapes source text and uses HTML tables. Hyperlink targets are untrusted inert metadata, never fetched, safety-checked or emitted as live Markdown links; anchors are unresolved. DOCX HTML --include-pictures explicitly accepts supported body-inline references as fixed missing-image markers; no image pixels, source alt/name/URL, decoding or visual reconstruction, default still rejects pictures. DOCX body to standalone offline HTML conversion is available with convert --format docx --to html: escaped paragraphs/tables only, no active links, external resources, pagination, styles or numbering reconstruction; not visual fidelity. CSV/TSV to file-only explicit-text XLSX (fixed Sheet1, no formulas, consumer/copy-paste risks), CSV/TSV/HTML/Markdown and selected XLSX sheet to CSV/TSV/HTML conversion are available. Delimited Markdown pads ragged rows with empty cells (lossy; row_widths retained in metadata), uses generated labels and escaped GFM cells; source text remains untrusted, not prompt-injection sanitized. Delimited re-encoding preserves decoded strings and ragged rows, quotes every field, emits UTF-8 without BOM and CRLF records, and retains embedded field newlines. Every delimited source cell is text, so negative numeric text also requires explicit preserve. XLSX single-sheet Markdown uses generated column labels and escaped GFM cells, not prompt-injection sanitization; default text-value screening still applies. XLSX requires an explicit sheet, or --all-sheets for HTML/Markdown including hidden/veryHidden and empty sheets; optional range is not a privacy boundary. Stored values only, no recalculation; absent formula caches fail. CSV/TSV rejects recognized formula-like text by default; explicit preserve retains injection risk. Stdout by default. Paired --output-root DIR --output LEAF enables experimental atomic no-replace files on allowlisted Linux filesystems, Windows local NTFS or macOS local APFS; supported kernel/filesystem/permissions required. Windows and macOS successful publication returns published_not_durable and exit 1: file sync completed but directory durability is unconfirmed. Windows staging is exclusively held, named, and inherits the trusted root ACL. macOS requires an effective-user-owned root with no group/other write permission, no extended ACL entries, no symlink components, and a mount that enforces ownership. Same-UID or privileged interference and permission changes are outside its threat model. macOS named staging uses a private 0700 directory and 0600 file; cleanup is best effort with no crash janitor. Network filesystems and other platforms fail closed. Unknown publication outcomes require reconciliation, not retry or deletion. File mode emits metadata, not converted content. Conversion SHA-256 identifies exact UTF-8 artifact bytes, not JSON framing or source authenticity. JSON reports use output_sha256; published file receipts use publication.sha256, including unconfirmed durability. Raw stdout remains the artifact; its digest goes to stderr after write and flush. Sync completion does not guarantee persistence on volatile storage. DOCX --include-pictures explicitly admits body-inline references with generated markers in a full report only, conflicting with --to/--include-headers-footers. extract-image --format docx exports one admitted body-inline original image; source defaults to pptx. PPTX extract-image exports one original PNG or limited baseline JPEG by --picture index to mandatory --output-root/--output only; structural checks without pixel decoding or sanitization. PPTX to offline HTML also supports --slides, source-order sections with hidden markers and fixed missing-image placeholders, without visual restoration. PPTX convert --to md produces fenced paragraphs and escaped GFM tables with no active source links, not trusted or prompt-injection sanitized content. Verify supports DOCX/PPTX to HTML and PPTX to Markdown with the same options. Verify checks exact regenerated bytes for explicit CSV/TSV to CSV/TSV/HTML and selected XLSX to CSV/TSV/HTML routes, not semantic equivalence or Office validation; read-only, no generated content, mismatch exit 6. PPTX extraction provides slide-local stored paragraphs, simple tables and untrusted PNG/JPEG picture references, including hidden/blank slides, without payload verification, decoding, OCR, image export, template text inheritance or rendering; unsupported slide-local content fails entirely. PPTX extract --to text selects exact UTF-8 slide-local text with generated slide/picture markers, including hidden and blank slides; structured slides/blocks and picture-reference names, titles and alt descriptions are omitted. PPTX Markdown is available via convert --format pptx --to md (not extract --to md); source content remains untrusted, not prompt-injection sanitized. Optional --slides 1,3-5 filters after full presentation validation and core budgets; source order and original slide/picture indices are retained. Raw warnings and SHA-256 go to stderr; JSON uses output_format, text and output_sha256. Paired output flags use the same experimental publication restrictions and metadata-only receipts as convert.")?;
             return Ok(0);
         }
         Command::Formats => {
@@ -805,6 +892,8 @@ fn run(cli: Cli) -> io::Result<u8> {
     }
     if let Command::Extract {
         format,
+        encoding,
+        delimiter,
         sheet,
         sheet_index,
         range,
@@ -816,6 +905,19 @@ fn run(cli: Cli) -> io::Result<u8> {
         ..
     } = &cli.command
     {
+        if (encoding.is_some() || delimiter.is_some())
+            && !matches!(format, ExtractionFormat::Csv | ExtractionFormat::Tsv)
+        {
+            return emit_local_job(
+                Err(fileforge_core::Error {
+                    code: "invalid_arguments",
+                    message: "--encoding and --delimiter require --format csv or tsv".into(),
+                    exit_code: 2,
+                }),
+                cli.json,
+                |_| String::new(),
+            );
+        }
         if *include_merged_cells
             && (!matches!(format, ExtractionFormat::Docx)
                 || to.is_some()
@@ -2537,7 +2639,31 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Document { input, to } => {
+        Command::Render(args) => emit_local_job(
+            render::execute(args, &policy, cli.max_bytes),
+            cli.json,
+            |report| {
+                format!(
+                    "Rendered artifacts saved in {}",
+                    report["output_dir"].as_str().unwrap_or_default()
+                )
+            },
+        ),
+        Command::Reformat(args) => emit_local_job(
+            reformat::execute(args, &policy, cli.max_bytes),
+            cli.json,
+            |report| {
+                format!(
+                    "Converted artifact saved in {}",
+                    report["output_dir"].as_str().unwrap_or_default()
+                )
+            },
+        ),
+        Command::Document {
+            input,
+            to,
+            no_sections,
+        } => {
             if matches!(to, Some(DocumentTarget::Md)) {
                 let message =
                     "document --to supports only text; Markdown is a conversion target, not a read";
@@ -2548,8 +2674,8 @@ fn run(cli: Cli) -> io::Result<u8> {
                 }
                 return Ok(2);
             }
-            let result = fileforge_core::document::extract(&policy, &input);
-            if matches!(to, Some(DocumentTarget::Text)) {
+            let mut result = fileforge_core::document::extract(&policy, &input);
+            if matches!(to, Some(DocumentTarget::Text)) && !cli.json {
                 if result.exit_code == 0 {
                     let mut stdout = io::stdout().lock();
                     stdout.write_all(result.text.as_bytes())?;
@@ -2560,6 +2686,9 @@ fn run(cli: Cli) -> io::Result<u8> {
                     }
                 }
                 return Ok(result.exit_code);
+            }
+            if no_sections {
+                result.sections.clear();
             }
             let Some(encoded) = bounded_json(&result, fileforge_core::document::MAX_JSON_BYTES)
             else {
@@ -2601,8 +2730,14 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.exit_code)
         }
-        Command::Extract { input, format, .. } => {
-            let delimiter = match format {
+        Command::Extract {
+            input,
+            format,
+            encoding,
+            delimiter,
+            ..
+        } => {
+            let format = match format {
                 ExtractionFormat::Csv => Delimiter::Csv,
                 ExtractionFormat::Tsv => Delimiter::Tsv,
                 ExtractionFormat::Xlsx
@@ -2621,7 +2756,15 @@ fn run(cli: Cli) -> io::Result<u8> {
                     unreachable!()
                 }
             };
-            let report = delimited::extract(&policy, &input, delimiter);
+            let report = delimited::extract_with_options(
+                &policy,
+                &input,
+                format,
+                delimited::ExtractOptions {
+                    encoding: encoding.unwrap_or(TableEncoding::Utf8).into(),
+                    delimiter: delimiter.map(Into::into),
+                },
+            );
             // Serialize before writing anything: oversized output must not leak a partial table.
             let encoded = serde_json::to_vec(&report).map_err(io::Error::other)?;
             if encoded.len() + 1 > delimited::MAX_JSON_BYTES {

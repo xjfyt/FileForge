@@ -116,7 +116,7 @@ fn huffman(data: &[u8], tables: &mut [[bool; 2]; 2]) -> Result<(), Error> {
     Ok(())
 }
 /// Does not consume Huffman bits or count MCUs. Arbitrary entropy data can pass.
-pub(crate) fn check(bytes: &[u8]) -> Result<JpegEvidence, Error> {
+pub fn check(bytes: &[u8]) -> Result<JpegEvidence, Error> {
     if bytes.len() > embedded_image::MAX_IMAGE_BYTES {
         return Err(budget());
     }

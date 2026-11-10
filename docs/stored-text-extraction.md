@@ -14,17 +14,16 @@
 | 纯本地解析，零网络、零外部进程 | 调用云端 OCR、云转换或任何外部引擎 |
 | 遇到加密文档明确拒绝 | 尝试解密 |
 
-**没有任何一条路径会调用 OCR。** PDF 扫描件只会被**标记**为 `needs_ocr=true`，
-逐页列出 `pages_needing_ocr`，把决定权交给调用方。
+存储文本读取报告 `pages_needing_ocr`，全篇没有文本层时另标记 `needs_ocr=true`。
+文字识别由宿主决定。 [宿主边界](integration-contract.md#模型与线上服务边界)
 
-本文只描述**已经实现**的行为。还没实现的部分（PDF 部分成功、XLS 日期格式、RTF 双字节代码页、
-加密 OOXML 诊断码等）单独记在[未完成事项与已知限制](known-gaps.md)里，含触发条件与建议方案。
+这张表描述存储文本读取。视觉导出使用独立的 `render` 命令。PDF 部分成功和 XLS 日期格式等缺口另有记录。 [渲染接入](integration-contract.md#二页图与-pdf-渲染) · [已知限制](known-gaps.md)
 
 ## 二、`document` 统一入口
 
 ```bash
 fileforge --root <root> document <input> [--to text]
-fileforge --root <root> --json document <input>
+fileforge --root <root> --json document <input> [--no-sections]
 ```
 
 流程是「探测 → 路由 → 统一信封」：
@@ -40,14 +39,14 @@ fileforge --root <root> --json document <input>
 | `format` | 实际读取到的家族：`docx`/`xlsx`/`pptx`/`pdf`/`doc`/`xls`/`ppt`/`odt`/`ods`/`odp`/`rtf`/`epub`/`text` |
 | `source` | 文本来源路径，见下表；**没有 OCR / 云端取值** |
 | `text` / `text_chars` | 全文与字符数（`chars()`，不是字节） |
-| `sections` | PDF 一页一项、XLSX 一表一项、PPTX 一页一项、EPUB 一章一项；单流文档为 `Body` |
+| `sections` | PDF 一页一项、XLSX 一表一项、PPTX 一页一项、EPUB 一章一项。传 `--no-sections` 时为空数组 |
 | `pages` | **仅 PDF**，页数 |
-| `needs_ocr` | **仅 PDF**，是否存在无文本层的页 |
+| `needs_ocr` | **仅 PDF**，是否全篇无文本层 |
 | `pdf_type` | **仅 PDF**，`text_based` / `scanned` / `mixed` |
 | `pages_needing_ocr` | **仅 PDF**，一基页码升序 |
 | `engine` / `fidelity` | 实际执行的引擎与保真声明 |
 | `input.detected_format` | 探测能证明的容器（`odf`/`ole2`/`ooxml_word`/…），与 `format` 不同是正常的 |
-| `diagnostics` / `warnings` | 失败原因与降级说明 |
+| `diagnostics` / `warnings` / `losses` | 失败原因、降级说明与逐项解析损失 |
 | `exit_code` | 与 CLI 退出码一致 |
 
 `source` 取值：
@@ -65,6 +64,7 @@ fileforge --root <root> --json document <input>
 | `decoded_utf8_text` | 纯 UTF-8 文本 / Markdown |
 
 `--to md` 不是读取目标（exit 2）：Markdown 是 `convert` 的**转换**目标，不是读取表示。
+`--to text` 默认输出裸文本，与 `--json` 一起使用时返回报告。XLSX 的制表符展开限制为 8 MiB，超限可用 `extract --format xlsx` 按表或范围读取稀疏单元格。
 
 退出码沿用全局含义：`1` 是 I/O 失败（路径不存在、权限），`2` 是输入结构损坏，`3` 是
 「识别了但不支持 / 需要 OCR / 已加密」，`4` 是预算或安全检查拒绝。`document` **保留探测阶段的
@@ -91,8 +91,8 @@ fileforge --root <root> --json document <input>
 - **空格策略**：几何间隙先挂起（`pending_space`），在下一个字符到来时才决定是否落成空格；
   两侧都是 CJK 时该间隙视为字距而非词界，不插空格。这一条直接影响中文 PDF 的可读性
   （否则会得到 `检 测 维 度`）。
-- **分类**：`text_based`（全部页有文本）、`scanned`（全部页无文本）、`mixed`；
-  `needs_ocr` 为「存在无文本层页」。
+- **分类**：`text_based`（全部页有文本）、`scanned`（全部页无文本）、`mixed`。
+  `needs_ocr` 只标记全篇无文本层，混合 PDF 按 `pages_needing_ocr` 选页。
 - **拒绝**：`/Encrypt` 一律拒绝（`encrypted_pdf`），不求凭据、不尝试解密。
 
 预算：输入 64 MiB、单流 32 MiB、累计解码 128 MiB、5000 页、20 万对象、嵌套 32 层、
@@ -110,7 +110,7 @@ fileforge --root <root> --json document <input>
   （`\r` → 换行、`\x07` → 制表、域标记丢弃）。
 - **XLS**：BIFF8 记录流，`BOF` 版本校验、`FILEPASS` 加密拒绝、`BOUNDSHEET` 表名、
   `SST` + `CONTINUE` 跨行分段（每段重启 option byte）、`LABELSST`/`LABEL`/`NUMBER`/`RK`/`MULRK`/
-  `FORMULA` 缓存值。RK 三种编码（整数、IEEE 高 32 位、除 100）全部解码。
+  `FORMULA` 缓存值，包括随后的 `STRING` 与跨记录缓存。按 `BOUNDSHEET` 偏移分配到对应工作表。RK 三种编码（整数、IEEE 高 32 位、除 100）全部解码。
 - **PPT**：`recVer|recType|recLen` 记录树，仅 `recVer & 0xF == 0xF` 视为容器；
   **只收集 Slide 容器内的文本原子**，且要求文本原子紧跟其 `TextHeaderAtom`。
   母版（`1016`）、备注（`1008`）与大纲列表（`4080`）会被跳过：它们在幻灯片之前出现，
@@ -124,7 +124,7 @@ fileforge --root <root> --json document <input>
 - ODT：`text:h`/`text:p` 为段落，`text:span`/`text:a` 内联并入，`text:s`（按 `text:c` 展开空格）、
   `text:tab`、`text:line-break` 有明确字符含义，表格按行输出为制表符分隔。
 - ODS：每张 `table:table` 一个 section，`table-row`/`table-cell` 展开
-  `number-columns-repeated`/`number-rows-repeated`（单次重复上限 1024，属性是声明不是尺寸）。
+  `number-columns-repeated`/`number-rows-repeated`（单次重复上限 1024）。缺少显示文本时读取有类型的存储值，按预算展开。
 - ODP：每个 `draw:page` 一个 section，`text:p` 逐段输出；`notes`（备注页）不计入幻灯片正文。
 - 批注（`office:annotation`）与修订记录（`text:tracked-changes`）**不进正文**。
 - `META-INF/manifest.xml` 含 `encryption-data` 时拒绝（`encrypted_document`）。
@@ -137,14 +137,11 @@ fileforge --root <root> --json document <input>
   URL 指令不留。
 - `\uN`（含负值回绕到 UTF-16 区）按 `\ucN` 丢弃后续替代字符；跨两个转义的 UTF-16 代理对
   （BMP 外字符，如 emoji）会合并成一个字符，落单的半个代理输出 U+FFFD 而不是被静默丢弃；
-  `\'hh` 连续字符合成一个字节串后 **先按 UTF-8 解码、失败再按 Windows-1252 回退**——
-  这同时覆盖「UTF-8 分字节转义」和「单字节代码页」两种生产习惯。
+  原始字节与 `\'hh` 转义合成字节串后，按组内已声明的 `\ansicpg` 解码。支持 932、936、949、950、1250 至 1258、54936、65001。
+  没有受支持的声明时保留原有 UTF-8 和 Windows-1252 回退。
 - `\par`/`\line`/`\sect`/`\page`/`\row` 为换行，`\tab`/`\cell` 为制表符，
   `\emdash`/`\endash`/`\bullet`/引号类为符号字符；`\bin` 跳过其后 N 字节原始数据。
 - 括号不平衡直接拒绝（`invalid_rtf`），不做容错补齐。
-
-**已知限制**：GBK/GB18030 等双字节代码页的 `\'hh` 序列没有解码表，会退化成 CP1252 外观
-（例如 `ÖÐ`）。实际 Word 生成的 CJK RTF 以 `\uN` 为主，因此多数文件不受影响；这一条不隐藏。
 
 ## 七、EPUB
 
@@ -188,7 +185,7 @@ fileforge --root <root> --json document <input>
 - 端到端：`crates/fileforge-cli/tests/document.rs` 用 `tests/fixtures/markup/` 下由
   `generate.py` 生成的 ODT/ODS/ODP/RTF/EPUB 真实包体，验证读取结果、信封字段、
   拒绝路径与临时文件排除。
-- 真实语料：`test_data` 全部 138 个文件经 `document` 读取，133 成功，3 个为未知容器
-  （加密 OOXML 变体，前缀不匹配任何已知签名），2 个为自动排除的临时文件。
+- 真实语料：逐个执行 `document` 读取 `test_data` 的 138 个文件，133 成功，3 个 XLSX 的容器未识别，
+  2 个临时文件被自动排除。
   其中 83 个 PDF 全部解析成功，2 个扫描件正确标记 `needs_ocr`；4 个旧版 Office 文件
   （2 doc / 1 xls / 1 ppt）全部读出正文。

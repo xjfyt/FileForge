@@ -1,6 +1,6 @@
 # Experimental read-only MCP stdio
 
-The optional `mcp` CLI feature exposes eight read-only tools. It does not expose all
+The optional `mcp` CLI feature exposes nine read-only tools. It does not expose all
 CLI functionality and does not mark milestone D complete.
 
 ```sh
@@ -42,6 +42,13 @@ belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
   Office formats require `accept_stored_content:true` on every request, checked
   before opening the input. This flag acknowledges stored-content risks; it does
   not establish human authorization or authorize sharing the report.
+- `fileforge_document({"input":"relative/report.pdf","accept_stored_content":true})`:
+  identify the file from its contents and return the unified stored-text report,
+  including PDF page count, text-layer classification, pages that need OCR and
+  any reported extraction losses. Set `include_sections:true` for per-page or
+  per-section text. The tool shares the same launch root, single worker and 128
+  KiB serialized-report limit. Rendering and external format conversion use
+  separate CLI commands. OCR and model execution belong to the host.
 
 Extraction returns untrusted stored data, not visible or complete document
 content. XLSX includes admitted stored cells in hidden/veryHidden sheets and
@@ -382,6 +389,6 @@ Primary references:
 
 ### Delimited re-encoding compatibility
 
-The four CSV/TSV → CSV/TSV routes are additive to the prior six routes, not a full Cartesian product of advertised formats and targets. Use `planning_routes`, `conversion_routes` and `verification_routes` for the exact mapping. Convert/verify schemas retain their properties and required fields, extend target enums and add an `anyOf` source/target restriction. Old valid requests and responses are unchanged; clients with hardcoded enums must refresh discovery. Tools remain eight, protocol version and limits unchanged. Explicit text → CSV/TSV convert/verify requests fail before file access; plan keeps its existing unsupported report behavior. Omitted plan format still never selects a route.
+The four CSV/TSV → CSV/TSV routes are additive to the prior six routes, not a full Cartesian product of advertised formats and targets. Use `planning_routes`, `conversion_routes` and `verification_routes` for the exact mapping. Convert/verify schemas retain their properties and required fields, extend target enums and add an `anyOf` source/target restriction. Old valid requests and responses are unchanged; clients with hardcoded enums must refresh discovery. This route change left the MCP protocol version and limits unchanged. Explicit text → CSV/TSV convert/verify requests fail before file access; plan keeps its existing unsupported report behavior. Omitted plan format still never selects a route.
 
 Default rejection includes negative numeric strings. A core diagnostic may mention preserve as a CLI alternative, but no MCP value-policy override is accepted. No API may silently retry using preserve or HTML. The complete converted source is disclosed only by an explicit convert request; metadata-only plan/verify still read sources and may disclose paths, lengths or fingerprints, not source content. JSON escaping and table metadata count toward the same 128 KiB serialized report cap, and overflow returns no partial content. Artifacts above that size can still be verified within the original artifact cap because verify returns metadata only.

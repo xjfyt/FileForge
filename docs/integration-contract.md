@@ -11,18 +11,64 @@
 - `capabilities.conversion_targets` 给出同一枚举、`unsupported_examples`，以及两类拒绝行为：
   - `plan --to <未支持目标>` → `no_conversion_engine`，exit 3，不产出任何文件；
   - `convert --to <未支持目标>` → `invalid_arguments`，exit 2，参数解析阶段即拒绝。
-- `capabilities.rendering` 是渲染能力的机器可读声明，当前**所有字段均为 `false`**。
+- `capabilities.rendering` 单独报告 `render` 路线。读取 `available`、`backends` 和 `required_flag` 确认可用的接口，再配置对应的本地可执行文件和受信输入目录。
 
-目标名称本身不构成能力声明。传入 `png`、`pdf`、`jpeg`、`webp` 不会得到图片，只会得到明确的拒绝。
+目标名称取决于命令。页图和 PDF 导出走 `render`，已有位图的 JPEG 或 WebP 转码走 `image`。
 
-## 二、渲染能力不存在（重要）
+## 二、页图与 PDF 渲染
 
-| 需求 | FileForge |
-| --- | --- |
-| PPT/PPTX/DOC/DOCX → 图片（PNG/JPEG/WebP） | 不支持 |
-| 任意文档 → PDF | 不支持 |
-| PDF → 页面图片 | 不支持 |
-| 保留版式、字体、母版、分页的「高保真转换」 | 不支持 |
+| `--backend` | 输入 | 输出 |
+| --- | --- | --- |
+| `wordcraft` | DOC / DOCX | PDF / PNG / JPG |
+| `deckcraft` | PPTX | PDF / PNG / JPG |
+| `libreoffice` | DOC / DOCX / PPT / PPTX / XLS / XLSX / ODT / ODS / ODP / RTF | PDF / PNG / JPG |
+| `poppler` | PDF | PNG / JPG |
+
+```sh
+fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
+  --office-exe /tools/deckcraft-cli --poppler-bin /tools/poppler/bin \
+  --output-dir /trusted/out --trusted-input --to png --pages 1,3-5 \
+  --max-side 1600 --timeout-secs 120
+```
+
+- 使用绝对路径配置 `--office-exe` 和 `--poppler-bin`。`poppler` 后端直接读取 PDF，不传 `--office-exe`。
+- OOXML 输入按容器和主内容类型识别。带宏的 OOXML 包和模板类型不在 DOCX/PPTX 渲染路线内。
+- PDF 导出包含整篇。PNG 和 JPG 使用导出后 PDF 的 1 基页码，PDF 输入则使用原文件的页码。`--max-side` 控制最长边的像素数。
+- Calc 按工作簿的打印设置分页，隐藏工作表不会被强制导出，页码不是工作表序号。精确工作表或 A1 范围的打印导出由宿主另行路由。
+- `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`outputs` 只列本次产物。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
+- `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
+- 字体和版式取决于实际引擎、安装版本和本地字库。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
+- WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
+- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多 256 页，最终产物合计 256 MiB。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。Windows 超时只终止直接子进程。
+
+### MiWork 和其他智能体接入
+
+调用方从显式配置选择后端，用参数数组启动 FileForge，检查进程退出码及 JSON 状态，再验证和登记本次产物。
+MiWork 应在宿主保留工作区读写检查、进程权限和取消控制、云服务路由以及产物登记。
+PNG 的 `outputs[].source_page` 可映射到 MiWork 的 `renderedPageMap[].sourcePage`，`path` 映射到该条目的 `path`。
+对于 Office 输入，映射的基准是引擎导出的 PDF，应先确认隐藏页等行为满足宿主的页码约定。
+当前只读 MCP 工具集不提供 `render`。 [MCP 合同](mcp-stdio.md)
+
+### Office 格式转换
+
+`reformat` 要求显式指定 `--backend`、`--engine-exe`、`--from`、`--to`、已有的 `--output-dir` 和 `--trusted-input`。
+LibreOffice 执行 DOC/RTF → DOCX、XLS → XLSX 和 PPT → PPTX。
+Pandoc 执行 Markdown/HTML/TXT → DOCX、DOCX → Markdown/HTML/TXT、Markdown ↔ HTML、HTML → TXT、TXT → HTML，以及文本型 PDF → DOCX。
+后者把可完整解码的已存储文本作为惰性文本写入新文档，报告 `fidelity=stored_pdf_text_only_no_layout`。
+遇到扫描页或无法解码的字形会整体拒绝，表格、图片和原版式需使用其他服务。
+Markdown/HTML/TXT 可先转 DOCX，再交给 `render` 出 PDF 或页图。这条路线采用文档布局，浏览器 CSS 和外部资源另由宿主处理。TXT 和 PDF 的文字桥接上限为 4 MiB。
+
+```sh
+fileforge --root /trusted/in --json reformat old.ppt --backend libreoffice \
+  --engine-exe /tools/soffice --from ppt --to pptx --output-dir /trusted/out --trusted-input
+```
+
+### 模型与线上服务边界
+
+FileForge 负责可独立运行的本地探测、解析、转换和渲染。扫描或混合 PDF 的 `document.pages_needing_ocr` 列出缺少可读文本层的页，宿主可以用 `render` 取得这些页的静态图像。
+OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责。 [MiWork 覆盖矩阵](miwork-coverage.md)
+
+### 已存储内容和嵌入图像
 
 `convert --format docx|pptx --to html` 是把**已提取的存储文本**套进静态 HTML 模板，报告
 `rendering_performed:false`、`fidelity=..._not_visual_fidelity`，没有样式、分页、位置或图片重建。
@@ -35,11 +81,7 @@ PPTX→HTML 中的 `[Picture N: image content not extracted]` 是固定缺失标
 `image` 子命令（需 `image-processing` feature）只处理**已经存在的位图文件**的
 info/transcode/resize/crop/rotate/reencode/optimize，不接受文档作为输入。
 
-依据见 [ADR-0001](decisions/ADR-0001-dependency-selection.md)、[ADR-0003](decisions/ADR-0003-pptx-rendering.md)、
-[上游选型审计](upstreams.md) 与[路线图](roadmap.md)。内容提取、结构化编辑、视觉渲染被刻意视为独立能力；
-**不能用「文本提取成功」冒充「视觉转换成功」**。
-
-## 三、每次调用都必须检查报告字段
+## 三、存储内容报告字段
 
 CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明的部分内容**：
 
@@ -55,7 +97,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 若业务要求「任何越界结构都整体失败」，显式传 `--ooxml-compatibility strict`；库侧 `Policy::new()` 默认就是 `strict`。
 详见 [OOXML 兼容策略、损失契约与临时文件排除](ooxml-compatibility.md)。
 
-## 四、输入格式覆盖是窄的
+## 四、存储内容读取的输入范围
 
 | 输入 | 状态 |
 | --- | --- |
@@ -63,7 +105,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 | CSV / TSV / 纯 UTF-8 文本 | 支持，需显式指定格式 |
 | Markdown | 只按 UTF-8 纯文本读取，不解析 Markdown 语义 |
 | PNG / JPEG / WebP | 仅 `image` 子命令处理已有位图（需 feature） |
-| PDF | 支持**文本层**提取（页级文本、页数、`pdf_type`、`needs_ocr`）；**没有渲染、OCR、版面重建** |
+| PDF | 提取文本层（页级文本、页数、`pdf_type`、`needs_ocr`） |
 | 旧 `.doc` / `.xls` / `.ppt`（OLE2） | 支持存储文本/单元格/幻灯片文本；无版式、样式、宏、OLE 对象 |
 | ODT / ODS / ODP | 支持 `content.xml` 正文；无版式、样式、公式求值、绘图 |
 | RTF | 支持正文文本；无字体、表格结构、字段求值、嵌入对象 |
@@ -76,7 +118,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 上表之外的已知缺口（XLS 日期显示为序列号、公式字符串丢失、PDF 单页失败导致整篇失败等）
 集中记在[未完成事项与已知限制](known-gaps.md)，接入前建议先读一遍。
 
-### 用 `document` 一次读完，而不是自己拼格式判断
+### 用 `document` 读取统一报告
 
 `document <input> [--to text]` 是面向「我只要文本」的调用方的入口：它先探测容器，再路由到
 拥有该格式的读取器，并以统一信封返回。字段名对齐下游 `ExtractResult` 习惯：
@@ -107,6 +149,8 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
   容器层无法区分 ODF 三兄弟，只有读出 `content.xml` 才知道是哪一个。
 - `pages`/`needs_ocr`/`pdf_type`/`pages_needing_ocr` **只有 PDF 有值**，其余全部为 `null`/`false`/`[]`，
   不会用「页数未知但看起来像 1」这类猜测填充。
+- `needs_ocr=true` 表示全篇无文本层。混合 PDF 通过 `pages_needing_ocr` 标记待识别页。
+- `--no-sections` 保留全文和诊断，省略重复的章节正文。MCP `fileforge_document` 默认省略章节，调用时需要 `accept_stored_content:true`。读取结果携带解析器的 `losses`。
 - `source` 说明文本从哪条路径来（`pdf_text_layer`、`stored_legacy_text`、`stored_odf_text`、
   `stored_rtf_text`、`stored_epub_text`、`stored_body_text`、`stored_cell_values`、
   `stored_slide_text`、`decoded_utf8_text`）。**没有 `ocr`、没有 `cloud` 取值**。
@@ -116,7 +160,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 `document` 覆盖全部可读格式，但**不改变**任何单格式的预算、校验与拒绝规则；它只是把选择权从
 调用方移到探测结果。批量场景仍应使用 `batch`，并检查 `skipped`。
 
-## 五、文件发布与 Windows 行为
+## 五、单文件发布与 Windows 行为
 
 `--output-root` 与 `--output` 必须成对给出，且 `--output-root` 建议使用**绝对路径**、指向已存在的可信目录。
 产物采用原子 no-replace 写入，**绝不覆盖**已有文件（重复同名返回 `output_exists`）。
@@ -128,7 +172,7 @@ Windows/macOS 上成功发布返回 `output_published_not_durable`（exit 1）�
 
 `--output-root` 使用相对路径会返回 `output_io_error`；这是路径解析限制，不是产物生成失败。
 
-## 六、预算与不可变性
+## 六、提取和文本转换的预算与不可变性
 
 - 提取源上限：`strict` 为 `min(--max-bytes, 4 MiB)`，`lossy` 为 `min(--max-bytes, 64 MiB)`。
 - 安全检查（容器元数据、CRC、宏/VBA、路径越界、XML 结构、源预算）在 `lossy` 下**不放宽**。
@@ -153,5 +197,5 @@ Windows/macOS 上成功发布返回 `output_published_not_durable`（exit 1）�
 - ❌ 看到 `status:success` 就认为拿到了完整文档，忽略 `fidelity` 与 `losses`。
 - ❌ 用 `extract-image` 或 `image transcode` 实现「幻灯片转图片」。
 - ❌ 忽略 `output_published_not_durable` 直接按 exit 1 回滚或重复发布同名文件。
-- ❌ 依赖文件名推断格式；所有提取/转换都必须显式给 `--format`。
+- ❌ 用文件名替代能力检查。显式提取和文本转换需给 `--format`，统一文本读取用 `document`，视觉导出按 `render` 的后端表配置。
 - ❌ 在批量任务里假设会自动递归扫描目录；`batch` 只处理显式输入列表，并会把临时/锁文件写入 `skipped`。

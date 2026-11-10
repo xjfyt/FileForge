@@ -1,7 +1,7 @@
 # ADR-0003：PPTX 渲染候选与显式外部后端
 
 - 日期：2026-11-04
-- 状态：**提案，未集成、未完成验收**；DeckCraft 仓库软件的构建/执行仍待用户具体批准
+- 状态：受信输入的 CLI 路线已集成。下方提案记录早期判断，生产隔离与完整保真验收仍待完成。
 - 依据：[上游审计](../upstreams.md)、[已执行 POC](../poc-results.md)、[ADR-0001](ADR-0001-dependency-selection.md)
 
 <a id="结果优先的选择"></a>
@@ -45,3 +45,13 @@ LibreOffice 官方支持 Windows/macOS/Linux，但安装体积、独立更新与
 - 完成脱敏真实语料回归、三平台 clean build/运行、断网及恶意/损坏输入测试、完整依赖许可/SBOM 检查后，才决定默认后端与保真等级。
 
 本提案不改变现有 CLI capabilities，不引入运行依赖，不宣称完成跨平台、安全或生产保真验收。
+
+## 五、2026-11-10 受信输入的 CLI 接入
+
+`render` 与存储文本读取独立。调用方配置本地 WordCraft、DeckCraft 或 LibreOffice，将 Office 文件布局为 PDF，再由 Poppler 验证页数、输出指定页的 PNG。已有 PDF 可直接进入 Poppler。页码来自导出 PDF。CLI 从受限输入根打开源文件并暂存读取到的字节，以唯一任务目录保存结果，最后写入完成清单。
+
+这是 ADR-0001 第 6 条中的显式外部后端路线。FileForge 不捆绑引擎，也不在失败后切换引擎。调用方通过 `--trusted-input` 承担文件和工具的信任判断。私有工作目录、独立 LibreOffice 配置和期限检查用于本地任务管理。OS 文件和网络隔离、进程树回收及生产资源配额仍属于宿主或后续严格执行器的职责。
+
+Windows 样本验证使用 WordCraft 0.17.0、DeckCraft 0.17.0、LibreOffice 25.8.7.2 和 Poppler 26.07.0。6 份 DOC/DOCX 产生 24 张 WordCraft 页图或 23 张 LibreOffice 页图，5 份 PPT/PPTX 产生 70 张 LibreOffice 页图，其中 4 份 PPTX 也产生 50 张 DeckCraft 页图。复杂 DOCX 在 WordCraft、LibreOffice、WPS 中分别分页为 10、9、8 页。合成样本验证了 CJK、4:3、图像裁剪、表格和隐藏幻灯片处理。 [WordCraft 证据](../upstreams.md) · [PPTX 对照](../../experiments/pptx-render-fidelity/README.md) · [CLI 接入](../integration-contract.md#二页图与-pdf-渲染)
+
+另对样本目录中全部 83 份 PDF 选择首页生成最长边 512 像素的 PNG，逐一核对清单页码、尺寸与产物哈希。常规 PDF 子目录的 5 份文档也跑了全页渲染，共 35 页。

@@ -89,7 +89,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
@@ -99,7 +99,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
         assert_eq!(caps["schema_version"], fileforge_core::SCHEMA_VERSION);
         assert_eq!(caps["max_session_messages"], 256);
         assert_eq!(caps["extraction"], true);
-        assert_eq!(caps["pdf_extraction"], false);
+        assert_eq!(caps["pdf_extraction"], true);
         assert_eq!(caps["rendering"], false);
         let inspect = client
             .call(
@@ -142,6 +142,38 @@ fn protocol_initialize_list_call_errors_and_eof() {
         );
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
         client.finish().await;
+    });
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn document_tool_reads_pdf_with_explicit_consent_and_optional_sections() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let pdf =
+            include_bytes!("../../../experiments/extraction-supervisor/tests/fixtures/sample.pdf");
+        std::fs::write(root.path().join("sample.pdf"), pdf).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let denied = client
+            .call(
+                "fileforge_document",
+                json!({"input":"sample.pdf","accept_stored_content":false}),
+            )
+            .await;
+        assert_eq!(denied["error"]["code"], -32602);
+        for include in [false, true] {
+            let response = client.call("fileforge_document", json!({"input":"sample.pdf","accept_stored_content":true,"include_sections":include})).await;
+            assert_eq!(response["result"]["isError"], false);
+            let report = &response["result"]["structuredContent"];
+            assert_eq!(report["format"], "pdf");
+            assert_eq!(report["pages"], 1);
+            assert!(report["text"].as_str().unwrap().contains("MARKER_PDF_731"));
+            assert_eq!(
+                report["sections"].as_array().unwrap().len(),
+                usize::from(include)
+            );
+        }
     });
 }
 
@@ -567,7 +599,7 @@ fn text_tool_schemas_and_default_reports_match_core() {
         );
         let caps = client.call("fileforge_capabilities", json!({})).await;
         let caps = &caps["result"]["structuredContent"];
-        assert_eq!(caps["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(caps["tools"].as_array().unwrap().len(), 9);
         assert_eq!(caps["text_windows"], true);
         assert_eq!(caps["literal_text_search"], true);
         assert_eq!(caps["text_limits"]["max_input_bytes"], DEFAULT_MAX_BYTES);
@@ -1120,7 +1152,7 @@ fn plan_schema_capabilities_and_missing_format_remain_compatible() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let schema = &tools
             .iter()
             .find(|t| t["name"] == "fileforge_plan")
@@ -1525,7 +1557,7 @@ fn convert_schema_capabilities_keep_existing_tools_and_limits() {
             .await;
         let listed = client.response().await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for name in [
             "fileforge_capabilities",
             "fileforge_inspect",
@@ -2121,7 +2153,7 @@ fn verify_schema_capabilities_preserve_existing_interfaces_and_per_file_budgets(
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         for name in [
             "fileforge_capabilities",
             "fileforge_inspect",

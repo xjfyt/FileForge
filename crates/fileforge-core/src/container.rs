@@ -1,13 +1,125 @@
-//! Conservative ZIP metadata inspection. No entry payload is decompressed or executed.
+//! Conservative ZIP metadata inspection and bounded Office type admission.
 use crate::{Error, Format};
 use std::collections::HashSet;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 const MAX_DIRECTORY: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const MAX_READ: usize = 4 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 256 * 1024 * 1024;
 pub(crate) const MAX_ENTRY_COMPRESSION_RATIO: u64 = 1000;
+
+/// Identify an admitted OOXML or OpenDocument package for external rendering.
+/// Checks ZIP metadata and type declarations without parsing the document body.
+pub fn standard_office_package(data: &[u8]) -> Result<Option<&'static str>, Error> {
+    let family = inspect(&mut Cursor::new(data), data.len() as u64, &mut 0)?;
+    let (format, main_part, main_type) = match family {
+        Format::OoxmlWord => ("docx", "word/document.xml", crate::docx::DOC_TYPE),
+        Format::OoxmlSpreadsheet => ("xlsx", "xl/workbook.xml", crate::xlsx::BOOK_TYPE),
+        Format::OoxmlPresentation => ("pptx", "ppt/presentation.xml", crate::pptx::MAIN_TYPE),
+        Format::Odf => return odf_package(data),
+        _ => return Ok(None),
+    };
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| invalid_manifest())?;
+    if archive
+        .file_names()
+        .any(|name| name.to_ascii_lowercase().ends_with("vbaproject.bin"))
+    {
+        return Ok(None);
+    }
+    let manifest = read_declaration(&mut archive, "[Content_Types].xml", 1024 * 1024)?;
+    let node = crate::xlsx::xml(&manifest).map_err(|_| invalid_manifest())?;
+    let types = match crate::xlsx::content_types(&node) {
+        Ok(types) => types,
+        Err(err) if err.exit_code == 3 => return Ok(None),
+        Err(_) => return Err(invalid_manifest()),
+    };
+    Ok((types.get(main_part).map(String::as_str) == Some(main_type)).then_some(format))
+}
+
+fn invalid_manifest() -> Error {
+    Error {
+        code: "invalid_office_manifest",
+        message: "Expected a valid Office type declaration within its byte limit".into(),
+        exit_code: 2,
+    }
+}
+
+fn read_declaration(
+    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .map_err(|_| invalid_manifest())?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid_manifest())?;
+    if bytes.len() as u64 > limit {
+        return Err(invalid_manifest());
+    }
+    Ok(bytes)
+}
+
+fn odf_package(data: &[u8]) -> Result<Option<&'static str>, Error> {
+    const NS: &str = "urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| invalid_manifest())?;
+    let mimetype = read_declaration(&mut archive, "mimetype", 128)?;
+    let format = match mimetype.as_slice() {
+        b"application/vnd.oasis.opendocument.text" => "odt",
+        b"application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        b"application/vnd.oasis.opendocument.presentation" => "odp",
+        _ => return Ok(None),
+    };
+    let manifest = read_declaration(&mut archive, "META-INF/manifest.xml", 1024 * 1024)?;
+    let node = crate::xlsx::xml(&manifest).map_err(|_| invalid_manifest())?;
+    if !node.is(NS, "manifest") {
+        return Err(invalid_manifest());
+    }
+    let mut root_type = None;
+    for entry in &node.children {
+        if entry
+            .children
+            .iter()
+            .any(|node| node.is(NS, "encryption-data"))
+        {
+            return Err(Error {
+                code: "encrypted_document",
+                message: "Encrypted OpenDocument packages cannot be rendered".into(),
+                exit_code: 3,
+            });
+        }
+        if entry.is(NS, "file-entry")
+            && entry
+                .attrs
+                .get(&(NS.into(), "full-path".into()))
+                .map(String::as_str)
+                == Some("/")
+        {
+            if root_type.is_some() {
+                return Err(invalid_manifest());
+            }
+            root_type = Some(
+                entry
+                    .attrs
+                    .get(&(NS.into(), "media-type".into()))
+                    .ok_or_else(invalid_manifest)?,
+            );
+        }
+    }
+    if root_type.map(|value| value.as_bytes()) != Some(mimetype.as_slice()) {
+        return Err(invalid_manifest());
+    }
+    if archive.file_names().any(|name| {
+        name.split('/')
+            .any(|part| part.eq_ignore_ascii_case("Basic") || part.eq_ignore_ascii_case("Scripts"))
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(format))
+}
 
 fn rejected() -> Error {
     Error::security(
@@ -301,6 +413,63 @@ mod tests {
         assert_eq!(probe(archive(&[])).unwrap(), Format::Zip);
         assert_eq!(probe(archive(&["example.docx"])).unwrap(), Format::Zip);
         assert_eq!(probe(archive(&["word/document.xml"])).unwrap(), Format::Zip);
+    }
+
+    #[test]
+    fn rendering_admission_checks_declared_type_beyond_family_detection() {
+        let valid = include_bytes!("../tests/fixtures/python-docx-inline-pictures.docx");
+        assert_eq!(standard_office_package(valid).unwrap(), Some("docx"));
+        let macro_enabled = crate::testzip::package(&[
+            ("[Content_Types].xml", br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.ms-word.document.macroEnabled.main+xml"/></Types>"#),
+            ("_rels/.rels", b""),
+            ("word/document.xml", b""),
+        ]);
+        assert_eq!(probe(macro_enabled.clone()).unwrap(), Format::OoxmlWord);
+        assert_eq!(standard_office_package(&macro_enabled).unwrap(), None);
+        let empty_manifest = archive(&["[Content_Types].xml", "_rels/.rels", "word/document.xml"]);
+        assert_eq!(
+            standard_office_package(&empty_manifest).unwrap_err().code,
+            "invalid_office_manifest"
+        );
+        let valid_xlsx = include_bytes!("../../fileforge-mcp/tests/fixtures/ordinary.xlsx");
+        assert_eq!(standard_office_package(valid_xlsx).unwrap(), Some("xlsx"));
+    }
+
+    #[test]
+    fn rendering_admits_declared_odf_and_rejects_encryption() {
+        let mimetype = "application/vnd.oasis.opendocument.spreadsheet";
+        let archive = |mimetype: &str, encryption: &str| {
+            let manifest = format!(
+                r#"<manifest xmlns="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" xmlns:m="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0">
+                <file-entry m:full-path="/" m:media-type="{mimetype}"/>
+                <file-entry m:full-path="content.xml" m:media-type="text/xml">{encryption}</file-entry>
+                </manifest>"#
+            );
+            crate::testzip::package(&[
+                (
+                    "mimetype",
+                    b"application/vnd.oasis.opendocument.spreadsheet",
+                ),
+                ("content.xml", b"body is parsed by the renderer"),
+                ("META-INF/manifest.xml", manifest.as_bytes()),
+            ])
+        };
+        assert_eq!(
+            standard_office_package(&archive(mimetype, "")).unwrap(),
+            Some("ods")
+        );
+        assert_eq!(
+            standard_office_package(&archive(mimetype, "<encryption-data/>"))
+                .unwrap_err()
+                .code,
+            "encrypted_document"
+        );
+        assert_eq!(
+            standard_office_package(&archive("text/plain", ""))
+                .unwrap_err()
+                .code,
+            "invalid_office_manifest"
+        );
     }
     #[test]
     fn open_document_and_epub_packages_are_recognized() {

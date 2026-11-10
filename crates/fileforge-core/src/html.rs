@@ -103,6 +103,7 @@ mod tests {
         let table = delimited::Table {
             format: delimited::Delimiter::Csv,
             encoding: "utf-8",
+            delimiter: None,
             row_count: 1,
             column_count: 1,
             rows: vec![vec![text.clone()]],
@@ -115,6 +116,7 @@ mod tests {
         let table = delimited::Table {
             format: delimited::Delimiter::Csv,
             encoding: "utf-8",
+            delimiter: None,
             row_count: 2,
             column_count: 2,
             rows: vec![

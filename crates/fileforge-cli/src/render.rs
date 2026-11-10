@@ -1,0 +1,876 @@
+//! Explicit, operator-managed local rendering. This is not a sandbox.
+use clap::{Args, ValueEnum};
+use fileforge_core::{
+    cfb::Cfb, detect, legacy, sha256_bytes, standard_office_package, Error, Format, Policy,
+};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::io::{self, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PAGES: u32 = 256;
+const MAX_SIDE: u32 = 4096;
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Backend {
+    Wordcraft,
+    Deckcraft,
+    Libreoffice,
+    Poppler,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wordcraft => "wordcraft",
+            Self::Deckcraft => "deckcraft",
+            Self::Libreoffice => "libreoffice",
+            Self::Poppler => "poppler",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub(super) enum Target {
+    Png,
+    Jpg,
+    Pdf,
+}
+
+impl Target {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpg => "jpg",
+            Self::Pdf => "pdf",
+        }
+    }
+}
+
+#[derive(Args)]
+pub(super) struct RenderArgs {
+    input: PathBuf,
+    /// Select a locally installed backend. No automatic fallback.
+    #[arg(long, value_enum)]
+    backend: Backend,
+    /// Absolute path to wordcraft-cli, deckcraft-cli or soffice (soffice.com on Windows).
+    #[arg(long)]
+    office_exe: Option<PathBuf>,
+    /// Require a WordCraft build whose convert command supports --strict.
+    #[arg(long)]
+    wordcraft_strict: bool,
+    /// Absolute directory containing pdfinfo and, for page images, pdftoppm.
+    #[arg(long)]
+    poppler_bin: PathBuf,
+    /// Existing operator-controlled parent directory for the new job directory.
+    #[arg(long)]
+    output_dir: PathBuf,
+    /// Acknowledge that external renderers run with your OS permissions.
+    #[arg(long)]
+    trusted_input: bool,
+    #[arg(long, value_enum, default_value = "png")]
+    to: Target,
+    /// One-based pages of the exported PDF, e.g. 1,3-5. PNG/JPG only.
+    #[arg(long)]
+    pages: Option<String>,
+    /// Longest image edge in pixels, preserving the PDF page aspect ratio.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(64..=i64::from(MAX_SIDE)))]
+    max_side: Option<u32>,
+    /// Total deadline shared by the external commands.
+    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=600))]
+    timeout_secs: u64,
+}
+
+pub(super) fn capabilities() -> Value {
+    json!({
+        "available": cfg!(any(unix, windows)),
+        "command": "render",
+        "document_to_image": cfg!(any(unix, windows)),
+        "document_to_pdf": cfg!(any(unix, windows)),
+        "pdf_to_image": cfg!(any(unix, windows)),
+        "page_rasterization": cfg!(any(unix, windows)),
+        "office_visual_fidelity": false,
+        "html_conversion_is_rendering": false,
+        "text_extraction_is_rendering": false,
+        "extract_image_is_rendering": false,
+        "extract_image_contract": "original_embedded_bytes_structure_only",
+        "external_process_or_network_used": cfg!(any(unix, windows)),
+        "external_processes": true,
+        "sandboxed": false,
+        "automatic_fallback": false,
+        "required_flag": "--trusted-input",
+        "backends": [
+            {"name": "wordcraft", "from": ["doc", "docx"], "to": ["png", "jpg", "pdf"], "strict_flag": "--wordcraft-strict"},
+            {"name": "deckcraft", "from": ["pptx"], "to": ["png", "jpg", "pdf"]},
+            {"name": "libreoffice", "from": ["doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf"], "to": ["png", "jpg", "pdf"], "spreadsheet_page_policy": "calc_print_layout"},
+            {"name": "poppler", "from": ["pdf"], "to": ["png", "jpg"]}
+        ],
+        "dependency_probe_performed": false,
+        "mcp_available": false,
+        "consumer_guidance": "Use render with explicit, trusted local executables. Page numbers refer to the exported PDF.",
+        "max_input_bytes": MAX_INPUT_BYTES,
+        "max_pdf_bytes": MAX_PDF_BYTES,
+        "max_output_bytes": MAX_OUTPUT_BYTES,
+        "max_pages": MAX_PAGES,
+        "max_side": MAX_SIDE
+    })
+}
+
+#[derive(Serialize)]
+pub(super) struct Artifact {
+    source_page: Option<u32>,
+    path: PathBuf,
+    width: Option<u32>,
+    height: Option<u32>,
+    size_bytes: usize,
+    sha256: String,
+}
+
+fn error(code: &'static str, message: impl Into<String>, exit_code: u8) -> Error {
+    Error {
+        code,
+        message: message.into(),
+        exit_code,
+    }
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    error("invalid_arguments", message, 2)
+}
+
+fn io_error(err: io::Error) -> Error {
+    error("render_io_error", err.to_string(), 1)
+}
+
+fn limit(message: impl Into<String>) -> Error {
+    error("security_rejected", message, 4)
+}
+
+fn bad_artifact(message: impl Into<String>) -> Error {
+    error("invalid_render_artifact", message, 2)
+}
+
+pub(super) fn read_bounded(file: File, cap: u64) -> Result<Vec<u8>, Error> {
+    if file.metadata().map_err(io_error)?.len() > cap {
+        return Err(limit("File exceeds its byte budget"));
+    }
+    let mut bytes = Vec::new();
+    file.take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 > cap {
+        return Err(limit("File exceeds its byte budget"));
+    }
+    Ok(bytes)
+}
+
+pub(super) fn artifact_file(path: &Path) -> Result<File, Error> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|_| bad_artifact("Renderer did not produce the expected file"))?;
+    if !meta.is_file() {
+        return Err(bad_artifact("Expected a regular renderer output file"));
+    }
+    File::open(path).map_err(io_error)
+}
+
+pub(super) fn staged_input(
+    policy: &Policy,
+    input: &Path,
+    cap: u64,
+    scratch: &Path,
+) -> Result<(&'static str, PathBuf, String), Error> {
+    let bytes = read_bounded(policy.open(input)?, cap)?;
+    let path = scratch.join("input");
+    let sha256 = sha256_bytes(&bytes);
+    fs::write(&path, &bytes).map_err(io_error)?;
+    let format = match detect(&bytes) {
+        Format::Pdf => "pdf",
+        Format::Rtf => "rtf",
+        Format::Zip => standard_office_package(&bytes)?.unwrap_or_default(),
+        Format::Ole2 => legacy_format(bytes)?.unwrap_or_default(),
+        _ => "",
+    };
+    if format.is_empty() {
+        return Err(error(
+            "unsupported_render_format",
+            "Expected DOC, DOCX, PPT, PPTX, XLS, XLSX, ODT, ODP, ODS, RTF or PDF",
+            3,
+        ));
+    }
+    let named = path.with_extension(format);
+    fs::rename(path, &named).map_err(io_error)?;
+    Ok((format, named, sha256))
+}
+
+pub(super) fn legacy_format(bytes: Vec<u8>) -> Result<Option<&'static str>, Error> {
+    let cfb = Cfb::open(bytes)?;
+    if cfb.stream("EncryptedPackage").is_some() && cfb.stream("EncryptionInfo").is_some() {
+        return Err(error("encrypted_document", "Encrypted Office package", 3));
+    }
+    Ok(match legacy::kind_of(&cfb) {
+        Some(legacy::Kind::Doc) => Some("doc"),
+        Some(legacy::Kind::Ppt) => Some("ppt"),
+        Some(legacy::Kind::Xls) => {
+            let workbook = cfb.stream("Workbook").or_else(|| cfb.stream("Book"));
+            let workbook = workbook.ok_or_else(|| invalid("Expected an XLS workbook stream"))?;
+            check_xls_globals(&cfb.stream_bytes(workbook)?)?;
+            Some("xls")
+        }
+        None => None,
+    })
+}
+
+fn check_xls_globals(mut workbook: &[u8]) -> Result<(), Error> {
+    let invalid_workbook = || error("invalid_xls_workbook", "Malformed XLS workbook globals", 2);
+    if !workbook.starts_with(&[0x09, 0x08]) {
+        return Err(invalid_workbook());
+    }
+    // FILEPASS and VBA project or macro-sheet declarations occur in globals,
+    // before the first EOF. Leave sheet data and layout to Calc.
+    while let Some(header) = workbook.get(..4) {
+        let id = u16::from_le_bytes([header[0], header[1]]);
+        let len = usize::from(u16::from_le_bytes([header[2], header[3]]));
+        let end = 4 + len;
+        let body = workbook.get(4..end).ok_or_else(invalid_workbook)?;
+        match id {
+            0x000a => return Ok(()),
+            0x002f => return Err(error("encrypted_document", "Encrypted XLS workbook", 3)),
+            0x00d3 => {
+                return Err(error(
+                    "unsupported_macro_workbook",
+                    "XLS workbook declares a VBA project",
+                    3,
+                ))
+            }
+            0x0085 if matches!(body.get(5).copied(), Some(0x01 | 0x06)) => {
+                return Err(error(
+                    "unsupported_macro_workbook",
+                    "XLS workbook declares a macro sheet",
+                    3,
+                ));
+            }
+            _ => {}
+        }
+        workbook = &workbook[end..];
+    }
+    Err(invalid_workbook())
+}
+
+pub(super) fn executable(path: &Path, label: &str) -> Result<PathBuf, Error> {
+    if !path.is_absolute() {
+        return Err(invalid(format!(
+            "{label} requires an absolute executable path"
+        )));
+    }
+    #[cfg(windows)]
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
+    {
+        return Err(invalid(format!("{label} requires a Windows .exe or .com")));
+    }
+    if !path.is_file() {
+        return Err(error(
+            "render_dependency_missing",
+            format!("{label} executable does not exist"),
+            3,
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
+pub(super) fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
+    executable(
+        &bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+        name,
+    )
+}
+
+pub(super) fn run_process(
+    mut command: Command,
+    label: &str,
+    scratch: &Path,
+    deadline: Instant,
+    stdout: Stdio,
+) -> Result<(), Error> {
+    if Instant::now() >= deadline {
+        return Err(error("render_timeout", "Render deadline exceeded", 1));
+    }
+    command
+        .current_dir(scratch)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .stdout(stdout);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|err| {
+        error(
+            "render_process_start_failed",
+            format!("Could not start {label}: {err}"),
+            1,
+        )
+    })?;
+    let result = loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(error(
+                    "render_process_failed",
+                    format!("{label} exited with {status}"),
+                    1,
+                ))
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
+            Ok(None) => {
+                break error(
+                    "render_timeout",
+                    format!("{label} exceeded the render deadline"),
+                    1,
+                )
+            }
+            Err(err) => break io_error(err),
+        }
+    };
+    #[cfg(unix)]
+    {
+        // The child is the leader of the process group we created above.
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(result)
+}
+
+fn profile_uri(path: &Path) -> Result<String, Error> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| invalid("LibreOffice profile path must be UTF-8"))?;
+    #[cfg(windows)]
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw).replace('\\', "/");
+    #[cfg(windows)]
+    let mut uri = String::from("file:///");
+    #[cfg(not(windows))]
+    let mut uri = String::from("file://");
+    use std::fmt::Write as _;
+    for byte in raw.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                uri.push(char::from(byte))
+            }
+            _ => write!(uri, "%{byte:02X}").expect("writing to String"),
+        }
+    }
+    Ok(uri)
+}
+
+pub(super) fn setup_libreoffice(command: &mut Command, scratch: &Path) -> Result<(), Error> {
+    let profile = scratch.join("profile");
+    fs::create_dir_all(profile.join("user")).map_err(io_error)?;
+    fs::write(
+        profile.join("user/registrymodifications.xcu"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry">
+<item oor:path="/org.openoffice.Office.Common/Security/Scripting"><prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item>
+</oor:items>"#,
+    ).map_err(io_error)?;
+    command
+        .arg(format!("-env:UserInstallation={}", profile_uri(&profile)?))
+        .args(["--headless", "--nologo", "--nodefault", "--norestore"]);
+    Ok(())
+}
+
+fn libreoffice_command(
+    command: &mut Command,
+    input: &Path,
+    format: &str,
+    scratch: &Path,
+) -> Result<(), Error> {
+    const WRITER: &str = "pdf:writer_pdf_Export";
+    const IMPRESS: &str =
+        r#"pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"true"}}"#;
+    const CALC: &str =
+        r#"pdf:calc_pdf_Export:{"SinglePageSheets":{"type":"boolean","value":"false"}}"#;
+    let (input_filter, output_filter) = match format {
+        "doc" => ("MS Word 97", WRITER),
+        "docx" => ("Office Open XML Text", WRITER),
+        "odt" => ("writer8", WRITER),
+        "rtf" => ("Rich Text Format", WRITER),
+        "ppt" => ("MS PowerPoint 97", IMPRESS),
+        "pptx" => ("Impress MS PowerPoint 2007 XML", IMPRESS),
+        "odp" => ("impress8", IMPRESS),
+        "xls" => ("MS Excel 97", CALC),
+        "xlsx" => ("Calc Office Open XML", CALC),
+        "ods" => ("calc8", CALC),
+        _ => unreachable!("backend admission checked above"),
+    };
+    setup_libreoffice(command, scratch)?;
+    command
+        .arg(format!("--infilter={input_filter}"))
+        .args(["--convert-to", output_filter, "--outdir"])
+        .arg(scratch)
+        .arg(input);
+    Ok(())
+}
+
+pub(super) fn pdf_pages(
+    pdf: &Path,
+    info: &Path,
+    scratch: &Path,
+    deadline: Instant,
+) -> Result<u32, Error> {
+    let file = artifact_file(pdf)?;
+    if file.metadata().map_err(io_error)?.len() > MAX_PDF_BYTES {
+        return Err(limit("Intermediate PDF exceeds its byte budget"));
+    }
+    let mut header = [0; 5];
+    if (&file).read_exact(&mut header).is_err() || &header != b"%PDF-" {
+        return Err(bad_artifact("Expected a PDF header"));
+    }
+    drop(file);
+    let log = scratch.join("pdfinfo.txt");
+    let mut command = Command::new(info);
+    command.arg(pdf);
+    run_process(
+        command,
+        "pdfinfo",
+        scratch,
+        deadline,
+        File::create(&log).map_err(io_error)?.into(),
+    )?;
+    let bytes = read_bounded(File::open(log).map_err(io_error)?, 256 * 1024)?;
+    let output = String::from_utf8_lossy(&bytes);
+    let field = |name: &str| {
+        output
+            .lines()
+            .rev()
+            .find_map(|line| line.strip_prefix(name).map(str::trim))
+    };
+    if field("Encrypted:") != Some("no") {
+        return Err(error(
+            "encrypted_or_unknown_pdf",
+            "Expected an unencrypted PDF",
+            3,
+        ));
+    }
+    let count = field("Pages:")
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&n| n != 0)
+        .ok_or_else(|| bad_artifact("pdfinfo did not report a positive page count"))?;
+    if count > MAX_PAGES {
+        return Err(limit(format!(
+            "Render supports at most {MAX_PAGES} PDF pages"
+        )));
+    }
+    Ok(count)
+}
+
+pub(super) fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
+    let Some(spec) = spec else {
+        return Ok((1..=count).collect());
+    };
+    let invalid_selection =
+        || invalid("Use distinct one-based PDF page numbers or ranges such as 1,3-5");
+    let mut pages = BTreeSet::new();
+    let parse = |s: &str| {
+        s.parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0 && n <= count && s == n.to_string())
+            .ok_or_else(invalid_selection)
+    };
+    for range in spec.split(',') {
+        let (first, last) = match range.split_once('-') {
+            Some((first, last)) => (parse(first)?, parse(last)?),
+            None => (parse(range)?, parse(range)?),
+        };
+        if first > last || (first..=last).any(|page| !pages.insert(page)) {
+            return Err(invalid_selection());
+        }
+    }
+    Ok(pages.into_iter().collect())
+}
+
+pub(super) fn png_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
+    let invalid_png = |_| bad_artifact("Invalid PNG image data");
+    let mut reader = png::Decoder::new(Cursor::new(bytes))
+        .read_info()
+        .map_err(invalid_png)?;
+    let info = reader.info();
+    let (width, height) = (info.width, info.height);
+    if width == 0
+        || height == 0
+        || width > max_side
+        || height > max_side
+        || info.animation_control.is_some()
+    {
+        return Err(bad_artifact(
+            "PNG dimensions exceed the requested bounds or output is animated",
+        ));
+    }
+    while reader.next_row().map_err(invalid_png)?.is_some() {}
+    reader.finish().map_err(invalid_png)?;
+    Ok((width, height))
+}
+
+pub(super) fn jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
+    let invalid_jpeg = || bad_artifact("Invalid JPEG header");
+    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(max_side as usize)
+        .set_max_height(max_side as usize);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), options);
+    decoder.decode_headers().map_err(|_| invalid_jpeg())?;
+    let info = decoder.info().ok_or_else(invalid_jpeg)?;
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    if width == 0 || height == 0 || width > max_side || height > max_side {
+        return Err(bad_artifact("JPEG dimensions exceed the requested bounds"));
+    }
+    Ok((width, height))
+}
+
+fn rendered_jpeg_dimensions(bytes: &[u8], max_side: u32) -> Result<(u32, u32), Error> {
+    let evidence = fileforge_core::jpeg_structure::check(bytes).map_err(|err| {
+        if err.exit_code == 4 {
+            err
+        } else {
+            bad_artifact("Poppler returned an invalid or unsupported JPEG")
+        }
+    })?;
+    let dimensions = jpeg_dimensions(bytes, max_side)?;
+    if dimensions != (u32::from(evidence.width), u32::from(evidence.height)) {
+        return Err(bad_artifact("Inconsistent JPEG dimensions"));
+    }
+    Ok(dimensions)
+}
+
+pub(super) fn publish(
+    directory: &Path,
+    leaf: &str,
+    bytes: &[u8],
+    page: Option<u32>,
+    dimensions: Option<(u32, u32)>,
+) -> Result<Artifact, Error> {
+    let path = directory.join(leaf);
+    File::create_new(&path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(io_error)?;
+    Ok(Artifact {
+        source_page: page,
+        path,
+        width: dimensions.map(|(width, _)| width),
+        height: dimensions.map(|(_, height)| height),
+        size_bytes: bytes.len(),
+        sha256: sha256_bytes(bytes),
+    })
+}
+
+pub(super) fn rasterize_page(
+    rasterizer: &Path,
+    pdf: &Path,
+    prefix: &Path,
+    page: u32,
+    max_side: u32,
+    target: Target,
+    deadline: Instant,
+) -> Result<(), Error> {
+    let scratch = prefix
+        .parent()
+        .ok_or_else(|| invalid("Missing raster output parent"))?;
+    let mut command = Command::new(rasterizer);
+    match target {
+        Target::Png => {
+            command.arg("-png");
+        }
+        Target::Jpg => {
+            command.args(["-jpeg", "-jpegopt", "quality=90"]);
+        }
+        Target::Pdf => return Err(invalid("Page rasterization requires an image format")),
+    }
+    command
+        .args(["-singlefile", "-f"])
+        .arg(page.to_string())
+        .arg("-l")
+        .arg(page.to_string())
+        .arg("-scale-to")
+        .arg(max_side.to_string())
+        .arg(pdf)
+        .arg(prefix);
+    run_process(command, "pdftoppm", scratch, deadline, Stdio::null())
+}
+
+pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
+    if !args.trusted_input {
+        return Err(invalid(
+            "render requires --trusted-input; external processes run with your OS permissions",
+        ));
+    }
+    if args.wordcraft_strict && args.backend != Backend::Wordcraft {
+        return Err(invalid("--wordcraft-strict requires --backend wordcraft"));
+    }
+    if args.to == Target::Pdf
+        && (args.pages.is_some() || args.max_side.is_some() || args.backend == Backend::Poppler)
+    {
+        return Err(invalid(
+            "PDF output requires an Office backend; --pages and --max-side apply to PNG/JPG only",
+        ));
+    }
+    let office = match (args.backend, args.office_exe.as_deref()) {
+        (Backend::Poppler, None) => None,
+        (Backend::Poppler, Some(_)) => return Err(invalid("Poppler does not take --office-exe")),
+        (_, Some(path)) => Some(executable(path, "--office-exe")?),
+        (_, None) => return Err(invalid("Office rendering requires --office-exe")),
+    };
+    let info = poppler_path(&args.poppler_bin, "pdfinfo")?;
+    let rasterizer = if args.to != Target::Pdf {
+        Some(poppler_path(&args.poppler_bin, "pdftoppm")?)
+    } else {
+        None
+    };
+    let root = std::path::absolute(&args.output_dir).map_err(io_error)?;
+    if args.input.to_str().is_none() || root.to_str().is_none() {
+        return Err(invalid(
+            "Render input and output paths must be valid Unicode",
+        ));
+    }
+    if !root.is_dir() {
+        return Err(invalid("--output-dir must be an existing directory"));
+    }
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(args.timeout_secs);
+    let temp_root = std::path::absolute(std::env::temp_dir()).map_err(io_error)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("fileforge-render-work-")
+        .tempdir_in(temp_root)
+        .map_err(io_error)?;
+    let (format, input, input_sha256) = staged_input(
+        policy,
+        &args.input,
+        max_bytes.min(MAX_INPUT_BYTES),
+        scratch.path(),
+    )?;
+    match (args.backend, format) {
+        (Backend::Wordcraft, "doc" | "docx")
+        | (Backend::Deckcraft, "pptx")
+        | (
+            Backend::Libreoffice,
+            "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "odp" | "ods" | "rtf",
+        )
+        | (Backend::Poppler, "pdf") => {}
+        _ => {
+            return Err(error(
+                "unsupported_render_route",
+                format!("{} does not support {format} input", args.backend.name()),
+                3,
+            ))
+        }
+    }
+
+    let pdf = scratch.path().join("input.pdf");
+    if let Some(office) = office {
+        let mut command = Command::new(office);
+        match args.backend {
+            Backend::Libreoffice => {
+                libreoffice_command(&mut command, &input, format, scratch.path())?
+            }
+            Backend::Wordcraft => {
+                command.env_remove("WORDCRAFT_PASSWORD");
+                command.arg("convert").arg(&input).arg(&pdf);
+                if args.wordcraft_strict {
+                    command.arg("--strict");
+                }
+            }
+            Backend::Deckcraft => {
+                command.arg("convert").arg(&input).arg(&pdf);
+            }
+            Backend::Poppler => unreachable!("Poppler has no Office executable"),
+        }
+        run_process(
+            command,
+            args.backend.name(),
+            scratch.path(),
+            deadline,
+            Stdio::null(),
+        )?;
+    }
+    let count = pdf_pages(&pdf, &info, scratch.path(), deadline)?;
+    let pages = selected_pages(args.pages.as_deref(), count)?;
+    let output = tempfile::Builder::new()
+        .prefix("fileforge-render-")
+        .tempdir_in(root)
+        .map_err(io_error)?;
+    let mut artifacts = Vec::new();
+    if let Some(rasterizer) = rasterizer {
+        let max_side = args.max_side.unwrap_or(1600);
+        let mut remaining = MAX_OUTPUT_BYTES;
+        let page_prefix = scratch.path().join("page");
+        let suffix = args.to.extension();
+        let image = page_prefix.with_extension(suffix);
+        for page in pages {
+            rasterize_page(
+                &rasterizer,
+                &pdf,
+                &page_prefix,
+                page,
+                max_side,
+                args.to,
+                deadline,
+            )?;
+            let bytes = read_bounded(artifact_file(&image)?, remaining)?;
+            fs::remove_file(&image).map_err(io_error)?;
+            let dimensions = match args.to {
+                Target::Png => png_dimensions(&bytes, max_side)?,
+                Target::Jpg => rendered_jpeg_dimensions(&bytes, max_side)?,
+                Target::Pdf => unreachable!("rasterizer selected for an image target"),
+            };
+            remaining -= bytes.len() as u64;
+            artifacts.push(publish(
+                output.path(),
+                &format!("page-{page:04}.{suffix}"),
+                &bytes,
+                Some(page),
+                Some(dimensions),
+            )?);
+        }
+    } else {
+        let bytes = read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?;
+        artifacts.push(publish(output.path(), "document.pdf", &bytes, None, None)?);
+    }
+    let mut warnings = vec![
+        json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts. Page numbers refer to the exported PDF."}),
+        json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}),
+    ];
+    if args.backend == Backend::Deckcraft {
+        warnings.push(json!({"code": "deckcraft_pdf_hidden_slides_omitted", "message": "DeckCraft's PDF export can omit hidden slides; exported PDF page numbers may differ from source slide indices."}));
+    }
+    if matches!(format, "xls" | "xlsx" | "ods") {
+        warnings.push(json!({"code": "calc_print_layout", "message": "Calc applies workbook print settings, including print areas, page breaks and sheet visibility. The page count describes printed pages."}));
+    }
+    if args.to == Target::Jpg {
+        warnings.push(json!({"code": "jpeg_marker_structure_only", "message": "JPEG validation checks marker structure and dimensions. The compressed pixels were not decoded."}));
+    }
+    let report = json!({
+        "schema_version": fileforge_core::SCHEMA_VERSION,
+        "job_id": fileforge_core::new_job_id(),
+        "status": "success",
+        "engine": args.backend.name(),
+        "wordcraft_strict": (args.backend == Backend::Wordcraft).then_some(args.wordcraft_strict),
+        "rasterizer": (args.to != Target::Pdf).then_some("poppler"),
+        "input": {"path": args.input, "format": format, "sha256": input_sha256},
+        "output_format": args.to.extension(),
+        "output_dir": output.path(),
+        "page_count": count,
+        "page_numbering": "one_based_exported_pdf",
+        "outputs": artifacts,
+        "fidelity": "backend_rendered_unverified_against_source",
+        "warnings": warnings,
+        "diagnostics": [],
+        "duration_ms": started.elapsed().as_millis(),
+        "exit_code": 0
+    });
+    let pending = output.path().join(".manifest.pending");
+    let mut manifest = File::create_new(&pending).map_err(io_error)?;
+    serde_json::to_writer_pretty(&mut manifest, &report)
+        .map_err(io::Error::other)
+        .map_err(io_error)?;
+    manifest.write_all(b"\n").map_err(io_error)?;
+    drop(manifest);
+    fs::rename(&pending, output.path().join("manifest.json")).map_err(io_error)?;
+    let _ = output.keep();
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_selection_preserves_export_order() {
+        assert_eq!(selected_pages(Some("5,2-3,1"), 5).unwrap(), [1, 2, 3, 5]);
+        assert_eq!(selected_pages(None, 3).unwrap(), [1, 2, 3]);
+        for invalid in ["0", "6", "01", "1,1-3", "3-2", "1,", "1, 3", ""] {
+            assert!(selected_pages(Some(invalid), 5).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn profile_uri_encodes_whitespace_and_non_ascii() {
+        #[cfg(windows)]
+        let (path, expected) = (
+            r"C:\a b\中文#%",
+            "file:///C:/a%20b/%E4%B8%AD%E6%96%87%23%25",
+        );
+        #[cfg(not(windows))]
+        let (path, expected) = ("/a b/中文#%", "file:///a%20b/%E4%B8%AD%E6%96%87%23%25");
+        assert_eq!(profile_uri(Path::new(path)).unwrap(), expected);
+    }
+
+    #[test]
+    fn validates_png_pixels_and_dimensions() {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255, 0, 0, 0, 255, 0])
+            .unwrap();
+        assert_eq!(png_dimensions(&bytes, 2).unwrap(), (2, 1));
+        assert!(png_dimensions(&bytes, 1).is_err());
+        assert!(png_dimensions(&bytes[..bytes.len() / 2], 2).is_err());
+    }
+
+    #[test]
+    fn xls_globals_reject_encryption_and_macro_declarations() {
+        let bof = [0x09, 0x08, 4, 0, 0, 6, 5, 0];
+        let eof = [0x0a, 0, 0, 0];
+        assert!(check_xls_globals(&[&bof[..], &eof].concat()).is_ok());
+        for (record, code) in [
+            (&[0x2f, 0, 2, 0, 0, 0][..], "encrypted_document"),
+            (&[0xd3, 0, 0, 0][..], "unsupported_macro_workbook"),
+            (
+                &[0x85, 0, 6, 0, 0, 0, 0, 0, 1, 1][..],
+                "unsupported_macro_workbook",
+            ),
+        ] {
+            let bytes = [&bof[..], record, &eof].concat();
+            assert_eq!(check_xls_globals(&bytes).unwrap_err().code, code);
+        }
+        assert_eq!(
+            check_xls_globals(&bof).unwrap_err().code,
+            "invalid_xls_workbook"
+        );
+    }
+
+    #[test]
+    fn jpeg_header_accepts_progressive_but_rendered_jpeg_checks_baseline() {
+        let baseline = include_bytes!("../../fileforge-core/tests/fixtures/pillow-baseline-s0.jpg");
+        let progressive =
+            include_bytes!("../../fileforge-core/tests/fixtures/pillow-progressive-s0.jpg");
+        assert_eq!(
+            jpeg_dimensions(baseline, 4096).unwrap(),
+            rendered_jpeg_dimensions(baseline, 4096).unwrap()
+        );
+        assert!(jpeg_dimensions(progressive, 4096).is_ok());
+        assert!(jpeg_dimensions(progressive, 1).is_err());
+        assert!(rendered_jpeg_dimensions(progressive, 4096).is_err());
+    }
+}

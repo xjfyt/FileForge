@@ -1,6 +1,6 @@
 ---
 name: fileforge
-description: Use the FileForge CLI for bounded file inspection, stored Office text or cell extraction, explicit CSV/TSV re-encoding or HTML conversion and XLSX table conversion, bounded optional PNG/JPEG/WebP processing, and exact artifact verification. Not for PDF conversion, rendering, OCR, or general Office editing.
+description: Use FileForge for local file inspection, stored document text and cells, table conversion, trusted document reformatting and page rendering, bitmap processing, and exact artifact verification.
 ---
 
 # FileForge
@@ -31,6 +31,10 @@ Run `fileforge --json capabilities` and the relevant subcommand's `--help` again
 - CLI `verify` regenerates a supported explicit conversion route and compares an existing artifact byte-for-byte; check the current capability fields and route options rather than assuming only table conversions. MCP verify exposes only the ten explicit routes (text/CSV/TSV → HTML/Markdown plus CSV/TSV → CSV/TSV) described above. Neither compares arbitrary equivalent documents or proves visual/semantic equality.
 
 Read [command examples](references/examples.md) for the selected workflow. Read [limits and output safety](references/limits-and-output.md) before Office extraction, formula-bearing table conversion, or saving a file.
+
+For page images or an Office PDF, inspect `capabilities.rendering` and use `render` with explicitly configured executables. Use `--trusted-input` only for files approved for external processing by the caller, then read `manifest.json` and the returned artifact paths. Page numbers refer to the exported PDF. The [render integration contract](../../docs/integration-contract.md#二页图与-pdf-渲染) documents backend selection and the output schema.
+
+Use `capabilities.reformat` for explicit LibreOffice/Pandoc document routes. Use `document --no-sections` or MCP `fileforge_document` for compact stored text. The `pages_needing_ocr` field identifies pages the host may need to recognize separately. [Integration contract](../../docs/integration-contract.md)
 
 ## Execute safely
 

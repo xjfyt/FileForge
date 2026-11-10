@@ -7,7 +7,7 @@ import generate_fixtures
 HERE=Path(__file__).resolve().parent
 class RegressionTests(unittest.TestCase):
     def evaluate(self,path):
-        case=json.loads((HERE/'manifest.json').read_text())['cases'][0]
+        case=json.loads((HERE/'manifest.json').read_text(encoding='utf-8'))['cases'][0]
         return evaluate.evaluate(HERE/'manifest.json','inherited_layout',path,case['source_sha256'])
     def test_reference_identity_roundtrip(self):
         result=self.evaluate(HERE/'references/inherited_layout.libreoffice.pdf')
@@ -59,7 +59,7 @@ class IncompleteEvidenceTests(unittest.TestCase):
         import shutil
         shutil.copytree(HERE/'fixtures',root/'fixtures')
         shutil.copytree(HERE/'references',root/'references')
-        return json.loads((HERE/'manifest.json').read_text())
+        return json.loads((HERE/'manifest.json').read_text(encoding='utf-8'))
     def test_no_reference_is_incomplete(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);manifest=self.fixture_tree(root);case=manifest['cases'][0];case['reference']=None
@@ -183,7 +183,7 @@ class ObservationBudgetTests(unittest.TestCase):
                 evaluate.inspect_pdf(self.data)
     def test_evaluation_does_not_turn_budget_error_into_success(self):
         from unittest.mock import patch
-        case=json.loads((HERE/'manifest.json').read_text())['cases'][0]
+        case=json.loads((HERE/'manifest.json').read_text(encoding='utf-8'))['cases'][0]
         for name,value in [('MAX_PAGES',0),('MAX_TOTAL_PIXELS',1),('MAX_TEXT_BYTES',1)]:
             with self.subTest(budget=name),patch.object(evaluate,name,value):
                 with self.assertRaises(ValueError):

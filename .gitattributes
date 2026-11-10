@@ -1,5 +1,6 @@
 experiments/anydoc-rust/ADOBE-BCMAPS-LICENSE -whitespace
 *.pdf binary
+licenses/upstream/** -text
 
 # Preserve this original source excerpt's final blank line; keep other checks.
 docs/evidence/zlib-crc/zlib-2019-main-loop.txt whitespace=-blank-at-eof
