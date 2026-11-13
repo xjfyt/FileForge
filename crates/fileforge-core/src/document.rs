@@ -33,6 +33,9 @@ pub struct DocumentText {
     pub source: &'static str,
     pub text: String,
     pub text_chars: usize,
+    /// Present when the aggregate text is intentionally omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_representation: Option<&'static str>,
     /// Pages, sheets, slides or chapters in reading order.
     pub sections: Vec<Section>,
     /// Page count, PDF only.
@@ -99,6 +102,7 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         format: parts.format,
         source: parts.source,
         text_chars: parts.text.chars().count(),
+        text_representation: None,
         text: parts.text,
         sections: parts.sections,
         pages: parts.pages,
@@ -142,6 +146,7 @@ fn rejected(
         source: "none",
         text: String::new(),
         text_chars: 0,
+        text_representation: None,
         sections: Vec::new(),
         pages: None,
         needs_ocr: false,
@@ -168,6 +173,8 @@ fn pdf(
     probe: Input,
     start: Instant,
     options: DocumentOptions<'_>,
+    sections_only: bool,
+    expect_sha256: Option<&str>,
 ) -> DocumentText {
     let result = pdf_text::extract_for_document(
         policy,
@@ -177,6 +184,8 @@ fn pdf(
             pages: options.pages,
         },
         !options.omit_sections,
+        !sections_only,
+        expect_sha256,
     );
     let mut parts = Parts::stored("pdf_text_layer", "pdf", String::new());
     if let Some(document) = result.document {
@@ -199,7 +208,19 @@ fn pdf(
                 .collect();
         }
     }
-    assemble(probe, &result.report, parts, start)
+    let mut report = assemble(probe, &result.report, parts, start);
+    if result.report.input.sha256.is_some() {
+        report.input = result.report.input;
+    }
+    if sections_only {
+        report.text_representation = Some("sections_only");
+        report.text_chars = report
+            .sections
+            .iter()
+            .map(|page| page.text.chars().count())
+            .sum();
+    }
+    report
 }
 
 fn word(
@@ -430,7 +451,48 @@ pub fn extract_with_options(
     path: &Path,
     options: DocumentOptions<'_>,
 ) -> DocumentText {
+    extract_mode(policy, path, options, false, None)
+}
+
+/// Read PDF page records without constructing or duplicating aggregate text.
+pub fn extract_pdf_sections(
+    policy: &Policy,
+    path: &Path,
+    options: DocumentOptions<'_>,
+) -> DocumentText {
+    extract_pdf_sections_with_revision(policy, path, options, None)
+}
+
+/// Verify the source digest on the bytes passed to the PDF decoder, if provided.
+pub fn extract_pdf_sections_with_revision(
+    policy: &Policy,
+    path: &Path,
+    mut options: DocumentOptions<'_>,
+    expect_sha256: Option<&str>,
+) -> DocumentText {
+    options.omit_sections = false;
+    extract_mode(policy, path, options, true, expect_sha256)
+}
+
+fn extract_mode(
+    policy: &Policy,
+    path: &Path,
+    options: DocumentOptions<'_>,
+    sections_only: bool,
+    expect_sha256: Option<&str>,
+) -> DocumentText {
     let start = Instant::now();
+    if let Some(error) =
+        expect_sha256.and_then(|expected| crate::validate_expected_sha256(expected).err())
+    {
+        return rejected(
+            Report::new(path).input,
+            error.code.into(),
+            error.message,
+            error.exit_code,
+            start,
+        );
+    }
     // The probe settles the container family (OOXML, OpenDocument, EPUB) before
     // any payload is decoded, so the dispatch below never guesses from a name.
     let probe = crate::inspect(policy, path);
@@ -467,8 +529,34 @@ pub fn extract_with_options(
             start,
         );
     }
+    if options.allow_partial_pdf_pages && format != Some(Format::Pdf) {
+        return rejected(
+            input,
+            "invalid_arguments".into(),
+            "Partial page reading requires a PDF input".into(),
+            2,
+            start,
+        );
+    }
+    if sections_only && format != Some(Format::Pdf) {
+        return rejected(
+            input,
+            "invalid_arguments".into(),
+            "Sections-only reading requires a PDF input".into(),
+            2,
+            start,
+        );
+    }
     match format {
-        Some(Format::Pdf) => pdf(policy, path, input, start, options),
+        Some(Format::Pdf) => pdf(
+            policy,
+            path,
+            input,
+            start,
+            options,
+            sections_only,
+            expect_sha256,
+        ),
         Some(Format::OoxmlWord) => word(policy, path, input, start, options.omit_sections),
         Some(Format::OoxmlSpreadsheet) => cells(policy, path, input, start, options.omit_sections),
         Some(Format::OoxmlPresentation) => {

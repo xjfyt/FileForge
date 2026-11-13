@@ -15,6 +15,10 @@
 //! - Codes that cannot be mapped are emitted as U+FFFD and counted; they never
 //!   silently become plausible text.
 //! - Every read is bounded and every budget failure is a hard error.
+#[path = "pdf_tables.rs"]
+mod pdf_tables;
+pub use pdf_tables::{Cell as TableCell, Table};
+
 use crate::{Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -31,6 +35,10 @@ use std::time::Instant;
 /// subset because PDF page content is usually compressed and object graphs are
 /// spread across the whole file.
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+/// Independent structural inspection ceiling, including explicit samples.
+pub const MAX_INFO_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_INFO_SAMPLE_PAGES: usize = 8;
+pub const MAX_INFO_SAMPLE_SELECTION_BYTES: usize = MAX_INFO_SAMPLE_PAGES * 10;
 /// Decoded bytes for one stream (content, CMap, object stream, xref stream).
 pub const MAX_STREAM_BYTES: usize = 32 * 1024 * 1024;
 /// Decoded bytes across the whole document.
@@ -772,6 +780,8 @@ struct Pdf {
     xref: BTreeMap<u32, XrefEntry>,
     trailer: BTreeMap<String, Obj>,
     cache: HashMap<u32, Obj>,
+    fonts: HashMap<u32, Rc<FontDecoder>>,
+    cached_font_entries: usize,
     decoded_total: usize,
     filter_input_total: usize,
     page_tree_nodes: usize,
@@ -800,6 +810,8 @@ impl Pdf {
             xref: BTreeMap::new(),
             trailer: BTreeMap::new(),
             cache: HashMap::new(),
+            fonts: HashMap::new(),
+            cached_font_entries: 0,
             decoded_total: 0,
             filter_input_total: 0,
             page_tree_nodes: 0,
@@ -1940,9 +1952,9 @@ fn load_font(pdf: &mut Pdf, font: &BTreeMap<String, Obj>) -> Result<FontDecoder,
 
 // ── Content streams ─────────────────────────────────────────────────────────
 
-enum Item {
+enum Item<'a> {
     Obj(Obj),
-    Op(String),
+    Op(&'a str),
 }
 
 struct Content<'a> {
@@ -1954,7 +1966,7 @@ impl<'a> Content<'a> {
     fn new(b: &'a [u8]) -> Self {
         Self { b, i: 0 }
     }
-    fn next_item(&mut self) -> Option<Result<Item, Error>> {
+    fn next_item(&mut self) -> Option<Result<Item<'a>, Error>> {
         loop {
             while self.i < self.b.len() && is_ws(self.b[self.i]) {
                 self.i += 1;
@@ -1981,9 +1993,7 @@ impl<'a> Content<'a> {
                     break;
                 }
             }
-            let text = std::str::from_utf8(&self.b[start..self.i])
-                .unwrap_or("")
-                .to_owned();
+            let text = std::str::from_utf8(&self.b[start..self.i]).unwrap_or("");
             return Some(Ok(Item::Op(text)));
         }
         let mut lx = Lexer {
@@ -2058,9 +2068,10 @@ fn flush_space(page: &mut PageText, next: &str) {
 
 fn interpret_content(
     data: &[u8],
-    fonts: &BTreeMap<String, FontDecoder>,
+    fonts: &BTreeMap<String, Rc<FontDecoder>>,
     page: &mut PageText,
     ops: &mut usize,
+    mut geometry: Option<&mut pdf_tables::Geometry>,
 ) -> Result<(), Error> {
     let mut c = Content::new(data);
     let mut operands: Vec<Obj> = Vec::new();
@@ -2095,7 +2106,10 @@ fn interpret_content(
                 operands.push(obj);
             }
             Item::Op(op) => {
-                match op.as_str() {
+                if let Some(geometry) = geometry.as_deref_mut() {
+                    geometry.op(op, &operands);
+                }
+                match op {
                     "BT" => {
                         line_x = 0.0;
                         line_y = 0.0;
@@ -2194,9 +2208,12 @@ fn interpret_content(
                             pen_x = line_x;
                         }
                         if let Some(Obj::Str(bytes)) = operands.last() {
-                            let decoder = current_font.as_ref().and_then(|f| fonts.get(f));
-                            let shown = show_decoded(decoder, page, bytes)?;
-                            pen_x += run_advance(decoder, bytes, font_size, &shown);
+                            let decoder = current_font
+                                .as_ref()
+                                .and_then(|f| fonts.get(f))
+                                .map(Rc::as_ref);
+                            pen_x +=
+                                show_run(decoder, page, bytes, font_size, geometry.as_deref_mut())?;
                         }
                     }
                     "TJ" => {
@@ -2204,22 +2221,37 @@ fn interpret_content(
                             for item in items {
                                 match item {
                                     Obj::Str(bytes) => {
-                                        let decoder =
-                                            current_font.as_ref().and_then(|f| fonts.get(f));
-                                        let shown = show_decoded(decoder, page, bytes)?;
-                                        pen_x += run_advance(decoder, bytes, font_size, &shown);
+                                        let decoder = current_font
+                                            .as_ref()
+                                            .and_then(|f| fonts.get(f))
+                                            .map(Rc::as_ref);
+                                        pen_x += show_run(
+                                            decoder,
+                                            page,
+                                            bytes,
+                                            font_size,
+                                            geometry.as_deref_mut(),
+                                        )?;
                                     }
                                     Obj::Int(v) => {
                                         if *v < -200 {
                                             push_space(page);
                                         }
-                                        pen_x -= *v as f64 / 1000.0 * font_size;
+                                        let adjustment = -(*v as f64) / 1000.0 * font_size;
+                                        pen_x += adjustment;
+                                        if let Some(geometry) = geometry.as_deref_mut() {
+                                            geometry.adjust(adjustment);
+                                        }
                                     }
                                     Obj::Real(v) => {
                                         if *v < -200.0 {
                                             push_space(page);
                                         }
-                                        pen_x -= *v / 1000.0 * font_size;
+                                        let adjustment = -(*v) / 1000.0 * font_size;
+                                        pen_x += adjustment;
+                                        if let Some(geometry) = geometry.as_deref_mut() {
+                                            geometry.adjust(adjustment);
+                                        }
                                     }
                                     _ => {}
                                 }
@@ -2261,6 +2293,28 @@ fn run_advance(decoder: Option<&FontDecoder>, bytes: &[u8], font_size: f64, show
             .sum(),
     };
     per_mille / 1000.0 * font_size
+}
+
+fn show_run(
+    decoder: Option<&FontDecoder>,
+    page: &mut PageText,
+    bytes: &[u8],
+    font_size: f64,
+    geometry: Option<&mut pdf_tables::Geometry>,
+) -> Result<f64, Error> {
+    let shown = show_decoded(decoder, page, bytes)?;
+    let advance = run_advance(decoder, bytes, font_size, &shown);
+    if let Some(geometry) = geometry {
+        let width = decoder.map_or(1, |font| font.code_bytes.max(1));
+        let codes = bytes.len().div_ceil(width);
+        let spaces = if width == 1 {
+            bytes.iter().filter(|&&b| b == b' ').count()
+        } else {
+            0
+        };
+        geometry.text(&shown, advance, font_size, codes, spaces);
+    }
+    Ok(advance)
 }
 
 fn show_decoded(
@@ -2485,8 +2539,9 @@ fn page_text(
     pdf: &mut Pdf,
     page: PageRef,
     inherited: Option<Resources>,
+    geometry: Option<&mut pdf_tables::Geometry>,
 ) -> Result<PageText, Error> {
-    let mut fonts: BTreeMap<String, FontDecoder> = BTreeMap::new();
+    let mut fonts: BTreeMap<String, Rc<FontDecoder>> = BTreeMap::new();
     let resources = match page.resources {
         Some(declaration) => pdf
             .resolve_dictionary(&declaration, "Resources")?
@@ -2497,6 +2552,15 @@ fn page_text(
     if let Some(resources) = resources {
         if let Some(font_dict) = pdf.resolve_dict(&resources, "Font")? {
             for (name, value) in font_dict {
+                let reference = if let Obj::Ref(number) = &value {
+                    Some(*number)
+                } else {
+                    None
+                };
+                if let Some(decoder) = reference.and_then(|number| pdf.fonts.get(&number)) {
+                    fonts.insert(name, Rc::clone(decoder));
+                    continue;
+                }
                 let Some(resolved) = optional_object(pdf.strict_structure, pdf.resolve(&value))?
                 else {
                     continue;
@@ -2505,6 +2569,16 @@ fn page_text(
                     if let Some(decoder) =
                         optional_object(pdf.strict_structure, load_font(pdf, dict))?
                     {
+                        let decoder = Rc::new(decoder);
+                        // Retain only a bounded number of entries from successfully
+                        // resolved indirect fonts; inline fonts remain page-local.
+                        let entries = decoder.map.len() + decoder.widths.len();
+                        if let Some(number) = reference {
+                            if pdf.fonts.len() < 64 && entries <= 65_536 - pdf.cached_font_entries {
+                                pdf.cached_font_entries += entries;
+                                pdf.fonts.insert(number, Rc::clone(&decoder));
+                            }
+                        }
                         fonts.insert(name, decoder);
                     }
                 } else if pdf.strict_structure && !matches!(resolved, Obj::Null) {
@@ -2546,7 +2620,7 @@ fn page_text(
         _ => {}
     }
     let mut page = PageText::default();
-    interpret_content(&data, &fonts, &mut page, &mut pdf.content_ops)?;
+    interpret_content(&data, &fonts, &mut page, &mut pdf.content_ops, geometry)?;
     Ok(page)
 }
 
@@ -2612,6 +2686,53 @@ pub struct Document {
     /// Pages joined by a blank line. Stored order, not reading order.
     pub text: String,
     pub pages: Vec<Page>,
+    /// Present only when ruled grid extraction was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tables: Option<Vec<Table>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub table_pages_limited: Vec<u32>,
+}
+
+fn markdown_control(ch: char) -> bool {
+    ch.is_control() && !matches!(ch, '\n' | '\t')
+}
+
+impl Document {
+    /// A generated page heading followed by literal stored text. Use the
+    /// structured report to distinguish blank, OCR-needed and failed pages.
+    pub fn markdown(&self) -> Result<String, Error> {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for page in &self.pages {
+            writeln!(out, "## Page {}\n", page.page).expect("writing to a String");
+            if page.text.is_empty() {
+                out.push_str("<!-- No stored text; OCR may be needed. -->\n\n");
+            } else {
+                let literal = if page.text.chars().any(markdown_control) {
+                    let mut escaped = String::new();
+                    for ch in page.text.chars() {
+                        if markdown_control(ch) {
+                            write!(escaped, "\\u{{{:04X}}}", ch as u32)
+                                .expect("writing to a String");
+                        } else {
+                            escaped.push(ch);
+                        }
+                        if escaped.len() > MAX_OUTPUT_CHARS {
+                            return Err(budget("PDF Markdown exceeds the output byte budget"));
+                        }
+                    }
+                    Cow::Owned(escaped)
+                } else {
+                    Cow::Borrowed(page.text.as_str())
+                };
+                crate::plain_text::append_literal_markdown(&mut out, &literal, MAX_OUTPUT_CHARS)?;
+            }
+            if out.len() > MAX_OUTPUT_CHARS {
+                return Err(budget("PDF Markdown exceeds the output byte budget"));
+            }
+        }
+        Ok(out)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -2674,6 +2795,244 @@ fn fail(report: &mut Report, error: Error) {
     });
 }
 
+#[derive(Debug, Serialize)]
+pub struct PageCount {
+    pub count: u32,
+    pub basis: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PageSample {
+    pub page: u32,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostic: Option<Diagnostic>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DocumentInfo {
+    pub format: &'static str,
+    pub unit_kind: &'static str,
+    pub pagination: PageCount,
+    pub coverage: &'static str,
+    pub sampled_pages: Vec<PageSample>,
+    /// Sampled pages with no readable stored text. This is an OCR candidate signal.
+    pub pages_needing_ocr: Vec<u32>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InfoReport {
+    #[serde(flatten)]
+    pub report: Report,
+    pub document_info: Option<DocumentInfo>,
+}
+
+fn info_selection(spec: Option<&str>) -> Result<Vec<u32>, Error> {
+    let Some(spec) = spec else {
+        return Ok(Vec::new());
+    };
+    if spec.len() > MAX_INFO_SAMPLE_SELECTION_BYTES {
+        return Err(budget("PDF sample page selector exceeds the byte budget"));
+    }
+    let pages = page_selection(spec)?;
+    if pages.len() > MAX_INFO_SAMPLE_PAGES {
+        return Err(budget(format!(
+            "PDF document info supports at most {MAX_INFO_SAMPLE_PAGES} sampled pages"
+        )));
+    }
+    Ok(pages)
+}
+
+/// Inspect a PDF beneath the policy root without decoding any page content by default.
+pub fn document_info(policy: &Policy, path: &Path, sample_pages: Option<&str>) -> InfoReport {
+    document_info_with_hash(policy, path, sample_pages, false)
+}
+
+/// Include the digest of the exact in-memory bytes used for PDF inspection.
+pub fn document_info_with_hash(
+    policy: &Policy,
+    path: &Path,
+    sample_pages: Option<&str>,
+    sha256: bool,
+) -> InfoReport {
+    info_report(path, |report| {
+        let selection = info_selection(sample_pages)?;
+        let file = policy.open(path)?;
+        let size = file.metadata().map_err(Error::io)?.len();
+        report.input.size_bytes = Some(size);
+        let limit = policy.max_bytes.min(MAX_INFO_INPUT_BYTES);
+        if size > limit {
+            return Err(budget("PDF exceeds the document-info input byte budget"));
+        }
+        let mut bytes = Vec::new();
+        let read = file.take(limit + 1).read_to_end(&mut bytes);
+        report.input.bytes_probed = bytes.len();
+        read.map_err(Error::io)?;
+        if bytes.len() as u64 > limit {
+            return Err(budget("PDF exceeds the actual read byte budget"));
+        }
+        if sha256 {
+            report.input.sha256 = Some(crate::sha256_bytes(&bytes));
+            report.input.bytes_hashed = Some(bytes.len() as u64);
+        }
+        info_inner(report, bytes, &selection)
+    })
+}
+
+/// Inspect already admitted bytes supplied by a host. `source` is a report label only.
+pub fn document_info_bytes(
+    source: &Path,
+    bytes: Vec<u8>,
+    max_bytes: u64,
+    sample_pages: Option<&str>,
+) -> InfoReport {
+    info_report(source, |report| {
+        let selection = info_selection(sample_pages)?;
+        let size = bytes.len() as u64;
+        report.input.size_bytes = Some(size);
+        if size > max_bytes.min(MAX_INFO_INPUT_BYTES) {
+            return Err(budget("PDF exceeds the document-info input byte budget"));
+        }
+        report.input.bytes_probed = bytes.len();
+        info_inner(report, bytes, &selection)
+    })
+}
+
+fn info_report(
+    source: &Path,
+    inspect: impl FnOnce(&mut Report) -> Result<DocumentInfo, Error>,
+) -> InfoReport {
+    let start = Instant::now();
+    let mut report = Report::new(source);
+    report.engine = "fileforge-pdf-info";
+    report.fidelity = "pdf_structure_and_optional_text_signals";
+    let document_info = match inspect(&mut report) {
+        Ok(info) => Some(info),
+        Err(error) => {
+            fail(&mut report, error);
+            None
+        }
+    };
+    report.duration_ms = start.elapsed().as_millis();
+    InfoReport {
+        report,
+        document_info,
+    }
+}
+
+fn info_inner(
+    report: &mut Report,
+    bytes: Vec<u8>,
+    selection: &[u32],
+) -> Result<DocumentInfo, Error> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(Error {
+            code: "unsupported_document_info_format",
+            message: "Document info currently supports PDF inputs identified by their bytes".into(),
+            exit_code: 3,
+        });
+    }
+    report.input.detected_format = Some(Format::Pdf);
+    report.input.pdf_header = pdf_header(&bytes);
+    report.input.evidence = Some("bounded_pdf_page_tree_parse");
+    let mut pdf = Pdf::load(bytes, true)?;
+    let (page_count, pages) = load_page_tree(&mut pdf, Some(selection))?;
+    let mut sampled_pages = Vec::with_capacity(pages.len());
+    let mut pages_needing_ocr = Vec::new();
+    for (number, page) in pages {
+        let result = resolve_inherited_resources(&mut pdf, page.inherited.as_deref())
+            .and_then(|resources| page_text(&mut pdf, page, resources, None));
+        let (status, diagnostic) = match result {
+            Ok(text) if text.undecodable > 0 => (
+                "partial_stored_text",
+                Some(Diagnostic {
+                    code: "pdf_text_undecodable".into(),
+                    message: format!("{} glyph code(s) had no Unicode mapping", text.undecodable),
+                }),
+            ),
+            Ok(text) if text.text.trim().is_empty() => {
+                pages_needing_ocr.push(number);
+                ("no_readable_stored_text", None)
+            }
+            Ok(_) => ("has_stored_text", None),
+            Err(error) if is_local_decode_error(&error) => {
+                report.status = "partial";
+                report.exit_code = 5;
+                (
+                    "decode_failed",
+                    Some(Diagnostic {
+                        code: error.code.into(),
+                        message: error.message,
+                    }),
+                )
+            }
+            Err(error) => return Err(error),
+        };
+        sampled_pages.push(PageSample {
+            page: number,
+            status,
+            diagnostic,
+        });
+    }
+    Ok(DocumentInfo {
+        format: "pdf",
+        unit_kind: "page",
+        pagination: PageCount {
+            count: page_count,
+            basis: "verified_page_tree",
+        },
+        coverage: if selection.is_empty() {
+            "metadata_only"
+        } else {
+            "sample_only"
+        },
+        sampled_pages,
+        pages_needing_ocr,
+    })
+}
+
+fn load_page_tree(
+    pdf: &mut Pdf,
+    selection: Option<&[u32]>,
+) -> Result<(u32, Vec<(u32, PageRef)>), Error> {
+    let root = pdf
+        .trailer
+        .get("Root")
+        .cloned()
+        .ok_or_else(|| invalid("PDF has no catalog reference"))?;
+    let catalog = pdf.resolve(&root)?;
+    if pdf.strict_structure
+        && !matches!(&catalog, Obj::Dict(dict) if dict.get("Type").and_then(Obj::as_name) == Some("Catalog"))
+    {
+        return Err(invalid("PDF trailer /Root is not a catalog dictionary"));
+    }
+    let catalog = catalog
+        .as_dict()
+        .ok_or_else(|| invalid("PDF catalog is not a dictionary"))?;
+    let pages_ref = catalog
+        .get("Pages")
+        .cloned()
+        .ok_or_else(|| invalid("PDF catalog has no /Pages tree"))?;
+    let mut walk = PageWalk {
+        selection,
+        ..PageWalk::default()
+    };
+    collect_pages(pdf, pages_ref, None, &mut walk, 0)?;
+    if walk.page_count == 0 {
+        return Err(invalid("PDF page tree contains no pages"));
+    }
+    if let Some(selection) = selection {
+        if selection.last().is_some_and(|&last| last > walk.page_count) {
+            return Err(invalid_selection());
+        }
+        // Only selected page declarations need to survive structural validation.
+        for number in walk.seen {
+            pdf.cache.remove(&number);
+        }
+    }
+    Ok((walk.page_count, walk.pages))
+}
+
 pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
     extract_opened(policy, path, policy.open(path))
 }
@@ -2683,7 +3042,25 @@ pub fn extract_with_options(
     path: &Path,
     options: ExtractOptions<'_>,
 ) -> ExtractionReport {
-    extract_opened_with_options(policy, path, options, policy.open(path), true)
+    extract_opened_with_options(policy, path, options, policy.open(path), Retain::default())
+}
+
+/// Extract stored text and a bounded subset of tables outlined by page rules.
+pub fn extract_with_tables(
+    policy: &Policy,
+    path: &Path,
+    options: ExtractOptions<'_>,
+) -> ExtractionReport {
+    extract_opened_with_options(
+        policy,
+        path,
+        options,
+        policy.open(path),
+        Retain {
+            tables: true,
+            ..Retain::default()
+        },
+    )
 }
 
 /// The document text envelope can omit sections before page strings are retained.
@@ -2692,13 +3069,20 @@ pub(crate) fn extract_for_document(
     path: &Path,
     options: ExtractOptions<'_>,
     retain_page_records: bool,
+    retain_joined_text: bool,
+    expect_sha256: Option<&str>,
 ) -> ExtractionReport {
     extract_opened_with_options(
         policy,
         path,
         options,
         policy.open(path),
-        retain_page_records,
+        Retain {
+            pages: retain_page_records,
+            joined_text: retain_joined_text,
+            tables: false,
+            expect_sha256,
+        },
     )
 }
 
@@ -2707,7 +3091,31 @@ pub(crate) fn extract_opened(
     path: &Path,
     file: Result<File, Error>,
 ) -> ExtractionReport {
-    extract_opened_with_options(policy, path, ExtractOptions::default(), file, true)
+    extract_opened_with_options(
+        policy,
+        path,
+        ExtractOptions::default(),
+        file,
+        Retain::default(),
+    )
+}
+
+struct Retain<'a> {
+    pages: bool,
+    joined_text: bool,
+    tables: bool,
+    expect_sha256: Option<&'a str>,
+}
+
+impl Default for Retain<'_> {
+    fn default() -> Self {
+        Self {
+            pages: true,
+            joined_text: true,
+            tables: false,
+            expect_sha256: None,
+        }
+    }
 }
 
 fn extract_opened_with_options(
@@ -2715,7 +3123,12 @@ fn extract_opened_with_options(
     path: &Path,
     options: ExtractOptions<'_>,
     file: Result<File, Error>,
-    retain_page_records: bool,
+    Retain {
+        pages: retain_page_records,
+        joined_text: retain_joined_text,
+        tables: include_tables,
+        expect_sha256,
+    }: Retain<'_>,
 ) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
@@ -2737,55 +3150,19 @@ fn extract_opened_with_options(
         if bytes.len() as u64 > limit {
             return Err(budget("PDF exceeds the actual read byte budget"));
         }
+        if let Some(expected) = expect_sha256 {
+            let actual = crate::sha256_bytes(&bytes);
+            crate::check_expected_sha256(expected, &actual)?;
+            report.input.sha256 = Some(actual);
+            report.input.bytes_hashed = Some(bytes.len() as u64);
+        }
         report.input.detected_format = Some(Format::Pdf);
         report.input.pdf_header = pdf_header(&bytes);
         report.input.evidence = Some("bounded_pdf_text_layer_parse");
 
         let strict_structure = options.allow_partial_pages || selection.is_some();
         let mut pdf = Pdf::load(bytes, strict_structure)?;
-        let root = pdf
-            .trailer
-            .get("Root")
-            .cloned()
-            .ok_or_else(|| invalid("PDF has no catalog reference"))?;
-        let catalog = pdf.resolve(&root)?;
-        if strict_structure
-            && !matches!(&catalog, Obj::Dict(dict) if dict.get("Type").and_then(Obj::as_name) == Some("Catalog"))
-        {
-            return Err(invalid("PDF trailer /Root is not a catalog dictionary"));
-        }
-        let catalog = catalog
-            .as_dict()
-            .cloned()
-            .ok_or_else(|| invalid("PDF catalog is not a dictionary"))?;
-        let pages_ref = catalog
-            .get("Pages")
-            .cloned()
-            .ok_or_else(|| invalid("PDF catalog has no /Pages tree"))?;
-        let mut walk = PageWalk {
-            selection: selection.as_deref(),
-            ..PageWalk::default()
-        };
-        collect_pages(&mut pdf, pages_ref, None, &mut walk, 0)?;
-        let PageWalk {
-            page_count,
-            pages: refs,
-            seen,
-            ..
-        } = walk;
-        if page_count == 0 {
-            return Err(invalid("PDF page tree contains no pages"));
-        }
-        if let Some(selection) = &selection {
-            if selection.last().is_some_and(|&last| last > page_count) {
-                return Err(invalid_selection());
-            }
-            // Drop page dictionaries from the cache after validating the tree.
-            // Only selected page declarations remain in `refs`.
-            for number in seen {
-                pdf.cache.remove(&number);
-            }
-        }
+        let (page_count, refs) = load_page_tree(&mut pdf, selection.as_deref())?;
 
         let selected_count = refs.len() as u32;
         let full_selection = selected_count == page_count;
@@ -2799,9 +3176,16 @@ fn extract_opened_with_options(
         let mut undecodable = 0usize;
         let mut with_text = 0u32;
         let mut joined = String::new();
+        let mut joined_bytes = 0;
+        let mut tables = include_tables.then(Vec::new);
+        let mut table_pages_limited = Vec::new();
+        let mut table_cells = 0usize;
+        let mut table_bytes = 0usize;
+        let mut geometry_work = pdf_tables::MAX_DOCUMENT_GEOMETRY_WORK;
         for (number, page) in refs {
             let inherited = resolve_inherited_resources(&mut pdf, page.inherited.as_deref())?;
-            let extracted = match page_text(&mut pdf, page, inherited) {
+            let mut geometry = include_tables.then(pdf_tables::Geometry::default);
+            let extracted = match page_text(&mut pdf, page, inherited, geometry.as_mut()) {
                 Ok(extracted) => extracted,
                 Err(error) if options.allow_partial_pages && is_local_decode_error(&error) => {
                     page_diagnostics.push(PageDiagnostic {
@@ -2813,24 +3197,45 @@ fn extract_opened_with_options(
                 }
                 Err(error) => return Err(error),
             };
+            if let (Some(geometry), Some(tables)) = (geometry, tables.as_mut()) {
+                let (found, limited) = geometry.finish(number, &mut geometry_work);
+                if limited {
+                    table_pages_limited.push(number);
+                }
+                for table in &found {
+                    table_cells += table.cells.len();
+                    table_bytes += table
+                        .cells
+                        .iter()
+                        .map(|cell| cell.text.len())
+                        .sum::<usize>();
+                }
+                if table_cells > 65_536 || table_bytes > MAX_OUTPUT_CHARS {
+                    return Err(budget("PDF table output exceeds the document budget"));
+                }
+                tables.extend(found);
+            }
             let text = normalize(&extracted.text);
             undecodable += extracted.undecodable;
             if text.is_empty() {
                 needing_ocr.push(number);
             } else {
+                let separator = if with_text == 0 { 0 } else { 2 };
                 with_text += 1;
-                let separator = if joined.is_empty() { 0 } else { 2 };
-                if joined.len() + separator + text.len() > MAX_OUTPUT_CHARS {
+                joined_bytes += separator + text.len();
+                if joined_bytes > MAX_OUTPUT_CHARS {
                     return Err(budget("Joined PDF text exceeds the document byte budget"));
                 }
-                if !retain_page_records && joined.is_empty() {
-                    joined = text;
-                    continue;
+                if retain_joined_text {
+                    if !retain_page_records && joined.is_empty() {
+                        joined = text;
+                        continue;
+                    }
+                    if !joined.is_empty() {
+                        joined.push_str("\n\n");
+                    }
+                    joined.push_str(&text);
                 }
-                if !joined.is_empty() {
-                    joined.push_str("\n\n");
-                }
-                joined.push_str(&text);
             }
             if retain_page_records {
                 pages.push(Page { page: number, text });
@@ -2891,6 +3296,12 @@ fn extract_opened_with_options(
                 message,
             });
         }
+        if !table_pages_limited.is_empty() {
+            report.warnings.push(Diagnostic {
+                code: "pdf_table_pages_limited".into(),
+                message: "Table geometry exceeded page or document work limits; see table_pages_limited. Stored text is unaffected.".into(),
+            });
+        }
         Ok(Document {
             page_count,
             pages_with_text: with_text,
@@ -2904,6 +3315,8 @@ fn extract_opened_with_options(
             reconstructed_xref: pdf.reconstructed,
             text: joined,
             pages,
+            tables,
+            table_pages_limited,
         })
     })();
     match result {
@@ -3008,6 +3421,66 @@ mod tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Length 1 /Filter /DCTDecode >>\nstream\nx\nendstream",
         ], 1)
+    }
+
+    #[test]
+    fn document_info_counts_without_accessing_broken_page_contents_or_resources() {
+        let info = |sample| {
+            document_info_bytes(
+                Path::new("admitted.pdf"),
+                selection_pdf(),
+                MAX_INFO_INPUT_BYTES,
+                sample,
+            )
+        };
+        let metadata = info(None);
+        assert_eq!(metadata.report.exit_code, 0);
+        let metadata = metadata.document_info.unwrap();
+        assert_eq!(metadata.pagination.count, 4);
+        assert_eq!(metadata.coverage, "metadata_only");
+        assert!(metadata.sampled_pages.is_empty());
+
+        let sampled = info(Some("3,1,4"));
+        assert_eq!(sampled.report.exit_code, 5);
+        let sampled = sampled.document_info.unwrap();
+        assert_eq!(sampled.coverage, "sample_only");
+        assert_eq!(sampled.pagination.count, 4);
+        assert_eq!(sampled.pages_needing_ocr, [3]);
+        assert_eq!(
+            sampled
+                .sampled_pages
+                .iter()
+                .map(|sample| (sample.page, sample.status))
+                .collect::<Vec<_>>(),
+            [
+                (1, "has_stored_text"),
+                (3, "no_readable_stored_text"),
+                (4, "decode_failed")
+            ]
+        );
+        for (pages, code) in [
+            ("5", "invalid_pdf_page_selection"),
+            ("1-9", "security_rejected"),
+        ] {
+            let failure = info(Some(pages));
+            assert!(failure.document_info.is_none());
+            assert_eq!(failure.report.diagnostics[0].code, code);
+        }
+    }
+
+    #[test]
+    fn document_info_rejects_an_inconsistent_page_tree_count() {
+        let bytes = synth(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 2 >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+            ],
+            1,
+        );
+        let result = document_info_bytes(Path::new("wrong-count.pdf"), bytes, 4096, None);
+        assert_eq!(result.report.exit_code, 2);
+        assert!(result.document_info.is_none());
     }
 
     #[test]
@@ -3117,6 +3590,35 @@ mod tests {
         assert_eq!(result.pages, Some(4));
         assert_eq!(result.pages_selected, [1, 3]);
         assert!(result.sections.is_empty());
+    }
+
+    #[test]
+    fn sections_only_keeps_surviving_and_empty_pages_without_aggregate() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Path::new("selected.pdf");
+        std::fs::write(dir.path().join(path), selection_pdf()).unwrap();
+        let policy = Policy::new(dir.path(), MAX_INPUT_BYTES).unwrap();
+        let result = crate::document::extract_pdf_sections(
+            &policy,
+            path,
+            crate::document::DocumentOptions {
+                pages: Some("1,3,4"),
+                allow_partial_pdf_pages: true,
+                omit_sections: false,
+            },
+        );
+        assert_eq!(result.status, "partial");
+        assert_eq!(result.exit_code, 5);
+        assert_eq!(result.text_representation, Some("sections_only"));
+        assert_eq!(result.text, "");
+        assert_eq!(result.text_chars, 5);
+        assert_eq!(result.pages, Some(4));
+        assert_eq!(result.pages_selected, [1, 3, 4]);
+        assert_eq!(result.pages_needing_ocr, [3]);
+        assert_eq!(result.pages_undecodable, [4]);
+        assert_eq!(result.sections[0].text, "First");
+        assert_eq!(result.sections[1].name, "Page 3");
+        assert!(result.sections[1].text.is_empty());
     }
 
     #[test]

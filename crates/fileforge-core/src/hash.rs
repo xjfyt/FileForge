@@ -9,6 +9,31 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
     sha256_hex(&Sha256::digest(bytes))
 }
 
+/// Validate the syntax of an expected source digest before reading input.
+pub fn validate_expected_sha256(expected: &str) -> Result<(), Error> {
+    if expected.len() == 64 && expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    Err(Error {
+        code: "invalid_arguments",
+        message: "Expected SHA-256 must be 64 hexadecimal digits".into(),
+        exit_code: 2,
+    })
+}
+
+/// Compare the caller's revision with the digest of the bytes being processed.
+pub fn check_expected_sha256(expected: &str, actual: &str) -> Result<(), Error> {
+    validate_expected_sha256(expected)?;
+    if expected.eq_ignore_ascii_case(actual) {
+        return Ok(());
+    }
+    Err(Error {
+        code: "document_source_changed",
+        message: "Input bytes differ from the expected source revision".into(),
+        exit_code: 2,
+    })
+}
+
 /// Encode a SHA-256 digest with one allocation for the returned string.
 pub(crate) fn sha256_hex(digest: &sha2::digest::Output<Sha256>) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

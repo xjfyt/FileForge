@@ -18,7 +18,7 @@
 
 ![FileForge 能力全景：本地输入、格式探测、文档文本子集、表格转换与字节核对；实验性文件发布及规划能力分区](assets/images/01-fileforge-panorama-v2.png)
 
-当前主线涵盖只读探测、有界 CSV/TSV 与 Office 内容子集提取，以及显式表格转换和确定性字节核对。JSON、文本、HTML、CSV、TSV 是不同命令的报告或产物类型，不能任意互转；子集提取不等于完整文档还原。Agent Skill 已提供，可选 MCP 有九个只读工具；当前已接入 PDF 文本层读取及显式 Office/PDF 渲染、可编辑格式转换和可选图片处理。OCR 仍由宿主负责。旧图未涵盖这些后来实现的路线，文件发布另受平台约束。
+当前主线涵盖只读探测、有界 CSV/TSV 与 Office 内容子集提取，以及显式表格转换和确定性字节核对。JSON、文本、HTML、CSV、TSV 是不同命令的报告或产物类型，不能任意互转；子集提取不等于完整文档还原。Agent Skill 已提供，可选 MCP 有十个只读工具；当前已接入 PDF 页数查询、文本层读取及显式 Office/PDF 渲染、可编辑格式转换和可选图片处理。OCR 仍由宿主负责。旧图未涵盖这些后来实现的路线，文件发布另受平台约束。
 
 详见[格式矩阵](format-matrix.md)、[路线图](roadmap.md)及[文件发布边界](atomic-output.md)。
 

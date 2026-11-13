@@ -102,6 +102,75 @@ fn fixture(cells: &str) -> Vec<(String, String)> {
 }
 
 #[test]
+fn inventory_preserves_workbook_order_and_skips_worksheet_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book.xlsx");
+    let mut parts =
+        fixture(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>UNREAD_CELL</t></is></c></row>"#);
+    let (mut content_types, mut relations) = (String::new(), String::new());
+    for number in [2, 3] {
+        content_types.push_str(&format!(
+            r#"<Override PartName="/xl/worksheets/sheet{number}.xml" ContentType="{SHEET_TYPE}"/>"#
+        ));
+        relations.push_str(&format!(
+            r#"<Relationship Id="r{number}" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet{number}.xml"/>"#
+        ));
+        parts.push((
+            format!("xl/worksheets/sheet{number}.xml"),
+            format!(r#"<worksheet xmlns="{MAIN}"><sheetData/></worksheet>"#),
+        ));
+    }
+    parts[0].1 = parts[0]
+        .1
+        .replace("</Types>", &(content_types + "</Types>"));
+    parts[2].1 = parts[2].1.replace("<sheets>", r#"<sheets><sheet name="分析" sheetId="9" r:id="r3" state="veryHidden"/><sheet name="Summary &amp; totals" sheetId="4" r:id="r2"/>"#);
+    parts[3].1 = parts[3]
+        .1
+        .replace("</Relationships>", &(relations + "</Relationships>"));
+    let mut corrupt = archive(&parts);
+    let index = corrupt
+        .windows(11)
+        .position(|part| part == b"UNREAD_CELL")
+        .unwrap();
+    corrupt[index] = b'X';
+    std::fs::write(&path, &corrupt).unwrap();
+    let args = [
+        "--json",
+        "office-inventory",
+        "book.xlsx",
+        "--format",
+        "xlsx",
+    ];
+    let output = run(dir.path(), &args);
+    let value = json(&output);
+    assert!(output.status.success(), "{value}");
+    let inventory = &value["office_inventory"];
+    assert_eq!(inventory["unit_count"], 3);
+    assert_eq!(inventory["checked_payloads"], 4);
+    assert_eq!(
+        inventory["sheets"],
+        serde_json::json!([
+            {"index": 1, "id": 9, "name": "分析", "visibility": "veryHidden"},
+            {"index": 2, "id": 4, "name": "Summary & totals", "visibility": "visible"},
+            {"index": 3, "id": 1, "name": "雪", "visibility": "hidden"}
+        ])
+    );
+    assert!(!value.to_string().contains("UNREAD_CELL"));
+    assert!(!run(
+        dir.path(),
+        &["--json", "extract", "book.xlsx", "--format", "xlsx"]
+    )
+    .status
+    .success());
+    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    parts[3].1 = parts[3]
+        .1
+        .replace("worksheets/sheet3.xml", "../../outside.xml");
+    std::fs::write(&path, archive(&parts)).unwrap();
+    assert!(!run(dir.path(), &args).status.success());
+}
+
+#[test]
 fn explicit_xlsx_preserves_sparse_cells_and_input() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = archive(&fixture(

@@ -16,6 +16,7 @@ pub mod file_filter;
 mod hash;
 pub mod jpeg_structure;
 mod markdown;
+pub mod office_inventory;
 mod offline_html;
 pub mod ooxml_compat;
 pub mod plain_text;
@@ -25,7 +26,7 @@ pub mod pptx_image;
 pub mod pptx_markdown;
 pub mod text_search;
 pub mod text_window;
-pub use hash::sha256_bytes;
+pub use hash::{check_expected_sha256, sha256_bytes, validate_expected_sha256};
 pub mod html;
 #[cfg(feature = "image-processing")]
 pub mod image_processing;

@@ -33,6 +33,8 @@ target/demo-venv/bin/python -m streamlit run demo/app.py --server.address 127.0.
 | `FILEFORGE_DECKCRAFT` | 可选 DeckCraft CLI 路径（用于 PPTX） |
 | `FILEFORGE_POPPLER_BIN` | 包含 `pdfinfo` 与 `pdftoppm` 的目录 |
 
+界面调用 `engine-preflight` 查询本机渲染依赖，再把选定路径传给 `render`。预检默认仅检查路径，Office → PDF 只需要相应 Office 后端及 `pdfinfo`，页图另需 `pdftoppm`。
+
 更换端口可运行 `./demo/start.sh --server.port 8501`。默认仅监听 `127.0.0.1`，属于本地体验页面，没有公网部署或用户认证。
 
 ## 使用

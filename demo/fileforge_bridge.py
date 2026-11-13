@@ -19,8 +19,33 @@ DATA = (REPO / 'target/demo-data').resolve()
 FORMATS = ['text', 'csv', 'tsv', 'docx', 'xlsx', 'pptx', 'pdf', 'doc', 'xls', 'ppt', 'odt', 'ods', 'odp', 'rtf', 'epub', 'png', 'jpeg', 'webp']
 
 
-def render_tools():
-    """Locate existing tools; never install or launch them during detection."""
+def render_tools(binary=None, capabilities=None):
+    """Use CLI filesystem preflight and keep paths ready for explicit render calls."""
+    binary = find_binary() if binary is None else Path(binary)
+    if capabilities is None:
+        capabilities = invoke(binary, binary, ['capabilities'])['report']
+    if not capabilities.get('engine_preflight', {}).get('available'):
+        return legacy_render_tools()
+    env = dict(os.environ)
+    runtime = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override'
+    if runtime.is_dir():
+        env['PATH'] = os.pathsep.join([env.get('PATH', ''), str(runtime)])
+    result = invoke(binary, binary, ['engine-preflight'], timeout=10, env=env)
+    report = result['report']
+    if result['exit_code'] != 0:
+        raise RuntimeError(f"FileForge 引擎预检失败 {report.get('diagnostics', [])}")
+    engines = {engine['name']: engine for engine in report['engines']}
+    def path(name):
+        entry = engines.get(name, {})
+        return entry.get('path') if entry.get('ready') else None
+    return {'office': path('libreoffice'), 'deckcraft': path('deckcraft'),
+            'poppler': report['poppler_bin'], 'pdfinfo': bool(path('pdfinfo')),
+            'pdftoppm': bool(path('pdftoppm')),
+            'routes': [route for route in report['routes'] if route['command'] == 'render']}
+
+
+def legacy_render_tools():
+    """Support a caller-supplied binary built before the preflight command."""
     runtime = Path.home()/'.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override'
     def executable(name, configured=None, candidates=()):
         for value in [configured, shutil.which(name), runtime/name, *candidates]:
@@ -54,22 +79,31 @@ def route_catalog(fmt, capabilities, tools=None):
     if not rendering.get('available') or backend is None:
         return native
     visual = []
+    preflight_routes = {route['to']: route for route in tools.get('routes', [])
+                        if route['from'] == fmt and route['backend'] == backend['name']}
     for target in ['png', 'jpg', 'pdf']:
         if target not in backend['to']:
             continue
-        missing = []
-        if backend['name'] == 'libreoffice' and not tools.get('office'):
-            missing.append('LibreOffice')
-        if backend['name'] == 'deckcraft' and not tools.get('deckcraft'):
-            missing.append('DeckCraft')
-        if not tools.get('pdfinfo'):
-            missing.append('pdfinfo')
-        if target != 'pdf' and not tools.get('pdftoppm'):
-            missing.append('pdftoppm')
+        preflight = preflight_routes.get(target)
+        if preflight is not None:
+            if not preflight['supported']:
+                continue
+            missing = [{'libreoffice': 'LibreOffice', 'deckcraft': 'DeckCraft'}.get(name, name)
+                       for name in preflight['unready_engines']]
+            available = preflight['dependencies_ready']
+        else:
+            required = {'libreoffice': ('office', 'LibreOffice'), 'deckcraft': ('deckcraft', 'DeckCraft')}
+            checks = [('pdfinfo', 'pdfinfo')]
+            if backend['name'] in required:
+                checks.insert(0, required[backend['name']])
+            if target != 'pdf':
+                checks.append(('pdftoppm', 'pdftoppm'))
+            missing = [label for key, label in checks if not tools.get(key)]
+            available = not missing
         visual.append({'id': 'render-'+target, 'target': target,
                        'label': {'png': 'PNG · 逐页图片', 'jpg': 'JPEG · 逐页图片', 'pdf': 'PDF · 文档'}[target],
                        'engine': 'FileForge render / '+backend['name'], 'backend': backend['name'],
-                       'available': not missing, 'reason': '本机尚未配置：'+', '.join(missing) if missing else ''})
+                       'available': available, 'reason': '本机尚未配置：'+', '.join(missing) if missing else ''})
     return visual + native
 
 
@@ -190,7 +224,7 @@ def routes(fmt, capabilities=None):
 def render_document(binary, source, route, folder, compatibility, pages='', sheet='', region='', max_side=1600, tools=None):
     if region.strip() and not sheet.strip():
         raise ValueError('按区域渲染 XLSX 时请填写工作表名称，避免忽略区域而导出整个工作簿。')
-    tools = render_tools() if tools is None else tools
+    tools = render_tools(binary) if tools is None else tools
     if not route.get('available', False):
         raise ValueError(route.get('reason') or '当前渲染路线不可用')
     target, backend = route['target'], route['backend']

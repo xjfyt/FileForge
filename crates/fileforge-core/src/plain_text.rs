@@ -140,7 +140,11 @@ fn append(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
     Ok(())
 }
 
-fn append_literal_markdown(out: &mut String, text: &str, limit: usize) -> Result<(), Error> {
+pub(crate) fn append_literal_markdown(
+    out: &mut String,
+    text: &str,
+    limit: usize,
+) -> Result<(), Error> {
     let mut run = 0usize;
     let mut longest = 0usize;
     for byte in text.bytes() {

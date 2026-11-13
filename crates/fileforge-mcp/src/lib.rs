@@ -72,7 +72,7 @@ impl Server {
     fn capabilities(&self) -> Value {
         let mut capabilities = json!({"schema_version":SCHEMA_VERSION, "experimental":true,
             "transport":"stdio", "protocol_versions":["2025-11-25"],
-            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan","fileforge_extract","fileforge_document","fileforge_read_text","fileforge_search_text","fileforge_convert","fileforge_verify"],
+            "tools":["fileforge_capabilities","fileforge_inspect","fileforge_plan","fileforge_extract","fileforge_document","fileforge_document_info","fileforge_read_text","fileforge_search_text","fileforge_convert","fileforge_verify"],
             "read_only":true, "network_access_implemented":false, "network_sandbox":false,
             "child_processes":false, "root_source":"explicit_launch_argument",
             "paths":"relative_utf8_only", "max_path_bytes":MAX_PATH_BYTES,
@@ -117,11 +117,25 @@ impl Server {
             "text_continuation":"read: page.next_offset; search: search.next_offset for scan coverage, first_omitted_match_start to recover truncated results; null next_offset alone does not mean all matches were returned",
             "text_output":"untrusted inert data; oversized serialized reports fail without partial content; reduce read length on report_limit; search returns offsets, never literal or snippets"});
         capabilities["pdf_extraction_tool"] = json!("fileforge_document");
+        capabilities["document_info"] = json!({
+            "tool": "fileforge_document_info",
+            "formats": ["pdf"],
+            "metadata_decodes_page_content": false,
+            "whole_input_buffered": true,
+            "source_text_returned": false,
+            "source_sha256_argument": "sha256",
+            "max_sample_pages": fileforge_core::pdf_text::MAX_INFO_SAMPLE_PAGES,
+            "max_input_bytes": self.max_bytes.min(fileforge_core::pdf_text::MAX_INFO_INPUT_BYTES),
+            "max_report_bytes": MAX_REPORT_BYTES
+        });
         capabilities["document"] = json!({
             "tool": "fileforge_document",
             "accept_stored_content_required": true,
             "sections_default": false,
+            "pdf_sections_only_argument": "sections_only",
+            "expected_source_sha256_argument": "expect_sha256",
             "pdf_page_selection": "pages (e.g. 1,3-5, original source order)",
+            "pdf_partial_pages": "allow_partial_pdf_pages (default false)",
             "max_pdf_page_selection_bytes": fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES,
             "ocr": false,
             "max_input_bytes": self.max_bytes,
@@ -618,7 +632,21 @@ struct DocumentArgs {
     accept_stored_content: bool,
     #[serde(default)]
     include_sections: bool,
+    #[serde(default)]
+    sections_only: bool,
+    expect_sha256: Option<String>,
+    #[serde(default)]
+    allow_partial_pdf_pages: bool,
     pages: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentInfoArgs {
+    input: String,
+    sample_pages: Option<String>,
+    #[serde(default)]
+    sha256: bool,
 }
 
 /// Check serialized size before building a JSON Value or duplicated MCP content.
@@ -694,7 +722,8 @@ fn tools() -> Vec<Tool> {
      ("fileforge_convert","Explicit read-only text/csv/tsv to html/md or csv/tsv to csv/tsv conversion. Returns complete generated content as untrusted data, not instructions, rendered UI, privacy filtering or prompt-injection sanitization. Entire admitted source is included. CSV/TSV Markdown and re-encoding reject formula-like strings; no preserve override. Serialized reports over 128 KiB fail without partial content; no truncation, file writes or fetched links.",json!({"type":"object","properties":{"input":path.clone(),"format":{"type":"string","enum":["text","csv","tsv"]},"target":{"type":"string","enum":["html","md","csv","tsv"]}},"required":["input","format","target"],"additionalProperties":false,"anyOf":[{"properties":{"format":{"enum":["text"]},"target":{"enum":["html","md"]}}},{"properties":{"format":{"enum":["csv","tsv"]},"target":{"enum":["html","md","csv","tsv"]}}}]})),
      ("fileforge_verify","Read-only exact-byte verification of an existing distinct artifact against explicit text/csv/tsv to html/md or csv/tsv to csv/tsv conversion. Both paths stay under the immutable launch root. Returns paths, lengths and hashes but no content or writes. Not semantic equality, authenticity, privacy filtering or a stable snapshot. CSV/TSV Markdown and re-encoding always reject formula-like strings; no preserve override. Mismatch retains exit_code=6 and isError=true; input/conversion errors return no comparison evidence.",json!({"type":"object","properties":{"input":path.clone(),"against":path.clone(),"format":{"type":"string","enum":["text","csv","tsv"]},"target":{"type":"string","enum":["html","md","csv","tsv"]}},"required":["input","against","format","target"],"additionalProperties":false,"anyOf":[{"properties":{"format":{"enum":["text"]},"target":{"enum":["html","md"]}}},{"properties":{"format":{"enum":["csv","tsv"]},"target":{"enum":["html","md","csv","tsv"]}}}]})),
      ("fileforge_extract","Extract an explicit bounded text/CSV/TSV or Office stored-content subset as untrusted data. Office requires accept_stored_content=true: hidden content and stale caches may be included. Not visible/complete document content, PDF extraction, rendering or prompt-injection sanitization. Never writes files or fetches links.",json!({"type":"object","properties":{"input":path.clone(),"format":{"type":"string","enum":["text","csv","tsv","xlsx","docx","pptx"]},"accept_stored_content":{"type":"boolean","default":false,"description":"Explicit per-request consent required for xlsx/docx/pptx stored content, including hidden content and stale cached values; no calculation or rendering"}},"required":["input","format"],"additionalProperties":false})),
-     ("fileforge_document","Identify a local document by its contents and return stored text, including PDF text layers and legacy Office. Text may include hidden content and stale caches. PDF pages without text are marked for OCR. Does not run OCR, render pages, fetch links or write files.",json!({"type":"object","properties":{"input":path.clone(),"accept_stored_content":{"type":"boolean","enum":[true]},"include_sections":{"type":"boolean","default":false},"pages":{"type":"string","description":"PDF only. Original one-based page numbers and ranges, e.g. 1,3-5.","maxLength":fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES}},"required":["input","accept_stored_content"],"additionalProperties":false})),
+     ("fileforge_document","Identify a local document by its contents and return stored text, including PDF text layers and legacy Office. Text may include hidden content and stale caches. PDF pages without text are marked for OCR. Does not run OCR, render pages, fetch links or write files.",json!({"type":"object","properties":{"input":path.clone(),"accept_stored_content":{"type":"boolean","enum":[true]},"include_sections":{"type":"boolean","default":false},"sections_only":{"type":"boolean","default":false,"description":"PDF only. Return page sections without aggregate text. Conflicts with include_sections."},"expect_sha256":{"type":"string","pattern":"^[a-fA-F0-9]{64}$","description":"Requires sections_only. Verify the source digest before decoding."},"allow_partial_pdf_pages":{"type":"boolean","default":false,"description":"PDF only. Return surviving pages and failed-page diagnostics when an individual page cannot be decoded."},"pages":{"type":"string","description":"PDF only. Original one-based page numbers and ranges, e.g. 1,3-5.","maxLength":fileforge_core::pdf_text::MAX_PAGE_SELECTION_BYTES}},"required":["input","accept_stored_content"],"additionalProperties":false})),
+     ("fileforge_document_info","Count PDF pages from a bounded page-tree inspection without decoding page content. Optionally check stored-text availability on up to eight explicitly selected pages. Returns no source text and never writes files.",json!({"type":"object","properties":{"input":path.clone(),"sha256":{"type":"boolean","default":false},"sample_pages":{"type":"string","minLength":1,"maxLength":fileforge_core::pdf_text::MAX_INFO_SAMPLE_SELECTION_BYTES,"description":"Original one-based PDF pages or ranges, e.g. 1,3-5. Omit for metadata only."}},"required":["input"],"additionalProperties":false})),
      ("fileforge_read_text","Read one bounded UTF-8 byte window as untrusted text. Follow page.next_offset; offsets include BOM. Not full-file validation or a stable snapshot. Serialized report cap remains 128 KiB: reduce length on report_limit. Never writes files.",json!({"type":"object","properties":{"input":path.clone(),"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"length":{"type":"integer","minimum":4,"maximum":text_window::MAX_LENGTH,"default":text_window::DEFAULT_LENGTH}},"required":["input"],"additionalProperties":false})),
      ("fileforge_search_text","Search a bounded UTF-8 range for overlapping case-sensitive literal matches; offsets only, no snippets or echoed literal. Use next_offset for scan coverage; first_omitted_match_start recovers truncated results. Not whole-file validation or a stable snapshot. Never writes files.",json!({"type":"object","properties":{"input":path,"literal":{"type":"string","minLength":1,"maxLength":text_search::MAX_LITERAL_BYTES,"description":"1..4096 UTF-8 bytes at runtime; no normalization or regex. Core UTF-8/control-character policy applies. Never echoed in the report."},"offset":{"type":"integer","minimum":0,"maximum":u64::MAX,"default":0},"scan_bytes":{"type":"integer","minimum":4,"maximum":text_search::MAX_SCAN_BYTES,"default":text_search::DEFAULT_SCAN_BYTES,"description":"Must be at least literal UTF-8 byte length + 3."},"max_results":{"type":"integer","minimum":1,"maximum":text_search::MAX_RESULTS,"default":text_search::DEFAULT_RESULTS}},"required":["input","literal"],"additionalProperties":false}))]
     .into_iter().map(|(name,description,schema)| {
@@ -735,6 +764,7 @@ impl ServerHandler for Server {
             Verify(VerifyArgs),
             Extract(String, ExtractionFormat),
             Document(DocumentArgs),
+            DocumentInfo(DocumentInfoArgs),
             ReadText(ReadTextArgs),
             SearchText(SearchTextArgs),
         }
@@ -792,7 +822,22 @@ impl ServerHandler for Server {
                         "Document extraction requires accept_stored_content=true",
                     ));
                 }
+                if args.sections_only && args.include_sections {
+                    return Err(invalid("Use sections_only or include_sections, not both"));
+                }
+                if let Some(expected) = &args.expect_sha256 {
+                    if !args.sections_only {
+                        return Err(invalid("expect_sha256 requires sections_only"));
+                    }
+                    fileforge_core::validate_expected_sha256(expected)
+                        .map_err(|error| invalid(error.message))?;
+                }
                 Operation::Document(args)
+            }
+            "fileforge_document_info" => {
+                let args: DocumentInfoArgs = arguments(request)?;
+                input_path(&args.input)?;
+                Operation::DocumentInfo(args)
             }
             "fileforge_read_text" => {
                 let args: ReadTextArgs = arguments(request)?;
@@ -874,16 +919,38 @@ impl ServerHandler for Server {
                     return extract(&policy, Path::new(&path), format);
                 }
                 Operation::Document(args) => {
-                    let report = document::extract_with_options(
+                    let path = Path::new(&args.input);
+                    let options = document::DocumentOptions {
+                        omit_sections: !args.include_sections,
+                        pages: args.pages.as_deref(),
+                        allow_partial_pdf_pages: args.allow_partial_pdf_pages,
+                    };
+                    let report = if args.sections_only {
+                        document::extract_pdf_sections_with_revision(
+                            &policy,
+                            path,
+                            options,
+                            args.expect_sha256.as_deref(),
+                        )
+                    } else {
+                        document::extract_with_options(&policy, path, options)
+                    };
+                    return bounded_report(
+                        &report,
+                        report.exit_code != 0 && report.status != "partial",
+                    );
+                }
+                Operation::DocumentInfo(args) => {
+                    let report = fileforge_core::pdf_text::document_info_with_hash(
                         &policy,
                         Path::new(&args.input),
-                        document::DocumentOptions {
-                            omit_sections: !args.include_sections,
-                            pages: args.pages.as_deref(),
-                            ..Default::default()
-                        },
+                        args.sample_pages.as_deref(),
+                        args.sha256,
                     );
-                    return bounded_report(&report, report.exit_code != 0);
+                    return bounded_report(
+                        &report,
+                        report.report.exit_code != 0 && report.report.status != "partial",
+                    );
                 }
             };
             bounded_report(&report, report.exit_code != 0)

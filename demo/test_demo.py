@@ -88,11 +88,34 @@ class BridgeTests(unittest.TestCase):
         self.assertIn('pdfinfo', png['reason'])
         self.assertTrue(next(r for r in catalog if r['id'] == 'convert-html')['available'])
 
+    def test_render_catalog_uses_cli_preflight_dependencies(self):
+        root = self.folder/'预检 引擎'
+        root.mkdir()
+        suffix = '.exe' if os.name == 'nt' else ''
+        deck = root/f'deckcraft-cli{suffix}'
+        for executable in [deck, root/f'pdfinfo{suffix}']:
+            executable.write_bytes(b'filesystem preflight must not execute this')
+            executable.chmod(0o700)
+        caps = invoke(self.binary, deck, ['capabilities'])['report']
+        with patch.dict(os.environ, {'FILEFORGE_DECKCRAFT': str(deck), 'FILEFORGE_POPPLER_BIN': str(root)}):
+            tools = render_tools(self.binary, caps)
+        self.assertEqual(tools['deckcraft'], str(deck))
+        self.assertTrue(any((r['backend'], r['from'], r['to']) == ('deckcraft', 'pptx', 'pdf')
+                            for r in tools['routes']))
+        catalog = route_catalog('pptx', caps, tools)
+        pdf = next(r for r in catalog if r['id'] == 'render-pdf')
+        png = next(r for r in catalog if r['id'] == 'render-png')
+        self.assertEqual(pdf['backend'], 'deckcraft')
+        self.assertTrue(pdf['available'])
+        self.assertFalse(png['available'])
+        self.assertIn('pdftoppm', png['reason'])
+
 
 class RenderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sample = Path('/Users/xjfyt/Desktop/Data/test_data/pptx/云栖大会介绍-重点2026.pptx')
+        root = Path(os.environ.get('FILEFORGE_SAMPLES', '/Users/xjfyt/Desktop/Data/test_data')).resolve()
+        cls.sample = root/'pptx/云栖大会介绍-重点2026.pptx'
         tools = render_tools()
         if not cls.sample.is_file() or not tools['office'] or not tools['pdftoppm']:
             raise unittest.SkipTest('真实 PPTX 或本机渲染工具不可用')
@@ -160,7 +183,7 @@ class StreamlitTests(unittest.TestCase):
 
     def test_real_office_skip_and_pdf_preview_no_app_exception(self):
         from streamlit.testing.v1 import AppTest
-        root = Path('/Users/xjfyt/Desktop/Data/test_data')
+        root = Path(os.environ.get('FILEFORGE_SAMPLES', '/Users/xjfyt/Desktop/Data/test_data')).resolve()
         if not root.exists():
             self.skipTest('本机真实语料不可用')
         with patch.dict(os.environ, {'FILEFORGE_SAMPLES': str(root)}):

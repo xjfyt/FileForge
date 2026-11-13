@@ -65,7 +65,7 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 | `stored_epub_text` | EPUB |
 | `decoded_utf8_text` | 纯 UTF-8 文本 / Markdown |
 
-`--to md` 不是读取目标（exit 2）：Markdown 是 `convert` 的**转换**目标，不是读取表示。
+`--to md` 不是读取目标（exit 2）：指定源格式时，PDF 和 DOCX 可使用独立的 `extract --to md` 表示。
 `--to text` 默认输出裸文本，与 `--json` 一起使用时返回报告。XLSX 的制表符展开限制为 8 MiB，超限可用 `extract --format xlsx` 按表或范围读取稀疏单元格。
 
 退出码沿用全局含义：`1` 是 I/O 失败（路径不存在、权限），`2` 是输入结构损坏，`3` 是
@@ -73,7 +73,19 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 退出码**：文件不存在就是 `1` + `status: failed`，不会因为「读不出正文」被改写成 `3` +
 `unsupported`，否则调用方会把路径错误当成格式不支持而跳过重试。
 
+<a id="pdf-文本层"></a>
+
 ## 三、PDF 文本层
+
+### 查询页数与按需抽样
+
+```sh
+fileforge --root /input --json document-info book.pdf
+fileforge --root /input --json document-info book.pdf --sample-pages 1,3-5
+fileforge --root /input --json document-info book.pdf --sha256
+```
+
+`document_info.pagination.count` 来自验证过的页树，`basis=verified_page_tree`。默认 `coverage=metadata_only`，跳过页面内容流，仍在输入预算内加载文件并验证交叉引用和页树。CLI 默认 64 MiB，可用 `--max-bytes` 调整至 128 MiB。抽样显式选择最多八页，`coverage=sample_only`，仅报告样本页状态、待 OCR 候选和诊断。样本页的局部解码失败可返回 `partial` 和退出码 5。无可读文字的页可能是空白或矢量，交给宿主决定后续处理。
 
 纯 Rust 实现，无外部渲染器、无 `pdfium`/`mupdf`/`poppler` 依赖。
 
@@ -87,7 +99,7 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
   只出现在图像 XObject 上，而文本路径从不解码图像；若**内容流**声明了不支持的过滤器，
   默认以 `unsupported_pdf` 整体拒绝。显式部分读取可报告这种单页故障。
 - **字体与编码**：`ToUnicode` CMap（`codespacerange`/`bfchar`/`bfrange`）、Type0/CID 的
-  `/W`、`/DW` 宽度表、`FontDescriptor`/`MissingWidth`、WinAnsi 回退。
+  `/W`、`/DW` 宽度表、`FontDescriptor`/`MissingWidth`、WinAnsi 回退。同一文档内有界复用成功解码的间接字体（最多 64 个字体、65,536 个映射与宽度项）；默认正文仍保持原有顺序。
 - **排版判定**：内容流算子 `BT/ET/Tf/TL/Td/TD/T*/Tm/Tj/'/"/TJ/BI`；用未缩放的文本空间笔位
   与行矩阵判断词间空格与换行，`TJ` 位移 `< -200` 视为空格。
 - **空格策略**：几何间隙先挂起（`pending_space`），在下一个字符到来时才决定是否落成空格；
@@ -97,9 +109,28 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
   `needs_ocr` 只标记全篇无文本层，混合 PDF 按 `pages_needing_ocr` 选页。
 - **拒绝**：`/Encrypt` 一律拒绝（`encrypted_pdf`），不求凭据、不尝试解密。
 
+### PDF Markdown 与框线表格
+
+```sh
+fileforge --root /input extract book.pdf --format pdf --to md
+fileforge --root /input --json extract book.pdf --format pdf --to md --pages 3,5-7
+fileforge --root /input --json extract book.pdf --format pdf --pdf-tables --pages 5-7
+fileforge --root /input --json pdf-tables-xlsx book.pdf --pages 5-7 --output-root /out --output tables.xlsx
+```
+
+- `--to md` 生成 `## Page N` 源页号标题，并把提取到的文字放在 Markdown 围栏里。围栏长度超过源文字中的反引号串；控制字符（LF/TAB 除外）用 `\u{0000}` 这样的字面量表示。成功检查但没有文字的页保留标题和 OCR 提示；失败页看 JSON 的 `pages_undecodable`。原始文本不变。无 JSON 时 stdout 仅输出 Markdown，stderr 写警告和产物 SHA-256；JSON 保留提取报告，附加 `output_format=markdown`、`markdown`、`output_sha256`。PDF 提取不接受 `--output-root/--output`。
+- `--pdf-tables` 只在请求时执行，要求 PDF 的完整 JSON 表示（不能组合 `--to`），可以组合选页和部分读取。它从页面内容流中的轴对齐描边或窄填充矩形恢复闭合网格，将同一页的已存储文字按位置分配给单元格。表在同一页内按从上到下、从左到右返回。每项有 `page`、`rows`、`columns`、`cells[]`；页号、行、列均从 1 开始；跨格只返回锚点、`row_span`、`column_span` 和文本。单元格保留内部换行，跨页表不会自动拼接。
+- JSON 的 `document.tables: []` 表示没找到符合子集的网格，不能证明没有表格。无边框、开放网格、倾斜文字、图片、表单 XObject 和复杂裁剪不在保证范围内；也不会把数值猜成数值类型。每页最多采集 1024 条线和 16,384 个文本片段，单个网格最多 4096 个基本格；全篇另有几何工作预算和 65,536 单元格 / 8 MiB 的表格正文预算。几何超限的页不返回表格，但保留正文并在 `table_pages_limited` 报告；超出文档表格输出上限整体拒绝。扫描页仍由 `pages_needing_ocr` 标识。
+
+`pdf-tables-xlsx` 使用同一闭合网格识别器，每表一张工作表，最多 32 张。保留文本、合并几何和回执中的源页映射，省略表外正文、样式和布局。文本值保持为显式字符串，便于保留前导零与长编号。没有可用表、选页无效或正文解码失败时不发布工作簿。已有文件不会被覆盖，回执和持久性语义见[原子发布](atomic-output.md)。
+
 ### PDF 逐页部分读取
 
 `--json document INPUT --pages 1,3-5` 与 `--json extract INPUT --format pdf --pages 1,3-5` 按原始页码选择正文。页码从 1 开始，接受单页和闭区间，拒绝重复、重叠、逆序及越界。回执按文档页序返回 `pages_selected`，并保留原始总页数。选择子集时，`pdf_type=undetermined`，宿主应以 `pages_needing_ocr` 逐页判断。单次只需合并正文时，`document --no-sections` 会省略逐页文本副本。
+
+只需逐页正文时，用 `document --json --sections-only`，可同时传 `--pages` 和 `--allow-partial-pdf-pages`。回执标明 `text_representation=sections_only`，逐页文字只出现在 `sections`，`text` 为空，`text_chars` 是逐页字符数之和。此模式限 PDF，与 `--no-sections` 和 `--to` 冲突。
+
+已用 `document-info --sha256` 记录源版本时，将返回的 `input.sha256` 作为 `--expect-sha256` 传给 `document --json --sections-only`。它校验实际用于解析的字节，匹配时在读回执中报告同一摘要。 [跨调用校验合同](integration-contract.md)
 
 选页仍读取受限原始文件并验证交叉引用和完整页树，跳过未选页的内容流解码。它可以与部分模式组合，此时退出 5 只反映本次选中页里的解码失败。显式选齐所有页时可返回整篇文本层分类。
 
@@ -111,6 +142,8 @@ fileforge --root <root> --json document scan.pdf --allow-partial-pdf-pages
 内容算子 500 万、输出 800 万字符、JSON 32 MiB。
 
 ## 四、旧版 Office（OLE2 / CFB）
+
+`fileforge --root /input --json xls-dates legacy.xls` 返回 BIFF8 的 `xls_dates`。读取工作簿 1900 或 1904 日期系统与单元格 `XF` 的内置数字格式 ID 14、15、16、17、22。结果保留一基行列、原始序列号及来源（存储数值或公式缓存）。可表示日期给出 ISO 值，Excel 的虚构 1900-02-29 等值保留序列号及原因。自定义、区域相关和纯时间格式留给后续支持，默认正文仍返回原始数值。
 
 - **容器**：512 字节头 + `D0 CF 11 E0 A1 B1 1A E1` 签名，FAT/DIFAT、mini FAT 与 mini stream
   （cutoff 4096）、目录扇区 128 字节条目、大小写不敏感流查找、链环检测。

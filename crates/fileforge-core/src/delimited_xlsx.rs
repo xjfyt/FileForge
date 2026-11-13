@@ -8,6 +8,9 @@ use std::{
     time::Instant,
 };
 
+#[path = "pdf_table_xlsx.rs"]
+pub mod pdf_tables;
+
 pub const MAX_CELLS: usize = 100_000;
 pub const MAX_CELL_UTF16_UNITS: usize = 32_767;
 pub const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
@@ -199,7 +202,7 @@ fn adaptive_archive(parts: &[(&str, &str)]) -> Result<Vec<u8>, Error> {
     adaptive_archive_at_level(parts, DEFLATE_LEVEL)
 }
 fn adaptive_archive_at_level(parts: &[(&str, &str)], level: i64) -> Result<Vec<u8>, Error> {
-    // Only the five fixed, already byte-bounded XML parts reach this function.
+    // Only generated, already byte-bounded XML parts reach this function.
     let mut stored = vec![false; parts.len()];
     let candidate = write_archive(parts, &stored, level)?;
     {

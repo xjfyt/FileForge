@@ -23,6 +23,8 @@ python3 scripts/check_docs.py
 
 它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
 
+PDF 分页 Markdown 和框线表格可用 `cargo test --locked -p fileforge-cli --test pdf` 回归。真实文件的本机工具对照及复测方式见 [PDF 性能与效果对照](pdf-benchmark-20261112.md)。
+
 版本一致性还可用 Python 3.11+ 标准库单独检查（不替代 Rust 编译或运行测试）：
 
 ```sh
@@ -46,6 +48,10 @@ python3 -m unittest discover -s scripts -p test_check_versions.py
 ZIP/OOXML 核心测试包括：普通/空 ZIP、三个家族标记、扩展名误导、缺标记、重复/歧义条目、目录与本地头名称/大小不一致、标准 12/16 字节 descriptor（含 CRC 恰等于签名）、乱序目录和流式 ZIP 写入器、descriptor 字段/长度/间隙/重叠拒绝、加密/ZIP64/分卷拒绝、声明量与目录/条目预算、危险路径、截断和最大注释长度。这些测试不证明载荷内容有效。
 
 CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 与退出码、单文件报告字段、plan 不写文件、安全拒绝及部分失败批量。部分测试按平台条件编译。Windows 原生作业已在 [c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 通过；这份记录仅对应该提交和运行环境，不能以 Linux 通过或交叉编译代替其他版本的原生验收。
+
+PDF Agent 回归覆盖元信息与内容流解码分离、选页及局部错误、原页映射和表格 XLSX 回读。`pdf_page_artifacts` 的外部工具用例可用已配置的 qpdf 与 Poppler 手动复跑。引擎预检覆盖路径发现、依赖区分和版本探测。使用真实语料时记录原件 SHA-256 及产物清单，敏感内容不写入测试日志。
+
+版本绑定回归覆盖 CLI 和 MCP 从 PDF 元信息取摘要、按页复读成功以及源内容改变后拒绝。外部页产物测试验证旧摘要无法生成新的出图或裁页目录。
 
 Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
 

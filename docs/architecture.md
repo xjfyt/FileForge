@@ -237,7 +237,7 @@ CLI `verify` 必须提供 `--format`、`--to`、`--against`，使用与生成待
 
 ## 十六、可选只读 MCP 适配器
 
-`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知/工具参数不能扩大范围。八个工具为 fileforge_capabilities、fileforge_inspect、fileforge_plan、fileforge_extract、fileforge_read_text、fileforge_search_text、fileforge_convert、fileforge_verify；均不写文件，不开放文件发布、batch、Office 转换、图片处理、render 或 OCR。
+`fileforge-mcp` 是独立适配器，由 CLI 默认关闭的 mcp feature 接入 `serve mcp`。启动时显式 root 建立不可变 Policy，客户端 roots 通知和工具参数无法扩大范围。包括统一正文 `fileforge_document`、PDF 页数查询 `fileforge_document_info` 在内的十个工具均为只读。 [MCP 工具范围](mcp-stdio.md)
 
 plan、convert、verify 仅对显式 `format:text|csv|tsv` 与 `target:html|md` 六条路线复用现有有界转换器，CSV/TSV Markdown 固定拒绝公式式文本。plan 内部生成后丢弃内容，仅返回报告；省略 format 保留探测加未支持路线行为。convert 返回 `conversion.content` 完整 UTF-8 表示（MCP text content 亦包含同一 JSON），`outputs` 为空，无发布回执或产物哈希。输入至多 `min(启动 max-bytes, 4 MiB)`，内部生成上限 16 MiB；128 KiB 序列化报告上限包含转义内容及元数据，超限报 `report_limit`，不截断或分页。只读不等于不披露，convert 会向客户端发送整个获准源的转换表示，客户端可能记录它；不能替代仅要求 inspect/plan 的请求，不应自动渲染、访问链接或执行源内容指令。
 

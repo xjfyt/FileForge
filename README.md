@@ -16,7 +16,7 @@
 - ZIP 目录可在 OOXML 三家族之外进一步结算出 OpenDocument（`odf`）与 EPUB（`epub`）；OLE2 目录可结算出 `legacy_word`/`legacy_spreadsheet`/`legacy_presentation`。
 - PDF 探测附带可选[头部版本证据](docs/pdf-inspection.md)，仅检查既有前缀前 9 字节；探测本身不提取正文、不渲染、不验证文档或扫描安全性。正文读取是另一条显式路径（见下）。
 - 在指定输入根目录下读取普通文件：非 ZIP 最多探测 8192 字节；ZIP 在严格预算内读取目录、本地头与标准非 ZIP64 data descriptor，不解压或计算载荷 CRC。
-- **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/`/Prev` 链/对象流，`FlateDecode`（含 PNG predictor）、`LZWDecode`、`RunLengthDecode`、`ASCIIHex`、`ASCII85`，`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。不渲染、不 OCR、不重建版面；`/Encrypt` 一律拒绝。
+- **PDF 文本层提取**（`extract --format pdf`）：纯 Rust 解析对象、xref 表/xref 流/`/Prev` 链/对象流，`FlateDecode`（含 PNG predictor）、`LZWDecode`、`RunLengthDecode`、`ASCIIHex`、`ASCII85`，`ToUnicode` CMap、CID 宽度表，按未缩放文本空间判定词距与换行；返回页级文本、页数、`pdf_type`（`text_based`/`scanned`/`mixed`）与 `pages_needing_ocr`。可用 `--to md` 输出分页 Markdown，或用 `--json --pdf-tables` 提取闭合框线表格及合并单元格。纯文字路径不做表格分析；不渲染、不 OCR，`/Encrypt` 一律拒绝。[PDF 提取契约](docs/stored-text-extraction.md#pdf-文本层)
 - **旧版 Office 存储文本提取**（`extract --format doc|xls|ppt`）：OLE2/CFB 容器 + Word 97 片段表、BIFF8 记录流（含 SST 跨行分段与 RK 解码）、PowerPoint 记录树（只取幻灯片容器内的文本原子，跳过母版/备注）。无版式、样式、宏与 OLE 对象。
 - **ODF / RTF / EPUB 存储文本提取**（`extract --format odt|ods|odp|rtf|epub`）：ODF 读 `content.xml`（`text:s`/`tab`/`line-break` 有明确字符含义，表格按制表符展开，批注与修订不入正文）；RTF 按控制字状态机跳过字体表/样式表/图片/域指令等目的地，`\uN` 与 `\'hh` 两种转义都支持；EPUB 按 OPF spine 顺序读章节正文。三者都不渲染、不取图、不联网。
 - **统一读取命令 `document <input> [--to text]`** 按容器路由到本地读取器，返回文本、来源、章节及页码证据。PDF 可用 `--json document INPUT --pages 1,3-5` 读取原始页码对应的正文，再用 `--allow-partial-pdf-pages` 保留可读页和失败页诊断。 [存储文本读取契约](docs/stored-text-extraction.md)
@@ -38,7 +38,7 @@
 - **真实 Office 语料兼容策略**：`--ooxml-compatibility <strict|lossy>`（CLI 默认 `lossy`，library 默认 `strict`）。lossy 只省略已声明且不含正文文本的扩展/元数据与惰性外部关系，逐项写入 `report.losses`、降级 `fidelity=lossy_partial_content`；含正文的未知结构仍整体失败，安全检查一律不放宽。另默认按叶子文件名自动排除 `~$`、`.~`、`.tmp/.part/.swp`、`Thumbs.db` 等临时/锁文件：单文件返回 `transient_file_excluded`，`batch` 写入 `skipped`，`--include-transient` 可显式关闭。全程不移动、改名或删除文件。详见[兼容策略契约](docs/ooxml-compatibility.md)。
 
 - 可选 `image-processing` 提供有界静态 PNG/JPEG/WebP 处理子集，包括受限 PNG 变换及显式图片转码；`native-webp` 额外启用原生 WebP 编码并隐含 `image-processing`。这不是音视频解码、动画处理或任意图片格式支持，具体色型、metadata、尺寸与损失边界见[图片工作流](skills/fileforge/references/images.md)。
-- **默认构建不启用 `image-processing`、`native-webp` 或 `mcp`。** 可选 MCP 提供九个只读工具，包括按内容识别的 `fileforge_document`。已开始的同步核心工作在请求取消后仍占用 worker，直到完成。 [构建方式](#快速开始) · [MCP 合同](docs/mcp-stdio.md)
+- **默认构建不启用 `image-processing`、`native-webp` 或 `mcp`。** 可选 MCP 提供十个只读工具，包括统一读取 `fileforge_document` 和 PDF 页数查询 `fileforge_document_info`。已开始的同步核心工作在请求取消后仍占用 worker，直到完成。 [构建方式](#快速开始) · [MCP 合同](docs/mcp-stdio.md)
 
 **尚未实现：** 任意格式互转、音视频解码、通用归档提取、完整二进制/OOXML 结构验证、自动精确 Office 子类型识别、通用跨平台输出文件、通用硬超时及执行中工作的强制取消。文件探测已有 Unix 与 Windows 实现；c31e4d1 的 Windows 原生 CI 已通过（不代表所有后端/未来提交均通过），其他平台拒绝探测。Windows 仅接受盘符根目录，拒绝 UNC 和 reparse point；盘符可能映射到网络，未验证网络后端行为。优先使用相对输入路径，绝对输入路径必须与解析后根目录的词法拼写匹配。具体边界见[格式矩阵](docs/format-matrix.md)和[风险清单](docs/risks.md)。
 
@@ -64,7 +64,7 @@ CLI 与可选只读 MCP 复用 Rust 核心，但暴露的能力范围不同。Sk
 
 [![FileForge 软件架构：CLI 与可选只读 MCP、共享 Rust 核心及独立监督器实验](docs/assets/images/02-fileforge-architecture-v2.png)](docs/assets/images/02-fileforge-architecture-v2.png)
 
-> 图中 MCP 为早期示意。当前提供九个只读工具，包括统一文档读取。视觉输出和外部引擎转换使用独立 CLI 命令。 [MCP 合同](docs/mcp-stdio.md)
+> 图中 MCP 为早期示意。当前提供十个只读工具，包括统一文档读取和 PDF 页数查询。视觉输出和外部引擎转换使用独立 CLI 命令。 [MCP 合同](docs/mcp-stdio.md)
 
 代码边界见 `crates/fileforge-cli`、`crates/fileforge-core` 与可选 `crates/fileforge-mcp`；完整合同见[架构说明](docs/architecture.md)、[只读 MCP](docs/mcp-stdio.md)和[提取隔离提案](docs/decisions/ADR-0002-extraction-containment.md)。
 
@@ -265,7 +265,7 @@ fileforge --root ./inputs --json verify book.xlsx --format xlsx --sheet-index 1 
 
 可选 `mcp` feature 默认关闭。构建 `cargo build -p fileforge-cli --features mcp --locked` 后，Linux/macOS 用 `target/debug/fileforge --root /absolute/trusted/directory serve mcp` 启动；Windows 用 `target\debug\fileforge.exe --root C:\trusted\directory serve mcp`。必须显式给 root（有意使用 `--root .` 亦可），不要加 `--json`。stdout 专用于协议，启动错误到 stderr。
 
-提供九个只读工具。`fileforge_document` 自动识别存储文本格式，支持 PDF 文本层和旧版 Office，调用时传 `accept_stored_content:true`。`fileforge_convert` 返回显式文本路线的转换内容，`fileforge_plan` 返回路线检查报告。 [完整工具表与预算](docs/mcp-stdio.md)
+提供十个只读工具。`fileforge_document_info` 查询 PDF 页数及可选样本。`fileforge_document` 自动识别存储文本格式，支持 PDF 文本层和旧版 Office，调用时传 `accept_stored_content:true`。`fileforge_convert` 返回显式文本路线的转换内容，`fileforge_plan` 返回路线检查报告。 [完整工具表与预算](docs/mcp-stdio.md)
 
 
 `fileforge_convert` 必须明确给出 `input`、`format`、`target`，仅支持 `text|csv|tsv` → `html|md`，以及 `csv|tsv` → `csv|tsv`，合计十条路线（不支持 text→CSV/TSV）。成功时 `structuredContent.conversion.content` 返回完整生成的 UTF-8 HTML/Markdown/CSV/TSV，同一 JSON 还会出现在 MCP text content 中；`outputs` 仍为空，不返回文件发布回执或产物哈希。它复用现有转换器，CSV/TSV Markdown 与重编码固定拒绝公式式文本（含负数文本），不能指定 preserve；HTML 保持已有惰性文本语义。不支持自动探测、选区、分页、root/output 参数或其他路线。`fileforge_plan` 的报告-only 行为不变。

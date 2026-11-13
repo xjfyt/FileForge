@@ -43,13 +43,13 @@
 | --- | --- | --- | --- |
 | UTF-8 / Markdown 等文本 | `document` / `extract --format text`；局部 `read-text` / `search-text` | text → HTML/MD | `reformat` 的 TXT/MD → DOCX/HTML，可继续将 DOCX 交给 render；没有直接浏览器排版 |
 | CSV / TSV | 显式字符串行列，可选编码/分隔符 | CSV/TSV → CSV/TSV/HTML/MD/XLSX | 没有直接 CSV/TSV 渲染路线，可先生成 XLSX 再 render |
-| DOCX | 正文、简单表格、有限编号/链接；可显式选择页眉页脚、inline 图片、合并几何模式 | DOCX → HTML；`extract --to text\|md` 可另输出正文 | WordCraft/LibreOffice → PNG/JPG/PDF；Pandoc → MD/TXT/HTML |
+| DOCX | 正文、简单表格、有限编号/链接、标题和区块窗口；可显式选择页眉页脚、inline 图片、合并几何模式 | DOCX → HTML；`extract --to text\|md` 可另输出正文 | WordCraft/LibreOffice → PNG/JPG/PDF；Pandoc → MD/TXT/HTML |
 | DOC | 旧 Word 主正文 | 无 convert 路线 | WordCraft/LibreOffice → PNG/JPG/PDF；LibreOffice → DOCX |
-| PPTX | 幻灯片本地文字、表格、图片引用，支持源页筛选 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
+| PPTX | `office-inventory` 查顺序和隐藏页。正文支持幻灯片文字、表格、图片引用及源页筛选 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
 | PPT | 旧 PowerPoint 幻灯片文字 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 PPTX |
-| XLSX | 稀疏格、存储值/公式缓存、合并/有限数字格式声明；选表/选区 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
-| XLS | BIFF8 存储单元格及已有公式缓存 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |
-| PDF | 文本层、页级文本、页数、待 OCR 页；JSON 选页及逐页部分返回 | 无 convert 路线 | Poppler → PNG/JPG；Pandoc 可经文本桥接 → DOCX，无版式恢复 |
+| XLSX | `office-inventory` 查表名和可见性。正文支持稀疏格、存储值/公式缓存、合并/有限数字格式声明及选表/选区 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
+| XLS | BIFF8 存储单元格及已有公式缓存，`xls-dates` 另读支持的内置日期格式 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |
+| PDF | `document-info` 查验证页数，可选抽样。正文支持 JSON 选页、逐页部分返回和框线表格 | `pdf-tables-xlsx` 导出框线表及合并格；`extract --to text\|md` 输出正文 | Poppler → PNG/JPG，qpdf 和 `pdfinfo` → 选页 PDF。Pandoc 可经文本桥接 → DOCX，无版式恢复 |
 | ODT / ODS / ODP | 存储正文/单元格/幻灯片 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF |
 | RTF | 正文与常见 CJK 代码页 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 DOCX |
 | EPUB | 按 OPF spine 顺序的正文 | 无 convert 路线 | 没有已接入渲染/reformat 路线 |
@@ -87,7 +87,7 @@
 
 ## 八、实验性 MCP 暴露范围
 
-可选 mcp feature 暴露九个只读工具。`fileforge_extract` 支持 text/CSV/TSV/XLSX/DOCX/PPTX；`fileforge_document` 另外统一读取 PDF/旧 Office/ODF/RTF/EPUB 等。Office 存储内容须按请求声明接受该语义，报告上限 128 KiB。MCP convert/plan/verify 仅 text/CSV/TSV 的 10 条路线，没有 render/reformat/image 或文件发布。[MCP 合同](mcp-stdio.md)
+可选 mcp feature 暴露十个只读工具。`fileforge_document_info` 查 PDF 页数和可选样本。`fileforge_extract` 支持 text/CSV/TSV/XLSX/DOCX/PPTX，`fileforge_document` 还支持 PDF/旧 Office/ODF/RTF/EPUB。Office 存储内容须按请求声明接受该语义，报告上限 128 KiB。MCP convert/plan/verify 仅 text/CSV/TSV 的 10 条路线。 [MCP 合同](mcp-stdio.md)
 
 ## 预算、保真与已知缺口
 

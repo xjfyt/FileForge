@@ -13,7 +13,7 @@ JSON 的可选 `input.pdf_header` 仅由既有前缀读取产生。没有额外 
 
 前两种状态提供 `declared_version`，其余省略。版本号是头部声明，不是有效文档版本；未读取 catalog 中可能存在的覆盖声明。LF、CR、CRLF 都可触发头部证据，但不验证后续行或对象。
 
-所有 PDF 前缀结果附带 `pdf_header_only` 警告，并保留通用 `not_validated` 警告。伪造的头部后面即使完全不是 PDF，也可能得到 `recognized_version`。不会报告页数、正文、加密状态、签名有效性、JavaScript 或附件状态，绝不能据此判断文件安全或可读。不解析 xref、对象、流、压缩内容或链接，不渲染、OCR 或调用外部程序。`plan` 的 PDF 转换路线仍 unsupported，`extract --format pdf` 未实现。
+所有 PDF 前缀结果附带 `pdf_header_only` 警告，并保留通用 `not_validated` 警告。伪造的头部后面即使完全不是 PDF，也可能得到 `recognized_version`。不会报告页数、正文、加密状态、签名有效性、JavaScript 或附件状态，绝不能据此判断文件安全或可读。不解析 xref、对象、流、压缩内容或链接，不渲染、OCR 或调用外部程序。`plan` 的 PDF 转换路线仍 unsupported，`extract --format pdf` 是独立的[正文与框线表格入口](stored-text-extraction.md#pdf-文本层)。
 
 示例：
 
@@ -25,7 +25,7 @@ fileforge --root /trusted/input --json inspect report.pdf
 
 ## 能力发现与兼容边界
 
-`capabilities` 和 `formats` 的 `pdf_inspection` 对象公开字段路径、9 字节检查上限、状态、已识别头部版本及未支持的内容能力。`capabilities.features` 增加 `pdf_header_evidence`；`extraction_formats` 不增加 PDF，转换和 validation 列表不因该证据改变。
+`capabilities` 和 `formats` 的 `pdf_inspection` 对象公开字段路径、9 字节检查上限、状态、已识别头部版本及未支持的内容能力。`capabilities.features` 增加 `pdf_header_evidence`；`extraction_formats` 另行列出 PDF 文本提取；转换和 validation 列表不因前缀证据改变。
 
 JSON 报告的 `input.pdf_header` 是新增可选字段，`pdf_header_only` 是新增警告。既有前缀标签、`input.evidence = prefix_only` 和退出码不变，但依赖固定字段/警告数量或完整快照的消费者应更新。当前 schema 仍是发布前 `1.0`；按[报告契约](architecture.md)容忍新增字段。
 

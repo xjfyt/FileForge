@@ -1,4 +1,6 @@
 //! Explicit, operator-managed local rendering. This is not a sandbox.
+pub(super) mod batch;
+
 use clap::{Args, ValueEnum};
 use fileforge_core::{
     cfb::Cfb, detect, inspect_with_options, legacy, sha256_bytes, standard_office_package, Error,
@@ -14,10 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_PAGES: u32 = 256;
+pub(super) const MAX_SOURCE_PDF_PAGES: u32 = 5000;
+pub(super) const MAX_SELECTED_PAGES: u32 = 256;
 const MAX_SIDE: u32 = 4096;
 const MAX_BATCH_PAGES: u32 = 8;
 const MAX_BATCH_PIXELS: u64 = 24 * 1024 * 1024;
@@ -90,6 +93,9 @@ pub(super) struct RenderArgs {
     /// One-based pages of the exported PDF, e.g. 1,3-5. Omit or use all for every page. PNG/JPG only.
     #[arg(long)]
     pages: Option<String>,
+    /// Require this SHA-256 for the staged source bytes before starting a renderer.
+    #[arg(long)]
+    expect_sha256: Option<String>,
     /// Longest image edge in pixels, preserving the PDF page aspect ratio.
     #[arg(long, value_parser = clap::value_parser!(u32).range(64..=i64::from(MAX_SIDE)))]
     max_side: Option<u32>,
@@ -130,7 +136,10 @@ pub(super) fn capabilities() -> Value {
         "max_input_bytes": MAX_INPUT_BYTES,
         "max_pdf_bytes": MAX_PDF_BYTES,
         "max_output_bytes": MAX_OUTPUT_BYTES,
-        "max_pages": MAX_PAGES,
+        "max_pages": MAX_SELECTED_PAGES,
+        "max_source_pdf_pages": MAX_SOURCE_PDF_PAGES,
+        "max_selected_pages": MAX_SELECTED_PAGES,
+        "expected_source_sha256_flag": "--expect-sha256",
         "max_side": MAX_SIDE,
         "page_selection": {"default": "all", "all_value": "all", "order": "exported_pdf_source_order", "one_job_multiple_outputs": true}
     })
@@ -154,11 +163,11 @@ fn error(code: &'static str, message: impl Into<String>, exit_code: u8) -> Error
     }
 }
 
-fn invalid(message: impl Into<String>) -> Error {
+pub(super) fn invalid(message: impl Into<String>) -> Error {
     error("invalid_arguments", message, 2)
 }
 
-fn io_error(err: io::Error) -> Error {
+pub(super) fn io_error(err: io::Error) -> Error {
     error("render_io_error", err.to_string(), 1)
 }
 
@@ -166,7 +175,7 @@ fn limit(message: impl Into<String>) -> Error {
     error("security_rejected", message, 4)
 }
 
-fn bad_artifact(message: impl Into<String>) -> Error {
+pub(super) fn bad_artifact(message: impl Into<String>) -> Error {
     error("invalid_render_artifact", message, 2)
 }
 
@@ -208,40 +217,7 @@ fn staged_input(
     };
     source.rewind().map_err(io_error)?;
     if is_pdf {
-        // PDF admission needs only the staged header and digest. Avoid holding
-        // an otherwise unused input-sized buffer while copying the snapshot.
-        let leaf = Path::new("input.pdf");
-        let path = scratch.join(leaf);
-        if source.metadata().map_err(io_error)?.len() > cap {
-            return Err(limit("File exceeds its byte budget"));
-        }
-        let mut snapshot = File::create_new(&path).map_err(io_error)?;
-        let copied = io::copy(&mut source.take(cap + 1), &mut snapshot).map_err(io_error)?;
-        drop(snapshot);
-        if copied > cap {
-            return Err(limit("File exceeds its byte budget"));
-        }
-        let report = inspect_with_options(
-            &Policy::new(scratch, cap)?,
-            leaf,
-            InspectOptions { sha256: true },
-        );
-        if let Some(diagnostic) = report.diagnostics.first() {
-            return Err(error(
-                "render_pdf_stage_failed",
-                &diagnostic.message,
-                report.exit_code,
-            ));
-        }
-        if report.input.detected_format != Some(Format::Pdf) {
-            return Err(bad_artifact(
-                "Staged PDF header differs from the input header",
-            ));
-        }
-        let digest = report
-            .input
-            .sha256
-            .ok_or_else(|| bad_artifact("Missing staged PDF digest"))?;
+        let (path, digest) = stage_pdf(source, cap, scratch)?;
         return Ok(("pdf", path, digest));
     }
     let bytes = read_bounded(source, cap)?;
@@ -265,6 +241,45 @@ fn staged_input(
     let named = path.with_extension(format);
     fs::rename(path, &named).map_err(io_error)?;
     Ok((format, named, sha256))
+}
+
+pub(super) fn stage_pdf(
+    source: File,
+    cap: u64,
+    scratch: &Path,
+) -> Result<(PathBuf, String), Error> {
+    // Avoid holding an otherwise unused input-sized buffer while copying.
+    let leaf = Path::new("input.pdf");
+    let path = scratch.join(leaf);
+    if source.metadata().map_err(io_error)?.len() > cap {
+        return Err(limit("File exceeds its byte budget"));
+    }
+    let mut snapshot = File::create_new(&path).map_err(io_error)?;
+    let copied = io::copy(&mut source.take(cap + 1), &mut snapshot).map_err(io_error)?;
+    drop(snapshot);
+    if copied > cap {
+        return Err(limit("File exceeds its byte budget"));
+    }
+    let report = inspect_with_options(
+        &Policy::new(scratch, cap)?,
+        leaf,
+        InspectOptions { sha256: true },
+    );
+    if let Some(diagnostic) = report.diagnostics.first() {
+        return Err(error(
+            "render_pdf_stage_failed",
+            &diagnostic.message,
+            report.exit_code,
+        ));
+    }
+    if report.input.detected_format != Some(Format::Pdf) {
+        return Err(error("unsupported_pdf_input", "Expected a PDF input", 3));
+    }
+    let digest = report
+        .input
+        .sha256
+        .ok_or_else(|| bad_artifact("Missing staged PDF digest"))?;
+    Ok((path, digest))
 }
 
 pub(super) fn legacy_format(bytes: Vec<u8>) -> Result<Option<&'static str>, Error> {
@@ -345,7 +360,7 @@ pub(super) fn executable(path: &Path, label: &str) -> Result<PathBuf, Error> {
     Ok(path.to_path_buf())
 }
 
-fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
+pub(super) fn poppler_path(bin: &Path, name: &str) -> Result<PathBuf, Error> {
     executable(
         &bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
         name,
@@ -363,11 +378,22 @@ pub(super) fn process_lifetime() -> &'static str {
 }
 
 pub(super) fn run_process(
+    command: Command,
+    label: &str,
+    scratch: &Path,
+    deadline: Instant,
+    stdout: Stdio,
+) -> Result<(), Error> {
+    run_process_with_stdio(command, label, scratch, deadline, stdout, Stdio::null())
+}
+
+pub(super) fn run_process_with_stdio(
     mut command: Command,
     label: &str,
     scratch: &Path,
     deadline: Instant,
     stdout: Stdio,
+    stderr: Stdio,
 ) -> Result<(), Error> {
     if Instant::now() >= deadline {
         return Err(error("render_timeout", "Render deadline exceeded", 1));
@@ -376,7 +402,7 @@ pub(super) fn run_process(
         .current_dir(scratch)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .stdout(stdout);
     #[cfg(unix)]
     {
@@ -394,6 +420,7 @@ pub(super) fn run_process(
     let (mut child, job) = super::windows_job::Job::spawn(&mut command).map_err(start_error)?;
     #[cfg(not(windows))]
     let mut child = command.spawn().map_err(start_error)?;
+    drop(command);
     let (result, exited) = loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break (Ok(()), true),
@@ -575,7 +602,12 @@ fn libreoffice_command(
     Ok(())
 }
 
-fn pdf_pages(pdf: &Path, info: &Path, scratch: &Path, deadline: Instant) -> Result<u32, Error> {
+pub(super) fn pdf_pages(
+    pdf: &Path,
+    info: &Path,
+    scratch: &Path,
+    deadline: Instant,
+) -> Result<u32, Error> {
     let file = artifact_file(pdf)?;
     if file.metadata().map_err(io_error)?.len() > MAX_PDF_BYTES {
         return Err(limit("Intermediate PDF exceeds its byte budget"));
@@ -614,17 +646,25 @@ fn pdf_pages(pdf: &Path, info: &Path, scratch: &Path, deadline: Instant) -> Resu
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|&n| n != 0)
         .ok_or_else(|| bad_artifact("pdfinfo did not report a positive page count"))?;
-    if count > MAX_PAGES {
+    if count > MAX_SOURCE_PDF_PAGES {
         return Err(limit(format!(
-            "Render supports at most {MAX_PAGES} PDF pages"
+            "The source PDF exceeds the {MAX_SOURCE_PDF_PAGES}-page budget"
         )));
     }
     Ok(count)
 }
 
-fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
+pub(super) fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
     let spec = spec.filter(|value| *value != "all");
+    let too_many = || {
+        limit(format!(
+            "At most {MAX_SELECTED_PAGES} PDF pages may be selected in one job"
+        ))
+    };
     let Some(spec) = spec else {
+        if count > MAX_SELECTED_PAGES {
+            return Err(too_many());
+        }
         return Ok((1..=count).collect());
     };
     let invalid_selection =
@@ -641,8 +681,16 @@ fn selected_pages(spec: Option<&str>, count: u32) -> Result<Vec<u32>, Error> {
             Some((first, last)) => (parse(first)?, parse(last)?),
             None => (parse(range)?, parse(range)?),
         };
-        if first > last || (first..=last).any(|page| !pages.insert(page)) {
+        if first > last {
             return Err(invalid_selection());
+        }
+        for page in first..=last {
+            if !pages.insert(page) {
+                return Err(invalid_selection());
+            }
+            if pages.len() > MAX_SELECTED_PAGES as usize {
+                return Err(too_many());
+            }
         }
     }
     Ok(pages.into_iter().collect())
@@ -799,6 +847,9 @@ fn raster_outputs(
 }
 
 pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
+    if let Some(expected) = args.expect_sha256.as_deref() {
+        fileforge_core::validate_expected_sha256(expected)?;
+    }
     if !args.trusted_input {
         return Err(invalid(
             "render requires --trusted-input; external processes run with your OS permissions",
@@ -857,17 +908,24 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
                 3,
             ));
         }
+        let digest = sha256_bytes(&bytes);
+        if let Some(expected) = args.expect_sha256.as_deref() {
+            fileforge_core::check_expected_sha256(expected, &digest)?;
+        }
         let selected = scratch.path().join("selected.xlsx");
         let output = File::create_new(&selected).map_err(io_error)?;
         let selection =
             fileforge_core::xlsx::print::prepare(&bytes, sheet, args.range.as_deref(), output)?;
-        (("xlsx", selected, sha256_bytes(&bytes)), Some(selection))
+        (("xlsx", selected, digest), Some(selection))
     } else {
         (
             staged_input(policy, &args.input, input_cap, scratch.path())?,
             None,
         )
     };
+    if let Some(expected) = args.expect_sha256.as_deref() {
+        fileforge_core::check_expected_sha256(expected, &input_sha256)?;
+    }
     match (args.backend, format) {
         (Backend::Wordcraft, "doc" | "docx")
         | (Backend::Deckcraft, "pptx")
@@ -1004,16 +1062,21 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "duration_ms": started.elapsed().as_millis(),
         "exit_code": 0
     });
+    keep_manifest(output, &report)?;
+    Ok(report)
+}
+
+pub(super) fn keep_manifest(output: tempfile::TempDir, report: &Value) -> Result<(), Error> {
     let pending = output.path().join(".manifest.pending");
     let mut manifest = File::create_new(&pending).map_err(io_error)?;
-    serde_json::to_writer_pretty(&mut manifest, &report)
+    serde_json::to_writer_pretty(&mut manifest, report)
         .map_err(io::Error::other)
         .map_err(io_error)?;
     manifest.write_all(b"\n").map_err(io_error)?;
     drop(manifest);
     fs::rename(&pending, output.path().join("manifest.json")).map_err(io_error)?;
     let _ = output.keep();
-    Ok(report)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1028,6 +1091,22 @@ mod tests {
         for invalid in ["0", "6", "01", "1,1-3", "3-2", "1,", "1, 3", ""] {
             assert!(selected_pages(Some(invalid), 5).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn page_selection_bounds_outputs_independently_of_source_page_count() {
+        assert_eq!(selected_pages(Some("257,5000"), 5000).unwrap(), [257, 5000]);
+        assert_eq!(selected_pages(Some("4745-5000"), 5000).unwrap().len(), 256);
+        for selection in [None, Some("all"), Some("4744-5000")] {
+            assert_eq!(
+                selected_pages(selection, 5000).unwrap_err().code,
+                "security_rejected"
+            );
+        }
+        assert_eq!(
+            selected_pages(Some("5001"), 5000).unwrap_err().code,
+            "invalid_arguments"
+        );
     }
 
     #[cfg(unix)]

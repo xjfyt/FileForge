@@ -1,0 +1,138 @@
+//! Batch the existing PDF-to-image renderer over an explicit path list.
+use super::{
+    execute as render, invalid, io_error, poppler_path, selected_pages, Backend, RenderArgs,
+    Target, MAX_SELECTED_PAGES, MAX_SIDE, MAX_SOURCE_PDF_PAGES,
+};
+use crate::batch_jobs::{self, BatchReport};
+use clap::{Args, ValueEnum};
+use fileforge_core::{Error, Policy};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+const MAX_FILES: usize = 8;
+const MAX_JOBS: u8 = 2;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ImageTarget {
+    Png,
+    Jpg,
+}
+
+#[derive(Args)]
+pub(crate) struct BatchArgs {
+    /// Explicit PDF input paths in report order.
+    #[arg(required = true, num_args = 1..)]
+    inputs: Vec<PathBuf>,
+    /// Distinct one-based pages or ranges applied to each input, for example 1,3-5.
+    #[arg(long)]
+    pages: String,
+    /// Absolute directory containing pdfinfo and pdftoppm.
+    #[arg(long)]
+    poppler_bin: PathBuf,
+    /// Existing operator-controlled parent directory for per-file jobs.
+    #[arg(long)]
+    output_dir: PathBuf,
+    /// Acknowledge that external renderers run with your OS permissions.
+    #[arg(long)]
+    trusted_input: bool,
+    #[arg(long, value_enum, default_value = "png")]
+    to: ImageTarget,
+    /// Longest image edge in pixels.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(64..=i64::from(MAX_SIDE)))]
+    max_side: Option<u32>,
+    /// Deadline per PDF, shared by its external commands.
+    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=600))]
+    timeout_secs: u64,
+    /// Maximum concurrent render jobs.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=i64::from(MAX_JOBS)))]
+    jobs: u8,
+}
+
+pub(crate) fn capabilities() -> Value {
+    json!({
+        "available": cfg!(any(unix, windows)),
+        "command": "batch-render",
+        "from": ["pdf"],
+        "to": ["png", "jpg"],
+        "backend": "poppler",
+        "requires": ["--pages", "--poppler-bin", "--output-dir", "--trusted-input"],
+        "max_files": MAX_FILES,
+        "max_jobs": MAX_JOBS,
+        "max_source_pdf_pages": MAX_SOURCE_PDF_PAGES,
+        "max_selected_pages_per_input": MAX_SELECTED_PAGES,
+        "input_order_preserved": true,
+        "index_base": 0,
+        "writes_files": true,
+        "automatic_fallback": false,
+        "dependency_probe_performed": false,
+        "mcp_available": false
+    })
+}
+
+pub(crate) fn execute(
+    args: BatchArgs,
+    policy: &Policy,
+    max_bytes: u64,
+) -> Result<BatchReport<Value>, Error> {
+    if args.inputs.len() > MAX_FILES {
+        return Err(invalid(format!(
+            "batch-render accepts at most {MAX_FILES} explicit PDF files"
+        )));
+    }
+    if !args.trusted_input {
+        return Err(invalid("batch-render requires --trusted-input; external processes run with your OS permissions"));
+    }
+    if args.pages == "all" {
+        return Err(invalid(
+            "batch-render requires explicit source pages or ranges",
+        ));
+    }
+    selected_pages(Some(&args.pages), MAX_SOURCE_PDF_PAGES)?;
+    poppler_path(&args.poppler_bin, "pdfinfo")?;
+    poppler_path(&args.poppler_bin, "pdftoppm")?;
+    let output_dir = std::path::absolute(&args.output_dir).map_err(io_error)?;
+    if output_dir.to_str().is_none() || !output_dir.is_dir() {
+        return Err(invalid(
+            "--output-dir must be an existing directory with a Unicode path",
+        ));
+    }
+    let jobs = usize::from(args.jobs).min(args.inputs.len());
+    let target = match args.to {
+        ImageTarget::Png => Target::Png,
+        ImageTarget::Jpg => Target::Jpg,
+    };
+    batch_jobs::execute(
+        &args.inputs,
+        jobs,
+        |input| {
+            let result = render(
+                RenderArgs {
+                    input: input.to_path_buf(),
+                    backend: Backend::Poppler,
+                    office_exe: None,
+                    wordcraft_strict: false,
+                    poppler_bin: args.poppler_bin.clone(),
+                    output_dir: output_dir.clone(),
+                    trusted_input: args.trusted_input,
+                    to: target,
+                    sheet: None,
+                    range: None,
+                    pages: Some(args.pages.clone()),
+                    expect_sha256: None,
+                    max_side: args.max_side,
+                    timeout_secs: args.timeout_secs,
+                },
+                policy,
+                max_bytes,
+            );
+            match result {
+                Ok(report) => (report, 0),
+                Err(error) => (
+                    crate::error_value(error.code, &error.message, error.exit_code),
+                    error.exit_code,
+                ),
+            }
+        },
+        || crate::error_value("worker_failed", "a render worker panicked", 1),
+    )
+}

@@ -4,6 +4,8 @@ FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的
 
 审计日期 2026-11-10。MiWork 对照基线为本地相邻仓库提交 `9d1238acff1e7265552b7992cedf3bf47d708c01`，依据已注册工具、执行路由、格式读取器和宿主接线。云端部分记录客户端实现的请求与回执契约，本轮没有调用生产服务或上传样本。
 
+2026-11-13 的本地接入以 MiWork `c2001c8c` 为基线增加了可选 FileForge worker。设置 `MIWORK_FILEFORGE_EXE` 后，`pdf_read(mode=info)` 查询验证页数、源 SHA-256 和可选样本。`pdf_read(mode=text,pages="1,3-5")` 返回待 OCR 页、失败页与逐页正文，可传 `expectedSha256` 验证源版本。旧正文和 probe 入口沿用原实现。按回执页号使用 `file_convert(engine=local,indexes)` 出图时，也可传同一摘要再调用图片 OCR。框线表可由 FileForge `pdf-tables-xlsx` 生成工作簿。 [接入与验收计划](proposals/agent-document-processing.md)
+
 表中的「可承接」指同一类本地操作可用 FileForge 实现，仍需适配宿主的参数与回执。「部分」指仅覆盖明确列出的格式、输出或语义。「宿主」指产品权限、第三方服务或业务状态仍由 MiWork 负责。
 
 ## 转换、渲染与写入
@@ -26,10 +28,10 @@ FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的
 
 | MiWork 入口或路线 | 实际实现 | FileForge 覆盖与接入边界 | MiWork 证据 |
 | --- | --- | --- | --- |
-| `doc_read(mode=text)`、`read_file` 文档分支 | 走 `miwork-doc-extract`。AnyDoc 读 Office、ODF、RTF、EPUB 等；PDF 走 pdf-inspector。MiWork Agent 白名单还含 `xlsb`、宏启用及模板等扩展 | **部分**。FileForge 的 `document` 可承接主流存储正文读取并返回来源、页/节、警告和损失。可选只读 MCP 的 `fileforge_document` 要求 `accept_stored_content:true`，按需用 `include_sections:true` 返回分段。XLSB、宏启用 OOXML、受保护文件，以及演讲者备注、故事和 PDF 表格语义仍有差距 | M5 |
-| `pdf_read` | 抽取 PDF 文本和页数；扫描件、混合页等给出 OCR 信号。工具会裁剪输出文本，底层 `ExtractResult` 保留待 OCR 页 | **可承接受支持的文本层**。FileForge 的 `extract --format pdf` 或 `document` 返回页级正文、`pdf_type`、`needs_ocr` 和 `pages_needing_ocr`。混合文档须检查待 OCR 页数组。另需适配 MiWork 的 `image_based` 等分类、读取预算和单页失败语义 | M5 |
+| `doc_read(mode=text)`、`read_file` 文档分支 | 走 `miwork-doc-extract`。AnyDoc 读 Office、ODF、RTF、EPUB 等；PDF 走 pdf-inspector。MiWork Agent 白名单还含 `xlsb`、宏启用及模板等扩展 | **部分**。FileForge 的 `document` 可承接主流存储正文读取并返回来源、页/节、警告和损失。可选只读 MCP 的 `fileforge_document` 要求 `accept_stored_content:true`，按需用 `include_sections:true` 返回分段。XLSB、宏启用 OOXML、受保护文件，以及演讲者备注、故事和 PDF 通用表格识别仍有差距（CLI 的显式框线表格模式只覆盖有界子集） | M5 |
+| `pdf_read` | 缺省读取正文，`probe` 给抽样类型线索，已配置 FileForge 时 `info` 查页数，`text` 加 `pages` 选读原页 | **已接入可选本地 worker**。显式新路线返回总页数、源页、逐页正文及 OCR 或解码失败状态。缺省全文的旧接口由 MiWork 原读取器继续提供。FileForge CLI 另支持分页 Markdown 与框线表格报告及 XLSX。 | M5 |
 | `doc_read(mode=workbook/range/find/objects/styles)` | XLS/XLSX/CSV/TSV 查询可指定工作表、范围、表名、定义名称、列、字面值/公式搜索和游标。CSV 支持多编码、分隔符与坏行报告，XLSX 可读存储样式 | **部分**。FileForge 的 XLSX 有稀疏结构、选表、A1 范围、公式与有限数字格式声明，XLS 读取字符串公式缓存，CSV/TSV 可显式选择 UTF-8、UTF-16LE/BE、GBK、GB18030 及逗号、分号、制表符、竖线。MiWork 的对象/样式查询、游标、坏行报告和匹配语义仍需独立接口 | M5、M6 |
-| `doc_read(mode=outline/locate)` | 依格式包装结构查询或技能 inspect，返回用于后续编辑的 `fileVersion` 与定位信息 | **部分**。FileForge 可返回已支持的 OOXML 存储结构、源序号和部分文本坐标。`search-text` 搜索普通 UTF-8 文件，不能直接替代 Office 包内定位或 MiWork 的补丁位置和版本令牌 | M4、M5 |
+| `doc_read(mode=outline/locate)` | 依格式包装结构查询或技能 inspect，返回用于后续编辑的 `fileVersion` 与定位信息 | **部分**。FileForge 提供 DOCX 标题和区块续读，以及 PPTX/XLSX 目录。FileForge 的原件哈希和读取坐标用于核对同一来源，MiWork 继续签发用于编辑的 `fileVersion`。 | M4、M5 |
 | `ocr(mode=accurate/angle/table/formula)`、`inspect_image` | 图片 OCR 在本地解码与验证后按产品配置走咪鼠签名接口，或使用 ModelHub 多模态 Responses。国际包的 Agent OCR 限于基础图片文字读取；`inspect_image` 的视觉理解另走模型链路 | **宿主**。FileForge 可提供本地图片探测和转换。文字识别、表格和公式识别、视觉模型及服务路由由宿主负责 | M7 |
 | `ocr(mode=file)` | 扫描 PDF Agent OCR 调用咪鼠 `fileOcr`，multipart 上限 20 MiB。`pdf` 别名或 PDF 路径可切入该模式。ModelHub 的 Agent 图片 OCR 不直接收 PDF；允许咪鼠回退且具备权限时由咪鼠处理 | **宿主**。FileForge 报告缺少文本层的页，可按页输出 PNG/JPG，宿主决定是否以及如何执行文字识别 | M7 |
 | `web_fetch` 下载文档分支 | 对完整且有界的 HTTP 文档响应本地抽取，返回 `needsOcr`、页数和覆盖信息。HTML 抓取、Jina 与中文市场 webParser 是独立的网络路由 | **部分**。已准入的本地文档可交给 FileForge。网络请求、重定向、凭据、下载大小和 HTML 正文抽取仍归宿主 | M8 |

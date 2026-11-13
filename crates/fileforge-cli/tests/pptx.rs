@@ -111,6 +111,55 @@ fn parts(bodies: &[(&str, bool)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn inventory_checks_slide_root_visibility_and_crc_in_presentation_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slides.pptx");
+    let mut parts = parts(&[("<p:audio>BODY_SENTINEL</p:audio>", true), ("", false)]);
+    // Keep an inventory-valid first root with a body the full reader cannot admit.
+    parts[1].1 = parts[1].1.replace("</p:sld>", "");
+    let bytes = archive(&parts);
+    std::fs::write(&path, &bytes).unwrap();
+    let args = [
+        "--json",
+        "office-inventory",
+        "slides.pptx",
+        "--format",
+        "pptx",
+    ];
+    let output = run(dir.path(), &args);
+    let value = json(&output);
+    assert!(output.status.success(), "{value}");
+    let inventory = &value["office_inventory"];
+    assert_eq!(inventory["unit_count"], 2);
+    assert_eq!(inventory["checked_payloads"], 6);
+    assert_eq!(
+        inventory["slides"],
+        serde_json::json!([
+            {"index": 1, "id": 256, "hidden": true},
+            {"index": 2, "id": 257, "hidden": false}
+        ])
+    );
+    assert!(!value.to_string().contains("BODY_SENTINEL"));
+    assert!(!run(
+        dir.path(),
+        &["--json", "extract", "slides.pptx", "--format", "pptx"]
+    )
+    .status
+    .success());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let mut corrupt = bytes;
+    let index = corrupt
+        .windows(13)
+        .position(|part| part == b"BODY_SENTINEL")
+        .unwrap();
+    corrupt[index] = b'X';
+    std::fs::write(&path, corrupt).unwrap();
+    let rejected = run(dir.path(), &args);
+    assert_eq!(rejected.status.code(), Some(2), "{}", json(&rejected));
+    assert!(json(&rejected)["office_inventory"].is_null());
+}
+
+#[test]
 fn real_producer_extracts_slide_local_text_without_template_prompts() {
     let dir = tempfile::tempdir().unwrap();
     let input = include_bytes!("../../fileforge-core/tests/fixtures/python-pptx.pptx");

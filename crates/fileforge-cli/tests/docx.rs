@@ -63,6 +63,145 @@ fn archive(parts: &[(String, String)]) -> Vec<u8> {
     out
 }
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+#[test]
+fn navigation_preserves_outline_levels_cached_count_blocks_and_revision() {
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    const PACKAGE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    const PROPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("guide.docx");
+    let heading = "雪".repeat(260);
+    let body = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Derived"/></w:pPr><w:r><w:t>{heading}</w:t></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:pPr><w:pStyle w:val="Derived"/><w:outlineLvl w:val="9"/></w:pPr><w:r><w:t>private body marker</w:t></w:r></w:p>
+        <w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:r><w:t>Direct</w:t></w:r></w:p>"#
+    );
+    let parts = [
+        ("[Content_Types].xml".into(), r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/meta/cache.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>"#.into()),
+        ("_rels/.rels".into(), format!(r#"<Relationships xmlns="{PACKAGE}"><Relationship Id="doc" Type="{R}/officeDocument" Target="word/document.xml"/><Relationship Id="p" Type="{R}/extended-properties" Target="meta/cache.xml"/></Relationships>"#)),
+        ("word/_rels/document.xml.rels".into(), format!(r#"<Relationships xmlns="{PACKAGE}"><Relationship Id="s" Type="{R}/styles" Target="styles.xml"/></Relationships>"#)),
+        ("word/document.xml".into(), format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)),
+        ("word/styles.xml".into(), format!(r#"<w:styles xmlns:w="{W}"><w:style w:type="paragraph" w:styleId="Derived"><w:basedOn w:val="Base"/></w:style><w:style w:type="paragraph" w:styleId="Base"><w:pPr><w:outlineLvl w:val="2"/></w:pPr></w:style></w:styles>"#)),
+        ("meta/cache.xml".into(), format!(r#"<Properties xmlns="{PROPS}"><Pages>7</Pages></Properties>"#)),
+    ];
+    std::fs::write(&source, archive(&parts)).unwrap();
+
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "document-outline",
+            "guide.docx",
+            "--max-entries",
+            "1",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let first = json(&out);
+    let info = &first["document_outline"];
+    assert_eq!(info["block_count"], 4);
+    assert_eq!(info["next_block"], 4);
+    assert_eq!(
+        info["pagination"],
+        serde_json::json!({"count":7,"basis":"cached_producer","freshness":"unknown"})
+    );
+    assert_eq!(
+        info["headings"][0],
+        serde_json::json!({"block":1,"level":3,"text":"雪".repeat(256),"text_truncated":true})
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("private body marker"));
+    let digest = first["input"]["sha256"].as_str().unwrap();
+
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "document-outline",
+            "guide.docx",
+            "--start-block",
+            "4",
+            "--expect-sha256",
+            digest,
+        ],
+    );
+    assert!(out.status.success());
+    assert_eq!(
+        json(&out)["document_outline"]["headings"],
+        serde_json::json!([{"block":4,"level":2,"text":"Direct","text_truncated":false}])
+    );
+
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "document-blocks",
+            "guide.docx",
+            "--start-block",
+            "2",
+            "--max-output-bytes",
+            "60",
+            "--expect-sha256",
+            digest,
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let report = json(&out);
+    let result = &report["document_blocks"];
+    assert_eq!(
+        result["blocks"],
+        serde_json::json!([{"block":2,"kind":"table","rows":[[["cell"]]]}])
+    );
+    assert_eq!(result["next_block"], 3);
+    assert_eq!(
+        result["block_payload_bytes"],
+        serde_json::to_vec(&result["blocks"]).unwrap().len()
+    );
+
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "document-blocks",
+            "guide.docx",
+            "--max-output-bytes",
+            "60",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(4));
+    assert!(json(&out)["document_blocks"].is_null());
+
+    let mut modified = parts;
+    modified[5].1 = modified[5].1.replace("7", "8");
+    std::fs::write(&source, archive(&modified)).unwrap();
+    let out = run(
+        dir.path(),
+        &[
+            "--json",
+            "document-blocks",
+            "guide.docx",
+            "--start-block",
+            "3",
+            "--expect-sha256",
+            digest,
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        json(&out)["diagnostics"][0]["code"],
+        "document_source_changed"
+    );
+}
+
 fn fixture(body: &str) -> Vec<u8> {
     fixture_with_relationships(body, "")
 }

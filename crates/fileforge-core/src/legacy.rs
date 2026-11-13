@@ -6,8 +6,10 @@
 //! - Excel: BIFF8 records -> shared strings and cell values.
 //! - PowerPoint: text atoms in the slide containers.
 //!
-//! No formatting is interpreted, no OLE objects are followed, no macros are
-//! read, and nothing is rendered. Encrypted documents are rejected.
+//! Stored text ignores formatting. The opt-in XLS date reader interprets a
+//! subset of built-in number formats. Encrypted documents are rejected.
+pub mod xls_dates;
+
 use crate::textutil::{cp1252, normalize_lines};
 use crate::{cfb::Cfb, Diagnostic, Error, Format, Policy, Report};
 use std::collections::HashMap;
@@ -477,12 +479,20 @@ fn format_number(value: f64) -> String {
 }
 
 fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
+    read_xls(workbook, None)
+}
+
+fn read_xls(
+    workbook: &[u8],
+    mut dates: Option<&mut xls_dates::Collector>,
+) -> Result<Vec<Section>, Error> {
     let mut strings: Vec<String> = Vec::new();
     let mut sheet_names: Vec<String> = Vec::new();
     let mut sheet_offsets = HashMap::new();
     let mut sheet_stack = Vec::new();
     let mut cells: Vec<(u32, u16, u32, String)> = Vec::new(); // sheet, row, col, value
     let mut records = 0usize;
+    let mut in_workbook_globals = false;
     let mut at = 0usize;
     // SST and its CONTINUE records arrive as a run, so collect them together.
     let mut pending_sst: Option<Vec<&[u8]>> = None;
@@ -506,6 +516,30 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
             return Err(invalid("BIFF record extends past the workbook stream"));
         }
         let body = &workbook[body_at..end];
+        if let Some(dates) = dates.as_deref_mut() {
+            if records == 1 && (id != 0x0809 || le_u16(body, 2) != Some(5)) {
+                return Err(invalid("Expected a BIFF8 workbook globals substream"));
+            }
+            if sheet_stack.len() == 1 && in_workbook_globals {
+                dates.global_record(id, body)?;
+            }
+            if id == 0x0085 && (!in_workbook_globals || sheet_stack.len() != 1) {
+                return Err(invalid("BIFF8 BoundSheet8 is outside the workbook globals"));
+            }
+            if matches!(id, 0x0203 | 0x027e | 0x00bd | 0x0006)
+                && (in_workbook_globals || sheet_stack.last().copied().flatten().is_none())
+            {
+                at = end;
+                continue;
+            }
+            if !matches!(
+                id,
+                0x0809 | 0x000a | 0x002f | 0x0085 | 0x0203 | 0x027e | 0x00bd | 0x0006
+            ) {
+                at = end;
+                continue;
+            }
+        }
 
         if id == 0x003c {
             // CONTINUE joins the record run it follows.
@@ -546,6 +580,9 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
         match id {
             0x0809 => {
                 // BOF: a new substream. The first is the workbook globals.
+                if dates.is_some() && sheet_stack.is_empty() {
+                    in_workbook_globals = records == 1;
+                }
                 if body.len() >= 4 {
                     let vers = u16::from_le_bytes([body[0], body[1]]);
                     if vers != 0x0600 && records == 1 {
@@ -607,7 +644,9 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                     let value = f64::from_le_bytes([
                         body[6], body[7], body[8], body[9], body[10], body[11], body[12], body[13],
                     ]);
-                    cells.push((current_sheet, row, u32::from(col), format_number(value)));
+                    let address = (current_sheet, row, u32::from(col));
+                    let xf = u16::from_le_bytes([body[4], body[5]]);
+                    push_xls_number(&mut cells, dates.as_deref_mut(), address, xf, value, false)?;
                 }
             }
             0x027e => {
@@ -615,12 +654,16 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                     let row = u16::from_le_bytes([body[0], body[1]]);
                     let col = u16::from_le_bytes([body[2], body[3]]);
                     let rk = u32::from_le_bytes([body[6], body[7], body[8], body[9]]);
-                    cells.push((
-                        current_sheet,
-                        row,
-                        u32::from(col),
-                        format_number(rk_value(rk)),
-                    ));
+                    let address = (current_sheet, row, u32::from(col));
+                    let xf = u16::from_le_bytes([body[4], body[5]]);
+                    push_xls_number(
+                        &mut cells,
+                        dates.as_deref_mut(),
+                        address,
+                        xf,
+                        rk_value(rk),
+                        false,
+                    )?;
                 }
             }
             0x00bd => {
@@ -637,7 +680,15 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                             body[offset + 4],
                             body[offset + 5],
                         ]);
-                        cells.push((current_sheet, row, col, format_number(rk_value(rk))));
+                        let xf = u16::from_le_bytes([body[offset], body[offset + 1]]);
+                        push_xls_number(
+                            &mut cells,
+                            dates.as_deref_mut(),
+                            (current_sheet, row, col),
+                            xf,
+                            rk_value(rk),
+                            false,
+                        )?;
                         col += 1;
                         offset += 6;
                     }
@@ -658,7 +709,7 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                     let row = u16::from_le_bytes([body[0], body[1]]);
                     let col = u16::from_le_bytes([body[2], body[3]]);
                     let result = &body[6..14];
-                    let text = if result[6] == 0xff && result[7] == 0xff {
+                    let text = if result[6] == 0xff && result[7] == 0xff && dates.is_none() {
                         match result[0] {
                             0 => {
                                 pending_formula = Some((current_sheet, row, u32::from(col)));
@@ -668,11 +719,23 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
                             2 => Some("#ERROR".to_owned()),
                             _ => None,
                         }
-                    } else {
-                        Some(format_number(f64::from_le_bytes([
+                    } else if result[6] != 0xff || result[7] != 0xff {
+                        let value = f64::from_le_bytes([
                             result[0], result[1], result[2], result[3], result[4], result[5],
                             result[6], result[7],
-                        ])))
+                        ]);
+                        let xf = u16::from_le_bytes([body[4], body[5]]);
+                        push_xls_number(
+                            &mut cells,
+                            dates.as_deref_mut(),
+                            (current_sheet, row, u32::from(col)),
+                            xf,
+                            value,
+                            true,
+                        )?;
+                        None
+                    } else {
+                        None
                     };
                     if let Some(text) = text {
                         cells.push((current_sheet, row, u32::from(col), text));
@@ -689,6 +752,13 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
     }
     if sheet_names.is_empty() {
         sheet_names.push("Sheet1".into());
+    }
+    if let Some(dates) = dates {
+        if records == 0 || !sheet_stack.is_empty() || at != workbook.len() {
+            return Err(invalid("Incomplete BIFF8 workbook substream"));
+        }
+        dates.sheet_names = sheet_names;
+        return Ok(Vec::new());
     }
 
     let mut sections = Vec::with_capacity(sheet_names.len());
@@ -726,6 +796,22 @@ fn xls_text(workbook: &[u8]) -> Result<Vec<Section>, Error> {
         });
     }
     Ok(sections)
+}
+
+fn push_xls_number(
+    cells: &mut Vec<(u32, u16, u32, String)>,
+    dates: Option<&mut xls_dates::Collector>,
+    (sheet, row, column): CellAddress,
+    xf: u16,
+    value: f64,
+    formula_cache: bool,
+) -> Result<(), Error> {
+    if let Some(dates) = dates {
+        dates.number((sheet, row, column), xf, value, formula_cache)?;
+    } else {
+        cells.push((sheet, row, column, format_number(value)));
+    }
+    Ok(())
 }
 
 // ── PowerPoint ──────────────────────────────────────────────────────────────

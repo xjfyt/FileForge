@@ -9,6 +9,7 @@ use xlsx::Node;
 pub mod fields;
 pub mod images;
 pub mod merged_cells;
+pub mod navigation;
 pub mod numbering;
 mod sections;
 pub mod stories;
@@ -1088,6 +1089,29 @@ pub(crate) fn parse_parts_mode_with_options(
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
 ) -> Result<Document, Error> {
+    parse_body(
+        parts,
+        include_stories,
+        include_pictures,
+        representation,
+        include_merges,
+        compat,
+        log,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_body(
+    parts: &BTreeMap<String, Vec<u8>>,
+    include_stories: bool,
+    include_pictures: bool,
+    representation: Option<Representation>,
+    include_merges: bool,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
+    mut navigation: Option<&mut navigation::Metadata>,
+) -> Result<Document, Error> {
     if include_merges && (include_stories || include_pictures || representation.is_some()) {
         return Err(unsupported(
             "Merged cells require a standalone full body report",
@@ -1306,6 +1330,14 @@ pub(crate) fn parse_parts_mode_with_options(
         "styles",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
     )?;
+    if let Some(nav) = &mut navigation {
+        nav.read_declarations(
+            &roots,
+            &types,
+            parts,
+            styles_part.as_ref().map(|(_, node)| node),
+        )?;
+    }
     let mut numbering = numbering::parse(
         numbering_part.as_ref().map(|(_, n)| n),
         styles_part.as_ref().map(|(_, n)| n),
@@ -1324,6 +1356,7 @@ pub(crate) fn parse_parts_mode_with_options(
             .map(|types| images::Context::new(&document_relations, types)),
     };
     let mut blocks = Vec::new();
+    let mut block_count = 0;
     let mut merged_cells = include_merges.then(Vec::new);
     let mut paragraphs = 0;
     let mut cells = 0;
@@ -1331,10 +1364,10 @@ pub(crate) fn parse_parts_mode_with_options(
         if n.name == "sectPr" {
             continue;
         }
-        if blocks.len() >= MAX_BLOCKS {
+        if block_count >= MAX_BLOCKS {
             return Err(budget());
         }
-        blocks.push(if n.name == "p" {
+        let block = if n.name == "p" {
             paragraphs += 1;
             if paragraphs > MAX_BLOCKS {
                 return Err(budget());
@@ -1348,16 +1381,27 @@ pub(crate) fn parse_parts_mode_with_options(
                 &mut cells,
                 &mut paragraphs,
                 &mut links,
-                blocks.len(),
+                block_count,
                 merges,
             )?
         } else {
             table(n, &mut cells, &mut paragraphs, &mut links, 0)?
-        });
+        };
+        block_count += 1;
+        if let Some(nav) = &mut navigation {
+            if !nav.record(block_count, n, &block)? {
+                continue;
+            }
+        }
+        blocks.push(block);
     }
-    let (text, markdown) = render_selected(&blocks, representation)?;
+    let (text, markdown) = if navigation.is_some() {
+        (String::new(), String::new())
+    } else {
+        render_selected(&blocks, representation)?
+    };
     let mut totals = stories::Totals {
-        blocks: blocks.len(),
+        blocks: block_count,
         paragraphs,
         cells,
         text_bytes: text.len(),
@@ -1507,21 +1551,7 @@ fn extract_opened_mode(
     }
     let mut log = OmissionLog::default();
     let result = (|| {
-        let file = file?;
-        let size = file.metadata().map_err(Error::io)?.len();
-        report.input.size_bytes = Some(size);
-        let limit = options.max_input_bytes;
-        if size > limit {
-            return Err(budget());
-        }
-        let mut bytes = Vec::new();
-        file.take(limit + 1)
-            .read_to_end(&mut bytes)
-            .map_err(Error::io)?;
-        report.input.bytes_probed = bytes.len();
-        if bytes.len() as u64 > limit {
-            return Err(budget());
-        }
+        let bytes = read_input(file?, options.max_input_bytes, &mut report)?;
         let parts = xlsx::decode_parts_with_options(&bytes, &options, &mut log).map_err(mapped)?;
         parse_parts_mode_with_options(
             &parts,
@@ -1578,6 +1608,23 @@ fn extract_opened_mode(
     };
     report.duration_ms = start.elapsed().as_millis();
     ExtractionReport { report, document }
+}
+
+fn read_input(file: std::fs::File, limit: u64, report: &mut Report) -> Result<Vec<u8>, Error> {
+    let size = file.metadata().map_err(Error::io)?.len();
+    report.input.size_bytes = Some(size);
+    if size > limit {
+        return Err(budget());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::io)?;
+    report.input.bytes_probed = bytes.len();
+    if bytes.len() as u64 > limit {
+        return Err(budget());
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

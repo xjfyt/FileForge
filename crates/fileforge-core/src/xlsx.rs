@@ -275,6 +275,16 @@ fn xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
 }
 pub(crate) fn xml(bytes: &[u8]) -> Result<Node, Error> {
+    read_xml(bytes, false)
+}
+
+/// Read only the first element and its attributes. The caller owns ZIP payload
+/// integrity checks. Element descendants and closing tags are not parsed.
+pub(crate) fn xml_root(bytes: &[u8]) -> Result<Node, Error> {
+    read_xml(bytes, true)
+}
+
+fn read_xml(bytes: &[u8], root_only: bool) -> Result<Node, Error> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| unsupported("Only UTF-8 XML is supported"))?;
     if text.chars().any(|c| !xml_char(c)) {
@@ -342,6 +352,9 @@ pub(crate) fn xml(bytes: &[u8]) -> Result<Node, Error> {
                     if node.attrs.insert(key, value).is_some() {
                         return Err(invalid());
                     }
+                }
+                if root_only {
+                    return Ok(node);
                 }
                 if matches!(event, Event::Empty(_)) {
                     attach(&mut stack, &mut root, node)?;
@@ -499,6 +512,16 @@ pub(crate) fn relationships(
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
 ) -> Result<BTreeMap<String, Relation>, Error> {
+    relationships_with_targets(node, base, |target| parts.contains_key(target), compat, log)
+}
+
+pub(crate) fn relationships_with_targets(
+    node: &Node,
+    base: &str,
+    target_exists: impl Fn(&str) -> bool,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
+) -> Result<BTreeMap<String, Relation>, Error> {
     if !node.is(REL, "Relationships") {
         return Err(invalid());
     }
@@ -526,7 +549,7 @@ pub(crate) fn relationships(
             ));
         }
         let target = resolve(base, r.required("Target")?)?;
-        if !parts.contains_key(&target) {
+        if !target_exists(&target) {
             return Err(invalid());
         }
         let id = r.required("Id")?;
@@ -911,7 +934,7 @@ fn validate_formulas(cells: &mut [Cell]) -> Result<Vec<ArrayFormula>, Error> {
     Ok(arrays)
 }
 // Count actual inflater output; never let a ZIP size header truncate the stream.
-fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn inflate(input: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     let mut decoder = flate2::Decompress::new(false);
     let mut result = Vec::new();
     let mut buffer = [0u8; 8192];
@@ -1307,51 +1330,17 @@ pub(crate) fn parse_with_options(
             strings.push(s);
         }
     }
-    let sheet_nodes = root.child("sheets")?.ok_or_else(invalid)?;
-    only(sheet_nodes, &["sheet"])?;
-    if sheet_nodes.children.is_empty() || sheet_nodes.children.len() > MAX_SHEETS {
-        return Err(budget());
-    }
+    let entries = sheet_entries(&root, &types, &relations)?;
     let mut sheets = Vec::new();
-    let mut names = HashSet::new();
-    let mut targets = HashSet::new();
-    let mut ids = HashSet::new();
     let mut cells_total = 0usize;
-    for n in &sheet_nodes.children {
-        if !n.children.is_empty() {
-            return Err(invalid());
-        }
-        let name = decode_xstring(n.required("name")?)?;
-        if name.is_empty() || !names.insert(name.to_lowercase()) {
-            return Err(invalid());
-        }
-        let id = n
-            .required("sheetId")?
-            .parse::<u32>()
-            .map_err(|_| invalid())?;
-        if id == 0 || !ids.insert(id) {
-            return Err(invalid());
-        }
-        let rel_id = n
-            .attrs
-            .get(&(OFFICE_REL.into(), "id".into()))
-            .ok_or_else(invalid)?;
-        let r = relations.get(rel_id).ok_or_else(invalid)?;
-        if r.kind != format!("{OFFICE_REL}/worksheet") {
-            return Err(unsupported(
-                "Only worksheets, not chart or macro sheets, are supported",
-            ));
-        }
-        if !targets.insert(r.target.clone())
-            || types.get(&r.target).map(String::as_str) != Some(SHEET_TYPE)
-        {
-            return Err(invalid());
-        }
-        let visibility = n.attr("state").unwrap_or("visible");
-        if !matches!(visibility, "visible" | "hidden" | "veryHidden") {
-            return Err(invalid());
-        }
-        let sheet = part_xml(&parts, &r.target)?;
+    for SheetEntry {
+        name,
+        target,
+        visibility,
+        ..
+    } in entries
+    {
+        let sheet = part_xml(&parts, target)?;
         if !sheet.is(MAIN, "worksheet") {
             return Err(invalid());
         }
@@ -1419,7 +1408,7 @@ pub(crate) fn parse_with_options(
         sheets.push(Sheet {
             name,
             visibility: visibility.into(),
-            part: r.target.clone(),
+            part: target.into(),
             cells,
             array_formulas,
             merged_ranges,
@@ -1435,6 +1424,76 @@ pub(crate) fn parse_with_options(
         number_format_metadata,
         selection: None,
     })
+}
+
+pub(crate) struct SheetEntry<'a> {
+    pub(crate) name: String,
+    pub(crate) id: u32,
+    pub(crate) target: &'a str,
+    pub(crate) visibility: &'a str,
+}
+
+pub(crate) fn sheet_entries<'a>(
+    root: &'a Node,
+    types: &BTreeMap<String, String>,
+    relations: &'a BTreeMap<String, Relation>,
+) -> Result<Vec<SheetEntry<'a>>, Error> {
+    if !root.is(MAIN, "workbook") {
+        return Err(unsupported(
+            "Only Transitional XLSX namespaces are supported",
+        ));
+    }
+    let sheet_nodes = root.child("sheets")?.ok_or_else(invalid)?;
+    only(sheet_nodes, &["sheet"])?;
+    if sheet_nodes.children.is_empty() || sheet_nodes.children.len() > MAX_SHEETS {
+        return Err(budget());
+    }
+    let mut sheets = Vec::new();
+    let mut names = HashSet::new();
+    let mut targets = HashSet::new();
+    let mut ids = HashSet::new();
+    for n in &sheet_nodes.children {
+        if !n.children.is_empty() {
+            return Err(invalid());
+        }
+        let name = decode_xstring(n.required("name")?)?;
+        if name.is_empty() || !names.insert(name.to_lowercase()) {
+            return Err(invalid());
+        }
+        let id = n
+            .required("sheetId")?
+            .parse::<u32>()
+            .map_err(|_| invalid())?;
+        if id == 0 || !ids.insert(id) {
+            return Err(invalid());
+        }
+        let rel_id = n
+            .attrs
+            .get(&(OFFICE_REL.into(), "id".into()))
+            .ok_or_else(invalid)?;
+        let r = relations.get(rel_id).ok_or_else(invalid)?;
+        if r.kind != format!("{OFFICE_REL}/worksheet") {
+            return Err(unsupported(
+                "Only worksheets, not chart or macro sheets, are supported",
+            ));
+        }
+        if !targets.insert(r.target.as_str())
+            || types.get(&r.target).map(String::as_str) != Some(SHEET_TYPE)
+        {
+            return Err(invalid());
+        }
+        let visibility = n.attr("state").unwrap_or("visible");
+        if !matches!(visibility, "visible" | "hidden" | "veryHidden") {
+            return Err(invalid());
+        }
+        sheets.push(SheetEntry {
+            name,
+            id,
+            target: &r.target,
+            visibility,
+        });
+    }
+    Ok(sheets)
 }
 fn selection_error(message: &str) -> Error {
     Error {

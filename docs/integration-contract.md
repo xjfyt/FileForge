@@ -41,7 +41,7 @@ fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
 - `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
 - 字体和版式取决于实际引擎、安装版本和本地字库。macOS 的 LibreOffice 路线在未指定 `FONTCONFIG_FILE` 时，自动使用系统、用户及系统字体资产目录，配置和缓存位于本次临时目录；调用方已有的 `FONTCONFIG_FILE` 会保留。部署仍应固定字体并对照实际页图。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
-- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多 256 页，最终产物合计 256 MiB。XLSX 打印区域最多 100 万格。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
+- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多检查 5000 个源页。选中页图与整篇导出最多 256 页，最终产物合计 256 MiB。XLSX 打印区域最多 100 万格。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
 - `rendering.process_lifetime` 和 `reformat.process_lifetime` 报告清理策略。Windows 把引擎挂起加入私有 Job 后再运行，超时、成功和引擎非零退出均确认 Job 已清空。无法加入 Job 时拒绝启动。无法确认清理时返回 `render_process_cleanup_failed`，不发布成功回执。Unix 在成功、非零退出、超时和监控失败后均终止引擎所在进程组，报告 `unix_process_group_on_exit`。主动脱离进程组的后代及 FileForge 被强制结束的场景仍由宿主监督。 [本地跨平台验收](platform-local-validation.md) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 
 ```sh
@@ -73,6 +73,22 @@ fileforge --root /trusted/in --json reformat old.ppt --backend libreoffice \
 ```
 
 ### 模型与线上服务边界
+
+PDF 优先用 `document-info` 取得页树计数，再按 1 基源页读取 `document --json --pages`。未检查的页保持未知。分别消费 `pages_needing_ocr` 与 `pages_undecodable`，选页报告中的全局 `needs_ocr` 只表示文档级事实。框线表工作簿通过 `pdf-tables-xlsx` 单独发布，回执 `conversion.sheets[].source_page` 映射源页，工作表按产物顺序编号。
+
+跨调用引用同一版 PDF 时，用 `document-info --sha256` 获取 `input.sha256`，后续将它传给 `document --json --sections-only`、`render` 或 `pdf-slice` 的 `--expect-sha256`。校验针对本次解码的内存字节或交给引擎的暂存源字节。摘要不匹配返回 `document_source_changed`（退出 2），不读取页正文或启动外部引擎。MiWork `pdf_read(mode=info)` 返回 `sourceSha256`，选页正文与 `file_convert(engine=local)` 的显式 PDF 选页出图均可传 `expectedSha256`。
+
+用 `pdf-slice` 交付选页 PDF。必须传入显式 `--pages`、`--qpdf-exe`、`--poppler-bin`、`--trusted-input` 和 `--output-dir`。输入和产物由 `pdfinfo` 检查页数，输出 `selected.pdf` 与 `manifest.json`。`page_map` 将 1 基的 `source_page` 映射到 `output_page`。裁页会丢失部分文档级结构，选页仍可能带入共享资源或注释信息。跨权限传递前需要独立审查。
+
+### 批量正文和页图
+
+`batch-document INPUT... --jobs 4` 接收最多 32 个显式输入。默认省略重复的分节文字，每项 JSON 上限 128 KiB，可用 `--max-report-bytes` 设为 4 KiB 至 1 MiB。超过单项预算时返回 `batch_document_report_limit`，其他项继续。`batch-render` 用已配置的 Poppler 处理最多 8 份 PDF，可并行 2 份，必须指定适用于每份文档的 `--pages`。无效语法在执行前失败，某份 PDF 页码越界只影响该项。成功项各自保留目录和清单。
+
+两个批量入口按提交顺序返回 `reports[].index`（从 0 开始）和 `reports[].report`。全部成功退出 0，部分成功退出 5，全部资源拒绝退出 4，其余全部失败退出 1。以单项回执确定结果和产物。
+
+### Office 目录与正文定位
+
+`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
 
 FileForge 负责可独立运行的本地探测、解析、转换和渲染。扫描或混合 PDF 的 `document.pages_needing_ocr` 列出缺少可读文本层的页，宿主可以用 `render` 取得这些页的静态图像。
 OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责。 [MiWork 覆盖矩阵](miwork-coverage.md)
@@ -174,7 +190,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
   `stored_rtf_text`、`stored_epub_text`、`stored_body_text`、`stored_cell_values`、
   `stored_slide_text`、`decoded_utf8_text`）。**没有 `ocr`、没有 `cloud` 取值**。
 - `--to text` 输出原始 UTF-8 文本；其余情况输出报告。Markdown 不是读取目标（`--to md` → exit 2），
-  需要 Markdown 请走 `convert`。
+  PDF 的分页 Markdown 用 `extract --format pdf --to md`；有框线的表格用 `--json extract --format pdf --pdf-tables`，查看 [PDF 提取合同](stored-text-extraction.md#pdf-markdown-与框线表格)。
 
 `document` 覆盖全部可读格式，但**不改变**任何单格式的预算、校验与拒绝规则；它只是把选择权从
 调用方移到探测结果。批量场景仍应使用 `batch`，并检查 `skipped`。

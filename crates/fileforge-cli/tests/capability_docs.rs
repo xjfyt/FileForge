@@ -130,3 +130,56 @@ fn format_discovery_includes_actual_non_ooxml_probe_results() {
         assert!(list(&caps["document"]["envelope"]).contains(&field));
     }
 }
+
+#[test]
+fn pdf_markdown_and_ruled_tables_have_separate_discovered_routes() {
+    let caps = run(&["--json", "capabilities"]);
+    let formats = run(&["--json", "formats"]);
+    assert_eq!(caps["pdf_extraction"], formats["pdf_extraction"]);
+    assert_eq!(
+        list(&caps["pdf_extraction"]["output_targets"]),
+        ["text", "md"]
+    );
+    assert_eq!(caps["pdf_extraction"]["tables"]["flag"], "--pdf-tables");
+    assert_eq!(caps["pdf_extraction"]["tables"]["requires_json"], true);
+    assert_eq!(caps["pdf_extraction"]["tables"]["external_engine"], false);
+    assert_eq!(
+        caps["workflow_routing"]["pdf_markdown"],
+        "extract --format pdf --to md"
+    );
+    assert!(GUIDE.contains("extract --format pdf --to md"));
+    assert!(GUIDE.contains("--pdf-tables"));
+}
+
+#[test]
+fn agent_document_routes_have_capability_and_help_entries() {
+    let caps = run(&["--json", "capabilities"]);
+    for (key, command) in [
+        ("document_metadata", "document-info"),
+        ("docx_outline", "document-outline"),
+        ("docx_body_blocks", "document-blocks"),
+        ("batch_stored_document_text", "batch-document"),
+        ("batch_pdf_page_images", "batch-render"),
+        ("pdf_selected_pages_artifact", "pdf-slice"),
+        ("pdf_ruled_tables_workbook", "pdf-tables-xlsx"),
+        ("xls_builtin_dates", "xls-dates"),
+    ] {
+        let route = caps["workflow_routing"][key].as_str().unwrap_or_default();
+        assert!(route.starts_with(command), "{key}: {route}");
+        assert!(
+            GUIDE.contains(command),
+            "missing documented route {command}"
+        );
+        let help = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success(), "{command}: {:?}", help.stderr);
+    }
+    assert_eq!(caps["engine_preflight"]["command"], "engine-preflight");
+    assert!(GUIDE.contains("engine-preflight"));
+    assert_eq!(caps["office_inventory"]["command"], "office-inventory");
+    assert!(GUIDE.contains("office-inventory"));
+    assert_eq!(caps["rendering"]["max_source_pdf_pages"], 5000);
+    assert_eq!(caps["rendering"]["max_selected_pages"], 256);
+}

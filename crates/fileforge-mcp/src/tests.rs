@@ -89,7 +89,7 @@ fn protocol_initialize_list_call_errors_and_eof() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for tool in tools {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
             assert_eq!(tool["annotations"]["readOnlyHint"], true);
@@ -196,6 +196,149 @@ fn document_tool_reads_pdf_with_explicit_consent_and_optional_sections() {
                 assert!(report["text"].as_str().unwrap().contains("MARKER_PDF_731"));
             }
         }
+    });
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn document_info_tool_counts_and_samples_without_returning_stored_text() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let pdf =
+            include_bytes!("../../../experiments/extraction-supervisor/tests/fixtures/sample.pdf");
+        std::fs::write(root.path().join("sample.pdf"), pdf).unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+        let response = client
+            .call(
+                "fileforge_document_info",
+                json!({"input":"sample.pdf","sha256":true}),
+            )
+            .await;
+        assert_eq!(response["result"]["isError"], false);
+        let info = &response["result"]["structuredContent"]["document_info"];
+        assert_eq!(info["pagination"]["count"], 1);
+        assert_eq!(info["coverage"], "metadata_only");
+        assert_eq!(info["sampled_pages"], json!([]));
+        let digest = response["result"]["structuredContent"]["input"]["sha256"]
+            .as_str()
+            .unwrap();
+        assert_eq!(digest, fileforge_core::sha256_bytes(pdf));
+        let selected = client.call("fileforge_document", json!({"input":"sample.pdf","accept_stored_content":true,"sections_only":true,"pages":"1","expect_sha256":digest})).await;
+        let selected = &selected["result"]["structuredContent"];
+        assert_eq!(selected["text"], "");
+        assert_eq!(selected["input"]["sha256"], digest);
+        assert_eq!(selected["sections"][0]["name"], "Page 1");
+        let stale = client.call("fileforge_document", json!({"input":"sample.pdf","accept_stored_content":true,"sections_only":true,"pages":"1","expect_sha256":"0".repeat(64)})).await;
+        assert_eq!(stale["result"]["isError"], true);
+        assert_eq!(
+            stale["result"]["structuredContent"]["diagnostics"][0]["code"],
+            "document_source_changed"
+        );
+        let sampled = client
+            .call(
+                "fileforge_document_info",
+                json!({"input":"sample.pdf", "sample_pages":"1"}),
+            )
+            .await;
+        let info = &sampled["result"]["structuredContent"]["document_info"];
+        assert_eq!(info["coverage"], "sample_only");
+        assert_eq!(info["sampled_pages"][0]["status"], "has_stored_text");
+        assert!(!sampled.to_string().contains("MARKER_PDF_731"));
+    });
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn partial_pdf_reports_keep_surviving_results_and_mark_failed_pages() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let contents = "BT /F1 12 Tf (surviving first page) Tj ET";
+        let content = format!(
+            "<< /Length {} >>\nstream\n{contents}\nendstream",
+            contents.len()
+        );
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+            &content,
+            "<< /Length 1 /Filter /DCTDecode >>\nstream\nx\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ];
+        let mut pdf = "%PDF-1.7\n".to_string();
+        let mut offsets = Vec::new();
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.push_str(&format!("{} 0 obj\n{object}\nendobj\n", index + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 8\n0000000000 65535 f \n");
+        for offset in offsets {
+            pdf.push_str(&format!("{offset:010} 00000 n \n"));
+        }
+        pdf.push_str(&format!(
+            "trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+        ));
+        std::fs::write(root.path().join("partial.pdf"), pdf).unwrap();
+        std::fs::write(root.path().join("sample.txt"), "hello").unwrap();
+        let mut client = Client::new(server(root.path()));
+        client.initialize().await;
+
+        for (pages, partial, expected_status, expected_error) in [
+            ("1-2", false, "failed", true),
+            ("1-2", true, "partial", false),
+            ("2", true, "failed", true),
+        ] {
+            let response = client
+                .call(
+                    "fileforge_document",
+                    json!({"input":"partial.pdf", "accept_stored_content":true,
+                        "pages":pages, "allow_partial_pdf_pages":partial, "include_sections":true}),
+                )
+                .await;
+            assert_eq!(response["result"]["isError"], expected_error);
+            let report = &response["result"]["structuredContent"];
+            assert_eq!(report["status"], expected_status);
+            if expected_status == "partial" {
+                assert_eq!(report["exit_code"], 5);
+                assert_eq!(report["pages"], 2);
+                assert_eq!(report["pages_selected"], json!([1, 2]));
+                assert_eq!(report["pages_undecodable"], json!([2]));
+                assert_eq!(report["page_diagnostics"][0]["page"], 2);
+                assert_eq!(report["sections"][0]["name"], "Page 1");
+                assert_eq!(report["text"], "surviving first page");
+            }
+        }
+        let response = client
+            .call(
+                "fileforge_document_info",
+                json!({"input":"partial.pdf", "sample_pages":"1-2"}),
+            )
+            .await;
+        assert_eq!(response["result"]["isError"], false);
+        let report = &response["result"]["structuredContent"];
+        assert_eq!(report["status"], "partial");
+        assert_eq!(report["exit_code"], 5);
+        assert_eq!(report["document_info"]["pagination"]["count"], 2);
+        assert_eq!(
+            report["document_info"]["sampled_pages"][1]["status"],
+            "decode_failed"
+        );
+        assert!(!response.to_string().contains("surviving first page"));
+
+        let wrong_format = client
+            .call(
+                "fileforge_document",
+                json!({"input":"sample.txt", "accept_stored_content":true, "allow_partial_pdf_pages":true}),
+            )
+            .await;
+        assert_eq!(wrong_format["result"]["isError"], true);
+        assert_eq!(
+            wrong_format["result"]["structuredContent"]["diagnostics"][0]["code"],
+            "invalid_arguments"
+        );
     });
 }
 
@@ -621,7 +764,7 @@ fn text_tool_schemas_and_default_reports_match_core() {
         );
         let caps = client.call("fileforge_capabilities", json!({})).await;
         let caps = &caps["result"]["structuredContent"];
-        assert_eq!(caps["tools"].as_array().unwrap().len(), 9);
+        assert_eq!(caps["tools"].as_array().unwrap().len(), 10);
         assert_eq!(caps["text_windows"], true);
         assert_eq!(caps["literal_text_search"], true);
         assert_eq!(caps["text_limits"]["max_input_bytes"], DEFAULT_MAX_BYTES);
@@ -1174,7 +1317,7 @@ fn plan_schema_capabilities_and_missing_format_remain_compatible() {
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         let schema = &tools
             .iter()
             .find(|t| t["name"] == "fileforge_plan")
@@ -1579,7 +1722,7 @@ fn convert_schema_capabilities_keep_existing_tools_and_limits() {
             .await;
         let listed = client.response().await;
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for name in [
             "fileforge_capabilities",
             "fileforge_inspect",
@@ -2175,7 +2318,7 @@ fn verify_schema_capabilities_preserve_existing_interfaces_and_per_file_budgets(
             .await;
         let list = client.response().await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         for name in [
             "fileforge_capabilities",
             "fileforge_inspect",

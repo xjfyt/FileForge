@@ -1,5 +1,14 @@
 # DOCX 已存储正文提取契约
 
+`document-outline` 和 `document-blocks` 面向需要先定位再读取的 Agent。前者按显式大纲级别和有限段落样式继承列出标题，后者按一基正文区块读取段落或表格。两者输出 JSON，返回 `next_block` 和同一次读入的 `input.sha256`。继续读取时用 `--start-block` 和 `--expect-sha256` 绑定原件。缓存页数若存在会标明 `basis=cached_producer`、`freshness=unknown`。实际视觉页使用指定 Office 引擎导出的 PDF。
+
+```sh
+fileforge --root /input document-outline contract.docx --max-entries 20
+fileforge --root /input document-blocks contract.docx --start-block 10 --max-blocks 8 --expect-sha256 <source-sha256>
+```
+
+`--max-entries` 默认 32、最大 128，标题文本最多 256 个字符。区块窗口默认 16 块及 16 KiB 区块 JSON，最大分别为 64 块及 64 KiB。范围控制返回内容，命令仍验证 DOCX 包与正文结构。块坐标依赖同一原件内容，哈希不匹配时返回 `document_source_changed`。
+
 CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
 
 `extract <input> --format docx` 显式读取受限 Transitional DOCX 的**已存储正文文字**，按 XML 顺序返回段落和简单矩形表格。它不是 Word 可见文本提取、布局渲染、完整 DOCX 转换或 OOXML 验证器；扩展名不参与选择，`inspect` 的 Word 家族候选也不调用此提取器。

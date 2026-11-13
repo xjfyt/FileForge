@@ -207,7 +207,7 @@ st.html('<div class="ff-page-description">预览、读取和转换本地文档�
 try:
     binary = find_binary()
     caps = capabilities(str(binary))
-    tools = render_tools()
+    tools = render_tools(binary, caps)
 except Exception as error:
     st.error(str(error))
     st.code('./demo/start.sh', language='bash')

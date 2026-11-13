@@ -1,6 +1,6 @@
 # Experimental read-only MCP stdio
 
-The optional `mcp` CLI feature exposes nine read-only tools. It does not expose all
+The optional `mcp` CLI feature exposes ten read-only tools. It does not expose all
 CLI functionality and does not mark milestone D complete.
 
 ```sh
@@ -42,12 +42,15 @@ belong on stderr, not the ordinary CLI JSON error envelope. Tool errors are
   Office formats require `accept_stored_content:true` on every request, checked
   before opening the input. This flag acknowledges stored-content risks; it does
   not establish human authorization or authorize sharing the report.
+- `fileforge_document_info({"input":"relative/report.pdf"})`: verify the PDF page tree and return its total page count. Optional `sample_pages` selects at most eight source pages for text-status evidence without returning body text. The default skips page content streams. Set `sha256:true` to include the digest of the same input bytes.
 - `fileforge_document({"input":"relative/report.pdf","accept_stored_content":true})`:
   identify the file from its contents and return the unified stored-text report,
   including PDF page count, text-layer classification, pages that need OCR and
   any reported extraction losses. Set `include_sections:true` for per-page or
   per-section text. For PDFs, `"pages":"1,3-5"` limits content decoding to the
   requested pages and reports their original numbers in `pages_selected`.
+  For PDFs, `sections_only:true` returns page sections with an empty aggregate `text` field and conflicts with `include_sections:true`. With `sections_only`, pass `expect_sha256` from the metadata result to bind the read to that revision. A mismatch returns `document_source_changed` with no page text.
+  With `allow_partial_pdf_pages:true`, a page-local decode failure can leave a structured `status=partial` result with `exit_code=5` and `isError=false`. The client must examine `pages_undecodable` and `page_diagnostics`. Sampling with `fileforge_document_info` uses the same partial convention.
   The tool shares the same launch root, single worker and 128
   KiB serialized-report limit. Rendering and external format conversion use
   separate CLI commands. OCR and model execution belong to the host.

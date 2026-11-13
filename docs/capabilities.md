@@ -1,6 +1,6 @@
 # FileForge 能力总览与调用指南
 
-这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-10。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
+这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-13。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
 
 **PPTX 可以整篇或选页导出 PNG/JPG，也可整篇导出 PDF；旧 PPT 也可以通过 LibreOffice 导出。入口是 `render`。** `convert --to png` 不受支持，不代表 FileForge 不能导图；`extract-image` 则导出文档内原有的图片，不能替代整页导图。
 
@@ -10,18 +10,28 @@
 | --- | --- | --- |
 | 文件探测、原件哈希 | `inspect` | 类型证据；`--sha256` 可选完整输入哈希，探测成功不表示全文可读 |
 | 多文件探测 | `batch` | 显式文件列表、有限并发、保持输入顺序；不是批量读取/转换 |
-| 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号；`--no-sections` 可省略重复章节正文 |
+| 查询 PDF 页数与按需抽样 | `document-info` | 验证页树后返回总页数。默认不解码页面内容，可抽样最多八页或通过 `--sha256` 取得源版本 |
+| 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号。`--no-sections` 只保留合并正文，PDF 可用 `--json --sections-only` 只保留逐页正文 |
+| Word 标题与区块阅读 | `document-outline` / `document-blocks` | DOCX 逻辑标题及一基正文区块。续读可校验原件 SHA-256 |
+| 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性，或 PPTX 幻灯片顺序、隐藏状态 |
+| 旧 Excel 日期 | `xls-dates` | BIFF8 内置日期格式的单元格位置、原始序列号和 ISO 表示 |
+| 批量读取正文 | `batch-document` | 最多 32 个显式输入、有界并发、逐项回执 |
+| PDF 分页 Markdown / 带框线表格 | `extract --format pdf --to md` / `--pdf-tables` | 前者带源页号，后者返回行列、跨行跨列与单元格文本；默认不跑表格分析 |
+| PDF 框线表格导 Excel | `pdf-tables-xlsx` | 每表一张表，保留合并区域和原始页号，单元格为文本 |
 | 显式格式结构解析 | `extract` | CSV/TSV 行列、XLSX 稀疏单元格、DOCX 正文块、PPTX 幻灯片、PDF 页级文本等 |
 | UTF-8 局部读取、字面量定位 | `read-text` / `search-text` | 字节窗口或匹配偏移、续读信息；直接面向普通文本文件，不搜索 Office 压缩包正文 |
 | 已存储内容转换 | `convert` | 下表 19 个源/目标组合，不启动 Office 或浏览器引擎 |
 | 文档页图、Office PDF | `render` | 明确配置的本地引擎；整篇或选页 PNG/JPG，Office 整篇 PDF |
+| 批量 PDF 选页图 | `batch-render` | 最多 8 个 PDF，共用显式页范围，逐文件输出与清单 |
+| 选页 PDF 产物 | `pdf-slice` | 用显式配置的 qpdf 和 `pdfinfo` 输出选页 PDF 及源页映射 |
+| 本机引擎预检 | `engine-preflight` | 返回路线、所需引擎、发现路径和可用状态，可显式探测可执行文件版本 |
 | 可编辑文档格式转换 | `reformat` | 明确配置 LibreOffice/Pandoc；下表 15 条路线 |
 | 文档内原图导出 | `extract-image` | 一次导出选中的原始 PNG/有限 baseline JPEG；DOCX 仅正文 inline 子集 |
 | 已有图片处理 | `image` | 可选 feature：PNG 操作及 PNG/JPEG/WebP 转码、缩放、裁剪、旋转/翻转等 |
 | 确定性转换产物核对 | `verify` | 重新生成受支持的 `convert` 结果并逐字节比较已有产物；不比较任意等价文档 |
 | 转换前校验 | `plan` | 显式 text/CSV/TSV 的 10 条受限路线；不产生内容或文件，不规划所有其他命令 |
 | 能力与格式发现 | `capabilities` / `formats` | 当前构建的能力、路由、feature、限制；不是已安装外部引擎的探测 |
-| MCP 接入 | `serve mcp` | 可选 `mcp` feature，九个只读工具，不能替代完整 CLI |
+| MCP 接入 | `serve mcp` | 可选 `mcp` feature，十个只读工具，不能替代完整 CLI |
 
 ## 原生读取与结构解析
 
@@ -34,13 +44,13 @@
 | DOCX | 正文段落/简单表格、文字、有限 Markdown、编号与链接等声明 | `--include-headers-footers` 返回独立页眉页脚故事；`--include-pictures` 返回 inline 图片引用；`--include-merged-cells` 读取受限合并几何。这些模式有冲突约束，见 help，不应随意组合 |
 | XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；选择前仍验证整本工作簿 |
 | PPTX | 幻灯片本地文本、简单表格、图片引用、缓存字段与链接等 | `--slides 1,3-5` 保留源序；可能含隐藏页；不继承母版文字、不进行视觉排版 |
-| PDF | 文本层、原始页码、页数、`pdf_type`、待 OCR 页 | JSON 下可用 `--pages 1,3-5`；`--allow-partial-pdf-pages` 保留可读页并返回部分状态/退出码 5；没有 OCR 或表格语义恢复 |
+| PDF | 文本层、原始页码、页数、`pdf_type`、待 OCR 页 | JSON 下可用 `--pages 1,3-5`；`--allow-partial-pdf-pages` 保留可读页并返回部分状态/退出码 5；可选 `--pdf-tables` 恢复闭合规则网格；没有 OCR 或通用版面识别 |
 | DOC / XLS / PPT | 旧 OLE2 的主正文、BIFF8 单元格、幻灯片文本 | 不保证辅助故事、完整样式和备注；XLS 日期仍可能是序列号，公式不计算 |
 | ODT / ODS / ODP | `content.xml` 中的存储正文/单元格/幻灯片文字 | ODS 可回退到类型值；不重建排版或计算公式 |
 | RTF | 正文及常见 CJK 代码页 | 不重建版面、完整表格或嵌入对象 |
 | EPUB | 按 OPF spine 顺序读取正文 | 不做阅读器排版、图片提取或 DRM 解密 |
 
-DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF 可显式 `extract --to text`；其余表示选项以对应命令 help 为准。`document --to text` 为统一纯文本入口，`document --to md` 不支持。
+DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF 可显式 `extract --to text|md`；其余表示选项以对应命令 help 为准。`document --to text` 为统一纯文本入口，`document --to md` 不支持。
 
 ## 原生内容转换路线
 
@@ -75,6 +85,8 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 `render` 在默认构建中已经存在；没有打开 `image-processing` 也能导出文档页图。`available=true` 表示该构建有接口，不表示本机已有引擎。本实现对所有渲染目标均调用 `pdfinfo` 检查 PDF；PNG/JPG 另调用 `pdftoppm`，所以 Office → PDF 也需配置 Poppler 目录。FileForge 不自动安装、选择或回退外部引擎。
 
+运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
+
 ```sh
 # INPUT_ROOT、OUTPUT_ROOT 和工具路径请替换为本机已有的绝对路径；输出父目录需已存在。
 # 一次导出整份 PPTX；--pages all 可以省略，默认就是全部页面。
@@ -96,6 +108,8 @@ fileforge --root /absolute/input --json render book.pdf \
 ```
 
 PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务可含多页产物；PDF 目标只导出整篇，不支持 `--pages`。XLSX 的 LibreOffice 路线支持 `--sheet '精确名称' --range B2:D8` 打印可见表/区域，区域必须带表名。Excel 仍按打印设置分页，不能将“页”等同于“工作表”。
+
+长 PDF 支持在最多 5000 个源页中选择不超过 256 页出图。整篇渲染仍受 256 页限制。已有 PDF 如需交付选页 PDF，改用 `pdf-slice`，按 `page_map` 查源页与产物页的对应关系。 [渲染及裁页合同](integration-contract.md)
 
 每次任务生成独立目录及 `manifest.json`，回执含 `page_count`、`pages_selected`、`outputs[].source_page/path/width/height/sha256/size_bytes`。原生 CLI 不自动 ZIP 打包；Demo 的整包下载属于界面适配。
 
@@ -138,11 +152,11 @@ JPEG 与原生有损 WebP 可使用 `--target-bytes` 做有限质量采样，无
 | 默认 `cargo build --locked -p fileforge-cli` | 读取、结构、转换、核对、渲染/重排接口、原图导出、文本窗口/搜索 | 渲染引擎已安装 |
 | `--features image-processing` | PNG/JPEG/WebP 图片处理 | 文档页图必须开启此 feature |
 | `--features native-webp` | 隐含 image-processing，增加 libwebp 原生编码 | 全格式任意互转或硬资源隔离 |
-| `--features mcp` | `serve mcp` 九个只读工具 | CLI 所有命令均已暴露到 MCP |
+| `--features mcp` | `serve mcp` 十个只读工具 | CLI 所有命令均已暴露到 MCP |
 
 `fileforge-core` 提供 Rust 的 Policy、存储内容读取/转换/核对、原图导出及可选图片模块。`render` / `reformat` 的外部进程编排在 CLI；当前没有等价公开 core 渲染库接口。Demo 是独立的 Streamlit 适配界面，不能用其已接入按钮来判断本体能力。
 
-MCP 工具为 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_document`、`fileforge_read_text`、`fileforge_search_text`、`fileforge_convert`、`fileforge_verify`。MCP convert/plan/verify 仅暴露 text/CSV/TSV 的 10 条路线，extract 支持 text/CSV/TSV/XLSX/DOCX/PPTX 子集（Office 需显式存储内容确认）；document 提供统一文档文本，需要 `accept_stored_content:true`。渲染、reformat、图片处理、原图文件导出和文件写入没有 MCP 工具。[完整 MCP 合同](mcp-stdio.md)
+MCP 工具为 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`、`fileforge_extract`、`fileforge_document`、`fileforge_document_info`、`fileforge_read_text`、`fileforge_search_text`、`fileforge_convert`、`fileforge_verify`。MCP convert/plan/verify 暴露 text/CSV/TSV 的 10 条路线，extract 支持 text/CSV/TSV/XLSX/DOCX/PPTX 子集（Office 需显式存储内容确认）。`fileforge_document_info` 查询 PDF 页数和可选样本状态，`fileforge_document` 用 `accept_stored_content:true` 读取正文，可显式允许 PDF 部分页结果。引擎预检、渲染、reformat 和文件产物通过 CLI 使用。 [完整 MCP 合同](mcp-stdio.md)
 
 ## 使用前必须读取的结果与限制
 

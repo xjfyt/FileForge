@@ -1227,41 +1227,12 @@ pub(crate) fn parse_parts_with_options(
             }
         }
     }
-    let list = required(root, P, "sldIdLst")?;
-    only(list, P, &["sldId"])?;
-    if list.children.len() > MAX_SLIDES {
-        return Err(budget());
-    }
-    let mut ids = BTreeSet::new();
-    let mut targets = BTreeSet::new();
+    let entries = slide_entries(root, types, |id| related(rels, id, "slide"))?;
+    let targets: BTreeSet<_> = entries.iter().map(|(_, target)| *target).collect();
     let mut slides = Vec::new();
-    for entry in &list.children {
-        structural(entry)?;
-        if !entry.children.is_empty() {
-            return Err(invalid());
-        }
-        let id: u32 = entry
-            .required("id")
-            .map_err(mapped)?
-            .parse()
-            .map_err(|_| invalid())?;
-        if id < 256 || !ids.insert(id) {
-            return Err(invalid());
-        }
-        let target = related(
-            rels,
-            attr(entry, R, "id").ok_or_else(|| invalid())?,
-            "slide",
-        )?;
-        if !targets.insert(target.to_owned())
-            || types.get(target).map(String::as_str) != Some(SLIDE_TYPE)
-        {
-            return Err(invalid());
-        }
+    for (id, target) in entries {
         let slide = xml_part(&xml, target)?;
-        if !slide.is(P, "sld") {
-            return Err(invalid());
-        }
+        let hidden = slide_hidden(slide)?;
         only(slide, P, &["cSld", "clrMapOvr"])?;
         if let Some(map) = unique(slide, P, "clrMapOvr")? {
             only(map, A, &["masterClrMapping", "overrideClrMapping"])?;
@@ -1310,7 +1281,7 @@ pub(crate) fn parse_parts_with_options(
             index: slides.len() + 1,
             id,
             part: target.into(),
-            hidden: !boolean(slide, "show", true)?,
+            hidden,
             blocks,
             cached_fields: std::mem::take(&mut b.fields),
             hyperlinks: links.items,
@@ -1336,7 +1307,7 @@ pub(crate) fn parse_parts_with_options(
                     ]
                     .contains(&s)
                 })
-            } else if targets.contains(source) {
+            } else if targets.contains(source.as_str()) {
                 matches!(suffix, Some("slideLayout" | "image"))
                     || (suffix == Some("hyperlink") && r.external)
             } else {
@@ -1388,7 +1359,7 @@ pub(crate) fn parse_parts_with_options(
     // edges without recursively expanding their cyclic layout/master graph.
     for (source, relations) in &graph {
         for kind in ["slideLayout", "slideMaster"] {
-            if (targets.contains(source)
+            if (targets.contains(source.as_str())
                 || types.get(source).map(String::as_str) == Some(LAYOUT_TYPE))
                 && relations
                     .values()
@@ -1401,7 +1372,7 @@ pub(crate) fn parse_parts_with_options(
         }
     }
     for (part, n) in &xml {
-        if n.is(P, "sld") && !targets.contains(part) {
+        if n.is(P, "sld") && !targets.contains(part.as_str()) {
             // WPS/PowerPoint "expanded" presentations keep legacy slide parts
             // that are no longer in sldIdLst. Under the explicit compatibility
             // policy they are ignored and declared; they are never rendered as
@@ -1415,7 +1386,7 @@ pub(crate) fn parse_parts_with_options(
     }
     // Reject orphan slides rather than silently omitting a second presentation.
     for (part, kind) in types {
-        if kind == SLIDE_TYPE && !targets.contains(part) {
+        if kind == SLIDE_TYPE && !targets.contains(part.as_str()) {
             if compat.is_lossy() {
                 log.record(LOSS_OMITTED_PART, format!("slide_content_type/{part}"));
                 continue;
@@ -1431,6 +1402,52 @@ pub(crate) fn parse_parts_with_options(
         selection: None,
     })
 }
+
+pub(crate) fn slide_entries<'a>(
+    root: &Node,
+    types: &BTreeMap<String, String>,
+    slide_target: impl Fn(&str) -> Result<&'a str, Error>,
+) -> Result<Vec<(u32, &'a str)>, Error> {
+    if !root.is(P, "presentation") {
+        return Err(unsupported("Only Transitional PresentationML is supported"));
+    }
+    let list = required(root, P, "sldIdLst")?;
+    only(list, P, &["sldId"])?;
+    if list.children.len() > MAX_SLIDES {
+        return Err(budget());
+    }
+    let mut ids = BTreeSet::new();
+    let mut targets = BTreeSet::new();
+    let mut entries = Vec::new();
+    for entry in &list.children {
+        structural(entry)?;
+        if !entry.children.is_empty() {
+            return Err(invalid());
+        }
+        let id: u32 = entry
+            .required("id")
+            .map_err(mapped)?
+            .parse()
+            .map_err(|_| invalid())?;
+        if id < 256 || !ids.insert(id) {
+            return Err(invalid());
+        }
+        let target = slide_target(attr(entry, R, "id").ok_or_else(|| invalid())?)?;
+        if !targets.insert(target) || types.get(target).map(String::as_str) != Some(SLIDE_TYPE) {
+            return Err(invalid());
+        }
+        entries.push((id, target));
+    }
+    Ok(entries)
+}
+
+pub(crate) fn slide_hidden(slide: &Node) -> Result<bool, Error> {
+    if !slide.is(P, "sld") {
+        return Err(invalid());
+    }
+    Ok(!boolean(slide, "show", true)?)
+}
+
 fn render_slides(slides: &[Slide]) -> Result<String, Error> {
     let mut text = String::new();
     for s in slides {
