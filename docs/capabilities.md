@@ -85,6 +85,8 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 `render` 在默认构建中已经存在；没有打开 `image-processing` 也能导出文档页图。`available=true` 表示该构建有接口，不表示本机已有引擎。本实现对所有渲染目标均调用 `pdfinfo` 检查 PDF；PNG/JPG 另调用 `pdftoppm`，所以 Office → PDF 也需配置 Poppler 目录。FileForge 不自动安装、选择或回退外部引擎。
 
+启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
+
 运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
 
 ```sh
@@ -110,6 +112,8 @@ fileforge --root /absolute/input --json render book.pdf \
 PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务可含多页产物；PDF 目标只导出整篇，不支持 `--pages`。XLSX 的 LibreOffice 路线支持 `--sheet '精确名称' --range B2:D8` 打印可见表/区域，区域必须带表名。Excel 仍按打印设置分页，不能将“页”等同于“工作表”。
 
 长 PDF 支持在最多 5000 个源页中选择不超过 256 页出图。整篇渲染仍受 256 页限制。已有 PDF 如需交付选页 PDF，改用 `pdf-slice`，按 `page_map` 查源页与产物页的对应关系。 [渲染及裁页合同](integration-contract.md)
+
+页图默认最长边 1600 像素，JPEG 质量 90，单份输入累计上限 2.56 亿像素和 128 MiB。独立调用方可通过 `--max-side`、`--jpeg-quality`、`--max-total-pixels`、`--max-output-bytes` 调整，`batch-render` 将设置逐份应用。实际参数、像素和字节总量随成功清单返回。不同栅格器的缩放和视觉效果需要实测。
 
 每次任务生成独立目录及 `manifest.json`，回执含 `page_count`、`pages_selected`、`outputs[].source_page/path/width/height/sha256/size_bytes`。原生 CLI 不自动 ZIP 打包；Demo 的整包下载属于界面适配。
 

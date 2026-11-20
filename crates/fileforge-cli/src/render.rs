@@ -1,5 +1,7 @@
 //! Explicit, operator-managed local rendering. This is not a sandbox.
 pub(super) mod batch;
+#[cfg(feature = "pdf-render-native")]
+mod native_pdf;
 
 use clap::{Args, ValueEnum};
 use fileforge_core::{
@@ -19,11 +21,18 @@ use std::time::{Duration, Instant};
 pub(super) const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
+const DEFAULT_TOTAL_PIXELS: u64 = 256_000_000;
+const MAX_TOTAL_PIXELS: u64 = 1_000_000_000;
 pub(super) const MAX_SOURCE_PDF_PAGES: u32 = 5000;
 pub(super) const MAX_SELECTED_PAGES: u32 = 256;
 const MAX_SIDE: u32 = 4096;
+const DEFAULT_SIDE: u32 = 1600;
+const DEFAULT_JPEG_QUALITY: u8 = 90;
 const MAX_BATCH_PAGES: u32 = 8;
 const MAX_BATCH_PIXELS: u64 = 24 * 1024 * 1024;
+const DEFAULT_PDF_TIMEOUT_SECS: u64 = 90;
+const DEFAULT_OFFICE_TIMEOUT_SECS: u64 = 120;
 
 #[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum Backend {
@@ -31,6 +40,7 @@ enum Backend {
     Deckcraft,
     Libreoffice,
     Poppler,
+    Hayro,
 }
 
 impl Backend {
@@ -40,6 +50,7 @@ impl Backend {
             Self::Deckcraft => "deckcraft",
             Self::Libreoffice => "libreoffice",
             Self::Poppler => "poppler",
+            Self::Hayro => "hayro",
         }
     }
 }
@@ -64,7 +75,7 @@ impl Target {
 #[derive(Args)]
 pub(super) struct RenderArgs {
     input: PathBuf,
-    /// Select a locally installed backend. No automatic fallback.
+    /// Select a backend explicitly. Hayro requires a pdf-render-native build.
     #[arg(long, value_enum)]
     backend: Backend,
     /// Absolute path to wordcraft-cli, deckcraft-cli or soffice (soffice.com on Windows).
@@ -73,9 +84,9 @@ pub(super) struct RenderArgs {
     /// Require a WordCraft build whose convert command supports --strict.
     #[arg(long)]
     wordcraft_strict: bool,
-    /// Absolute directory containing pdfinfo and, for page images, pdftoppm.
-    #[arg(long)]
-    poppler_bin: PathBuf,
+    /// Absolute directory containing pdfinfo and, for page images, pdftoppm. External backends only.
+    #[arg(long, required_if_eq_any = [("backend", "wordcraft"), ("backend", "deckcraft"), ("backend", "libreoffice"), ("backend", "poppler")])]
+    poppler_bin: Option<PathBuf>,
     /// Existing operator-controlled parent directory for the new job directory.
     #[arg(long)]
     output_dir: PathBuf,
@@ -96,12 +107,50 @@ pub(super) struct RenderArgs {
     /// Require this SHA-256 for the staged source bytes before starting a renderer.
     #[arg(long)]
     expect_sha256: Option<String>,
-    /// Longest image edge in pixels, preserving the PDF page aspect ratio.
+    #[command(flatten)]
+    limits: RenderLimits,
+    /// Total render budget (default 90 seconds for PDF input, 120 for Office).
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
+    timeout_secs: Option<u64>,
+}
+
+#[derive(Args, Clone, Copy)]
+struct RenderLimits {
+    /// Longest image edge in pixels, preserving the PDF page aspect ratio (default 1600).
     #[arg(long, value_parser = clap::value_parser!(u32).range(64..=i64::from(MAX_SIDE)))]
     max_side: Option<u32>,
-    /// Total deadline shared by the external commands.
-    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=600))]
-    timeout_secs: u64,
+    /// JPEG quality from 1 to 100 (default 90, JPG output only).
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    jpeg_quality: Option<u8>,
+    /// Cumulative pixels across images in one input (default 256000000).
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=MAX_TOTAL_PIXELS))]
+    max_total_pixels: Option<u64>,
+    /// Cumulative artifact bytes in one input (default 134217728).
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=MAX_OUTPUT_BYTES))]
+    max_output_bytes: Option<u64>,
+}
+
+impl RenderLimits {
+    fn validate(self, target: Target) -> Result<(), Error> {
+        if self.jpeg_quality.is_some() && target != Target::Jpg {
+            return Err(invalid("--jpeg-quality requires --to jpg"));
+        }
+        if target == Target::Pdf && (self.max_side.is_some() || self.max_total_pixels.is_some()) {
+            return Err(invalid(
+                "--max-side and --max-total-pixels apply to PNG/JPG only",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn render_limit_capabilities() -> Value {
+    json!({
+        "max_side": {"default": DEFAULT_SIDE, "min": 64, "max": MAX_SIDE},
+        "jpeg_quality": {"default": DEFAULT_JPEG_QUALITY, "min": 1, "max": 100},
+        "max_total_pixels": {"default": DEFAULT_TOTAL_PIXELS, "min": 1, "max": MAX_TOTAL_PIXELS},
+        "max_output_bytes": {"default": DEFAULT_OUTPUT_BYTES, "min": 1, "max": MAX_OUTPUT_BYTES}
+    })
 }
 
 pub(super) fn capabilities() -> Value {
@@ -130,6 +179,20 @@ pub(super) fn capabilities() -> Value {
             {"name": "libreoffice", "from": ["doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf"], "to": ["png", "jpg", "pdf"], "spreadsheet_page_policy": "calc_print_layout", "xlsx_print_selection": {"sheet_flag": "--sheet", "range_flag": "--range", "max_area_cells": fileforge_core::xlsx::print::MAX_PRINT_CELLS}},
             {"name": "poppler", "from": ["pdf"], "to": ["png", "jpg"]}
         ],
+        "native_pdf": {
+            "available": cfg!(feature = "pdf-render-native"),
+            "feature": "pdf-render-native",
+            "backend": "hayro",
+            "backend_version": "0.8.0",
+            "from": ["pdf"],
+            "to": ["png", "jpg"],
+            "external_processes": false,
+            "required_flags": ["--output-dir"],
+            "max_upscale": 2,
+            "background": "white",
+            "timeout_scope": "before_and_after_each_synchronous_stage",
+            "page_order": "source_order"
+        },
         "dependency_probe_performed": false,
         "mcp_available": false,
         "consumer_guidance": "Use render with explicit, trusted local executables. Page numbers refer to the exported PDF.",
@@ -141,6 +204,8 @@ pub(super) fn capabilities() -> Value {
         "max_selected_pages": MAX_SELECTED_PAGES,
         "expected_source_sha256_flag": "--expect-sha256",
         "max_side": MAX_SIDE,
+        "output_controls": render_limit_capabilities(),
+        "timeout_secs_defaults": {"poppler": DEFAULT_PDF_TIMEOUT_SECS, "hayro": DEFAULT_PDF_TIMEOUT_SECS, "office": DEFAULT_OFFICE_TIMEOUT_SECS},
         "page_selection": {"default": "all", "all_value": "all", "order": "exported_pdf_source_order", "one_job_multiple_outputs": true}
     })
 }
@@ -771,27 +836,34 @@ fn raster_batches(pages: &[u32], max_side: u32) -> impl Iterator<Item = RangeInc
     })
 }
 
+#[derive(Clone, Copy)]
+enum RasterFormat {
+    Png,
+    Jpeg { quality: u8 },
+}
+
 fn rasterize_batch(
     rasterizer: &Path,
     pdf: &Path,
     prefix: &Path,
     pages: &RangeInclusive<u32>,
     max_side: u32,
-    target: Target,
+    format: RasterFormat,
     deadline: Instant,
 ) -> Result<(), Error> {
     let scratch = prefix
         .parent()
         .ok_or_else(|| invalid("Missing raster output parent"))?;
     let mut command = Command::new(rasterizer);
-    match target {
-        Target::Png => {
+    match format {
+        RasterFormat::Png => {
             command.arg("-png");
         }
-        Target::Jpg => {
-            command.args(["-jpeg", "-jpegopt", "quality=90"]);
+        RasterFormat::Jpeg { quality } => {
+            command
+                .args(["-jpeg", "-jpegopt"])
+                .arg(format!("quality={quality}"));
         }
-        Target::Pdf => return Err(invalid("Page rasterization requires an image format")),
     }
     if pages.start() == pages.end() {
         command.arg("-singlefile");
@@ -846,11 +918,24 @@ fn raster_outputs(
     Ok(outputs)
 }
 
+fn output_root(args: &RenderArgs) -> Result<PathBuf, Error> {
+    let root = std::path::absolute(&args.output_dir).map_err(io_error)?;
+    if args.input.to_str().is_none() || root.to_str().is_none() {
+        return Err(invalid(
+            "Render input and output paths must be valid Unicode",
+        ));
+    }
+    if !root.is_dir() {
+        return Err(invalid("--output-dir must be an existing directory"));
+    }
+    Ok(root)
+}
+
 pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
     if let Some(expected) = args.expect_sha256.as_deref() {
         fileforge_core::validate_expected_sha256(expected)?;
     }
-    if !args.trusted_input {
+    if args.backend != Backend::Hayro && !args.trusted_input {
         return Err(invalid(
             "render requires --trusted-input; external processes run with your OS permissions",
         ));
@@ -861,11 +946,25 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     if args.sheet.is_some() && args.backend != Backend::Libreoffice {
         return Err(invalid("--sheet and --range require --backend libreoffice"));
     }
-    if args.to == Target::Pdf
-        && (args.pages.is_some() || args.max_side.is_some() || args.backend == Backend::Poppler)
-    {
+    args.limits.validate(args.to)?;
+    if args.backend == Backend::Hayro {
+        if args.to == Target::Pdf || args.office_exe.is_some() || args.poppler_bin.is_some() {
+            return Err(invalid(
+                "Hayro requires PNG/JPG output and does not take external executable options",
+            ));
+        }
+        #[cfg(feature = "pdf-render-native")]
+        return native_pdf::execute(args, policy, max_bytes);
+        #[cfg(not(feature = "pdf-render-native"))]
+        return Err(error(
+            "render_backend_unavailable",
+            "Hayro requires a pdf-render-native build",
+            3,
+        ));
+    }
+    if args.to == Target::Pdf && (args.pages.is_some() || args.backend == Backend::Poppler) {
         return Err(invalid(
-            "PDF output requires an Office backend; --pages and --max-side apply to PNG/JPG only",
+            "PDF output requires an Office backend; --pages applies to PNG/JPG only",
         ));
     }
     let office = match (args.backend, args.office_exe.as_deref()) {
@@ -874,23 +973,26 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         (_, Some(path)) => Some(executable(path, "--office-exe")?),
         (_, None) => return Err(invalid("Office rendering requires --office-exe")),
     };
-    let info = poppler_path(&args.poppler_bin, "pdfinfo")?;
+    let poppler_bin = args
+        .poppler_bin
+        .as_deref()
+        .ok_or_else(|| invalid("External rendering requires --poppler-bin"))?;
+    let info = poppler_path(poppler_bin, "pdfinfo")?;
     let rasterizer = if args.to != Target::Pdf {
-        Some(poppler_path(&args.poppler_bin, "pdftoppm")?)
+        Some(poppler_path(poppler_bin, "pdftoppm")?)
     } else {
         None
     };
-    let root = std::path::absolute(&args.output_dir).map_err(io_error)?;
-    if args.input.to_str().is_none() || root.to_str().is_none() {
-        return Err(invalid(
-            "Render input and output paths must be valid Unicode",
-        ));
-    }
-    if !root.is_dir() {
-        return Err(invalid("--output-dir must be an existing directory"));
-    }
+    let root = output_root(&args)?;
     let started = Instant::now();
-    let deadline = started + Duration::from_secs(args.timeout_secs);
+    let timeout_secs = args
+        .timeout_secs
+        .unwrap_or(if args.backend == Backend::Poppler {
+            DEFAULT_PDF_TIMEOUT_SECS
+        } else {
+            DEFAULT_OFFICE_TIMEOUT_SECS
+        });
+    let deadline = started + Duration::from_secs(timeout_secs);
     let temp_root = std::path::absolute(std::env::temp_dir()).map_err(io_error)?;
     let scratch = tempfile::Builder::new()
         .prefix("fileforge-render-work-")
@@ -960,7 +1062,9 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
             Backend::Deckcraft => {
                 command.arg("convert").arg(&input).arg(&pdf);
             }
-            Backend::Poppler => unreachable!("Poppler has no Office executable"),
+            Backend::Poppler | Backend::Hayro => {
+                unreachable!("PDF backend has no Office executable")
+            }
         }
         run_process(
             command,
@@ -976,17 +1080,27 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         .prefix("fileforge-render-")
         .tempdir_in(root)
         .map_err(io_error)?;
+    let max_side = args.limits.max_side.unwrap_or(DEFAULT_SIDE);
+    let jpeg_quality = args.limits.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
+    let max_total_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
+    let max_output_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
     let mut artifacts = Vec::new();
+    let mut total_pixels = 0;
+    let mut total_output_bytes = 0;
     if let Some(rasterizer) = rasterizer {
-        let max_side = args.max_side.unwrap_or(1600);
-        // A Poppler PNG has bounded pixel data and only small format overhead.
-        // JPEG already has an 8 MiB structural admission limit.
-        let page_bytes = match args.to {
-            Target::Png => 4 * u64::from(max_side).pow(2) + 256 * 1024,
-            Target::Jpg => fileforge_core::embedded_image::MAX_IMAGE_BYTES as u64,
+        let format = match args.to {
+            Target::Png => RasterFormat::Png,
+            Target::Jpg => RasterFormat::Jpeg {
+                quality: jpeg_quality,
+            },
             Target::Pdf => unreachable!("rasterizer selected for an image target"),
         };
-        let mut remaining = MAX_OUTPUT_BYTES;
+        // A Poppler PNG has bounded pixel data and only small format overhead.
+        // JPEG already has an 8 MiB structural admission limit.
+        let page_bytes = match format {
+            RasterFormat::Png => 4 * u64::from(max_side).pow(2) + 256 * 1024,
+            RasterFormat::Jpeg { .. } => fileforge_core::embedded_image::MAX_IMAGE_BYTES as u64,
+        };
         let raster_dir = scratch.path().join("rasterized");
         fs::create_dir(&raster_dir).map_err(io_error)?;
         let page_prefix = raster_dir.join("page");
@@ -998,18 +1112,25 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
                 &page_prefix,
                 &batch,
                 max_side,
-                args.to,
+                format,
                 deadline,
             )?;
             for (page, image) in raster_outputs(&raster_dir, suffix, &batch)? {
-                let bytes = read_bounded(artifact_file(&image)?, remaining.min(page_bytes))?;
+                let remaining_output_bytes = max_output_bytes - total_output_bytes;
+                let bytes = read_bounded(
+                    artifact_file(&image)?,
+                    remaining_output_bytes.min(page_bytes),
+                )?;
                 fs::remove_file(&image).map_err(io_error)?;
-                let dimensions = match args.to {
-                    Target::Png => png_dimensions(&bytes, max_side)?,
-                    Target::Jpg => jpeg_dimensions(&bytes, max_side)?,
-                    Target::Pdf => unreachable!("rasterizer selected for an image target"),
+                let dimensions = match format {
+                    RasterFormat::Png => png_dimensions(&bytes, max_side)?,
+                    RasterFormat::Jpeg { .. } => jpeg_dimensions(&bytes, max_side)?,
                 };
-                remaining -= bytes.len() as u64;
+                total_pixels += u64::from(dimensions.0) * u64::from(dimensions.1);
+                if total_pixels > max_total_pixels {
+                    return Err(limit("Page images exceed their cumulative pixel budget"));
+                }
+                total_output_bytes += bytes.len() as u64;
                 artifacts.push(publish(
                     output.path(),
                     &format!("page-{page:04}.{suffix}"),
@@ -1020,9 +1141,11 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
             }
         }
     } else {
-        let bytes = read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?;
+        let bytes = read_bounded(artifact_file(&pdf)?, max_output_bytes.min(MAX_PDF_BYTES))?;
+        total_output_bytes = bytes.len() as u64;
         artifacts.push(publish(output.path(), "document.pdf", &bytes, None, None)?);
     }
+
     let mut notices = vec![
         json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts. Page numbers refer to the exported PDF."}),
         json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}),
@@ -1050,9 +1173,18 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "input": {"path": args.input, "format": format, "sha256": input_sha256},
         "xlsx_print_selection": selection,
         "output_format": args.to.extension(),
+        "output_controls": {
+            "max_side": (args.to != Target::Pdf).then_some(max_side),
+            "jpeg_quality": (args.to == Target::Jpg).then_some(jpeg_quality),
+            "max_total_pixels": (args.to != Target::Pdf).then_some(max_total_pixels),
+            "max_output_bytes": if args.to == Target::Pdf { max_output_bytes.min(MAX_PDF_BYTES) } else { max_output_bytes },
+            "total_pixels": (args.to != Target::Pdf).then_some(total_pixels),
+            "total_output_bytes": total_output_bytes
+        },
         "output_dir": output.path(),
         "page_count": count,
         "page_numbering": "one_based_exported_pdf",
+        "timeout_secs": timeout_secs,
         "outputs": artifacts,
         "fidelity": "backend_rendered_unverified_against_source",
         "notices": notices,

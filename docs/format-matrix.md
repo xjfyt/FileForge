@@ -49,7 +49,7 @@
 | PPT | 旧 PowerPoint 幻灯片文字 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 PPTX |
 | XLSX | `office-inventory` 查表名和可见性。正文支持稀疏格、存储值/公式缓存、合并/有限数字格式声明及选表/选区 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
 | XLS | BIFF8 存储单元格及已有公式缓存，`xls-dates` 另读支持的内置日期格式 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |
-| PDF | `document-info` 查验证页数，可选抽样。正文支持 JSON 选页、逐页部分返回和框线表格 | `pdf-tables-xlsx` 导出框线表及合并格；`extract --to text\|md` 输出正文 | Poppler → PNG/JPG，qpdf 和 `pdfinfo` → 选页 PDF。Pandoc 可经文本桥接 → DOCX，无版式恢复 |
+| PDF | `document-info` 查验证页数，可选抽样。正文支持 JSON 选页、逐页部分返回、框线表和有限单行填色表 | `pdf-tables-xlsx` 导出识别出的表及合并格；`extract --to text\|md` 输出正文 | Poppler 或可选进程内 Hayro → PNG/JPG，qpdf 和 `pdfinfo` → 选页 PDF。Pandoc 可经文本桥接 → DOCX，无版式恢复 |
 | ODT / ODS / ODP | 存储正文/单元格/幻灯片 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF |
 | RTF | 正文与常见 CJK 代码页 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 DOCX |
 | EPUB | 按 OPF spine 顺序的正文 | 无 convert 路线 | 没有已接入渲染/reformat 路线 |
@@ -74,6 +74,8 @@
 精确的 19 个原生转换组合、render 后端矩阵和 15 条 reformat 路线集中在[能力总览](capabilities.md)，并由测试与能力报告逐项对照。XLSX 转换必须选单表或显式 HTML/MD `--all-sheets`；CSV/TSV → XLSX 必须输出文件。
 
 文档 → PNG/JPG/PDF 走 render，支持整篇、多页及 PNG/JPG 选页；PDF 目标始终整篇。PPTX 的 `--slides` 仅用于存储内容，render 的 `--pages` 指导出 PDF 页码，不是同一类选择。XLSX 渲染以打印页为单位，不以单元格或表索引替代页码。
+
+页图可调最长边、JPEG 质量、单份文档累计像素和产物字节。Office 整篇 PDF 支持产物字节限制；批量 PDF 页图逐份应用相同的设置。
 
 [内容转换](xlsx-table-conversion.md) · [视觉导出与依赖](integration-contract.md#二页图与-pdf-渲染) · [可编辑文档转换](integration-contract.md#office-格式转换)
 

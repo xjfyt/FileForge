@@ -14,6 +14,7 @@
   - `plan --to <未支持目标>` → `no_conversion_engine`，exit 3，不产出任何文件；
   - `convert --to <未支持目标>` → `invalid_arguments`，exit 2，参数解析阶段即拒绝。
 - `capabilities.rendering` 单独报告 `render` 路线。读取 `available`、`backends` 和 `required_flag` 确认可用的接口，再配置对应的本地可执行文件和受信输入目录。
+- `capabilities.rendering.native_pdf.available` 单独报告进程内 Hayro PDF 页图路线。启用时可按 `native_pdf.required_flags` 调用。
 
 目标名称取决于命令。页图和 PDF 导出走 `render`，已有位图的 JPEG 或 WebP 转码走 `image`。
 
@@ -39,6 +40,7 @@
 | `deckcraft` | PPTX | PDF / PNG / JPG |
 | `libreoffice` | DOC / DOCX / PPT / PPTX / XLS / XLSX / ODT / ODS / ODP / RTF | PDF / PNG / JPG |
 | `poppler` | PDF | PNG / JPG |
+| `hayro`（构建 feature `pdf-render-native`） | PDF | PNG / JPG |
 
 ```sh
 fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
@@ -53,9 +55,24 @@ fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
 - Calc 按工作簿的打印设置分页。对 XLSX 可用 `--sheet "精确表名"` 只打印该可见工作表，再加 `--range B2:D8` 覆盖原打印区并移除重复打印标题。省略区域会保留该表的原打印设置。回执的 `xlsx_print_selection` 记录选择。该路线支持由普通工作表组成的未签名 XLSX，处理私有副本，保留其他表供公式引用。页眉、页脚及跨越区域边界的对象仍受 Calc 排版规则控制。
 - `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`pages_selected` 列出本次页码，`outputs` 只列本次产物（PDF 目标只生成一个整篇文件）。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
 - `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
+
+### 原生 PDF 页图
+
+```sh
+fileforge --root /input --json render original.pdf --backend hayro \
+  --output-dir /output --to png --pages 1,3-5 --expect-sha256 <source-sha256>
+```
+
+`--backend hayro` 需要 `pdf-render-native` 构建 feature，使用 Hayro 0.8.0 进程内解析与光栅化。依赖路径参数 `--poppler-bin` 和 `--office-exe` 在该路线返回参数错误。无须 `--trusted-input`。输入仍受文件准入、源字节和页数预算限制。给定 `--expect-sha256` 时，在识别 PDF 前核对同一份待解析字节。
+
+回执的 `engine` 和 `rasterizer` 均为 `hayro`。`input` 含源 SHA-256、格式、长度和输入参数路径。`page_count` 为原 PDF 页数，`pages_selected` 与 `outputs[].source_page` 使用升序的一基原页号。每页输出沿用 `page-0001.png` / `page-0001.jpg` 命名和尺寸、长度、摘要回执。最终 `manifest.json` 与成功 JSON 一致。预算或其他渲染错误清理本次临时目录。
+
+默认白底、最长边 1600 像素、放大最多 2 倍、JPEG 质量 90。每份源最多 64 MiB、5000 页、选中 256 页。默认总预算为 256M 像素和 128 MiB 产物。产物像素预算按配置缩放后向上取整计量。默认 90 秒，读取、解析及各页光栅化前后检查期限。单次同步调用结束前无法从 CLI 内中断，需要严格总期限的宿主应控制整个 worker 进程。
 - 字体和版式取决于实际引擎、安装版本和本地字库。macOS 的 LibreOffice 路线在未指定 `FONTCONFIG_FILE` 时，自动使用系统、用户及系统字体资产目录，配置和缓存位于本次临时目录；调用方已有的 `FONTCONFIG_FILE` 会保留。部署仍应固定字体并对照实际页图。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
-- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多检查 5000 个源页。选中页图与整篇导出最多 256 页，最终产物合计 256 MiB。XLSX 打印区域最多 100 万格。页图最长边为 64 至 4096 像素，默认 1600。子进程共用默认 120 秒时限。预算检查约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
+- 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多检查 5000 个源页，选中页图与整篇导出最多 256 页。XLSX 打印区域最多 100 万格。子进程共享从任务开始计时的 `--timeout-secs`，PDF 输入默认 90 秒，Office 默认 120 秒，可设 1 至 600 秒。成功清单记录实际时限。
+- `--max-side` 为最长边像素数，默认 1600，可设 64 至 4096。JPEG 的 `--jpeg-quality` 默认 90，可设 1 至 100。页图的 `--max-total-pixels` 默认 256000000，可设 1 至 1000000000，按实测宽高逐页累加。所有产物的 `--max-output-bytes` 默认 134217728，可设 1 至 268435456，PDF 仍受布局 PDF 的 128 MiB 上限。任一产物预算超限返回 `security_rejected` 和退出码 4，任务不发布成功清单。预算约束接收的产物，外部引擎自身的内存和临时磁盘占用取决于宿主。
+- 成功清单的 `output_controls` 记录生效值、合计像素 `total_pixels` 和仅计算产物的字节数 `total_output_bytes`；不适用的图像字段为 `null`。能力报告 `rendering.output_controls` 给出默认值和参数范围；`batch_render.output_controls_per_input` 的预算分别应用至每份输入。
 - `rendering.process_lifetime` 和 `reformat.process_lifetime` 报告清理策略。Windows 把引擎挂起加入私有 Job 后再运行，超时、成功和引擎非零退出均确认 Job 已清空。无法加入 Job 时拒绝启动。无法确认清理时返回 `render_process_cleanup_failed`，不发布成功回执。Unix 在成功、非零退出、超时和监控失败后均终止引擎所在进程组，报告 `unix_process_group_on_exit`。主动脱离进程组的后代及 FileForge 被强制结束的场景仍由宿主监督。 [本地跨平台验收](platform-local-validation.md) · [Windows Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)
 
 ```sh

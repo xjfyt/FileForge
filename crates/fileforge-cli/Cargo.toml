@@ -13,6 +13,7 @@ default = []
 image-processing = ["fileforge-core/image-processing"]
 native-webp = ["image-processing", "fileforge-core/native-webp"]
 mcp = ["dep:fileforge-mcp"]
+pdf-render-native = ["dep:hayro", "dep:image"]
 
 [dependencies]
 fileforge-mcp = { path = "../fileforge-mcp", optional = true }
@@ -22,6 +23,8 @@ serde_json.workspace = true
 clap.workspace = true
 tempfile = "3.14"
 png = "=0.18.1"
+hayro = { version = "=0.8.0", optional = true }
+image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

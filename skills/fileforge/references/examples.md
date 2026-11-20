@@ -2,6 +2,8 @@
 
 For complete task routing, backend/format matrices and feature requirements, read the [current capability guide](../../../docs/capabilities.md). Document pages use `render` (PPTX/PPT included, all pages by default), editable document formats use `reformat`, and original embedded pictures use `extract-image`; `convert` target names do not define these other operations.
 
+For page images, adjust `--max-side` and `--max-total-pixels` to control resolution and total pixel count. Use `--jpeg-quality` with `--to jpg` and `--max-output-bytes` to constrain artifacts. With `batch-render`, these controls apply per PDF. Check the effective controls, pixel count and byte count in each successful manifest.
+
 Commands assume an available `fileforge` binary and an authorized `./inputs` root. Substitute actual filenames and user-selected sheets/slides; do not guess a sheet for conversion.
 
 ## Discover and inspect

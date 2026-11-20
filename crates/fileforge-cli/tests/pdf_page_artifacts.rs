@@ -7,6 +7,10 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn fixture(count: usize) -> Vec<u8> {
+    fixture_with_page_entries(count, "")
+}
+
+fn fixture_with_page_entries(count: usize, page_entries: &str) -> Vec<u8> {
     let kids = (0..count)
         .map(|index| format!("{} 0 R", index * 2 + 4))
         .collect::<Vec<_>>()
@@ -18,7 +22,7 @@ fn fixture(count: usize) -> Vec<u8> {
     ];
     for index in 0..count {
         let stream = index * 2 + 5;
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream} 0 R >>"));
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream} 0 R {page_entries}>>"));
         let content = format!(
             "BT /F1 12 Tf 2 25 Td (SOURCE-PAGE-{:03}) Tj ET\n",
             index + 1
@@ -28,7 +32,11 @@ fn fixture(count: usize) -> Vec<u8> {
             content.len()
         ));
     }
-    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut pdf = if page_entries.is_empty() {
+        b"%PDF-1.4\n".to_vec()
+    } else {
+        b"%PDF-1.7\n".to_vec()
+    };
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
         offsets.push(pdf.len());
@@ -71,10 +79,243 @@ fn page_artifact_limits_and_slice_are_discoverable() {
     let value = report(&output);
     assert_eq!(value["rendering"]["max_selected_pages"], 256);
     assert_eq!(value["rendering"]["max_source_pdf_pages"], 5000);
+    assert_eq!(value["rendering"]["timeout_secs_defaults"]["poppler"], 90);
+    assert_eq!(value["rendering"]["timeout_secs_defaults"]["office"], 120);
+    assert_eq!(value["rendering"]["timeout_secs_defaults"]["hayro"], 90);
+    let native = &value["rendering"]["native_pdf"];
+    assert_eq!(native["available"], cfg!(feature = "pdf-render-native"));
+    assert_eq!(native["backend_version"], "0.8.0");
+    assert_eq!(native["external_processes"], false);
+    let controls = &value["rendering"]["output_controls"];
+    assert_eq!(controls["max_side"]["default"], 1600);
+    assert_eq!(controls["jpeg_quality"]["default"], 90);
+    assert_eq!(controls["max_total_pixels"]["default"], 256_000_000);
+    assert_eq!(controls["max_output_bytes"]["default"], 128 * 1024 * 1024);
     assert_eq!(value["pdf_slice"]["backend"], "qpdf");
     assert_eq!(value["pdf_slice"]["automatic_fallback"], false);
     assert_eq!(value["batch_render"]["backend"], "poppler");
     assert_eq!(value["batch_render"]["max_jobs"], 2);
+    assert_eq!(value["batch_render"]["timeout_secs_default"], 90);
+    assert_eq!(
+        value["batch_render"]["output_controls_per_input"],
+        *controls
+    );
+}
+
+#[test]
+fn native_render_requires_no_external_tools_and_checks_route_options() {
+    let root = tempfile::tempdir().unwrap();
+    let output_dir = root.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    fs::write(root.path().join("input.pdf"), fixture(1)).unwrap();
+    let render = |options: &[&str]| {
+        cli(root.path())
+            .args(["render", "input.pdf", "--backend", "hayro", "--output-dir"])
+            .arg(&output_dir)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for options in [
+        ["--to", "pdf"],
+        ["--poppler-bin", "ignored"],
+        ["--office-exe", "ignored"],
+    ] {
+        let output = render(&options);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "invalid_arguments"
+        );
+    }
+    let output = render(&[]);
+    if cfg!(feature = "pdf-render-native") {
+        assert!(output.status.success(), "{}", report(&output));
+    } else {
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "render_backend_unavailable"
+        );
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+#[cfg(feature = "pdf-render-native")]
+fn native_render_matches_hayro_pixels_and_publishes_source_bound_receipts() {
+    use fileforge_core::sha256_bytes;
+    use hayro::{
+        hayro_interpret::InterpreterSettings, hayro_syntax::Pdf,
+        vello_cpu::color::palette::css::WHITE, PixmapSettings, RenderCache, RenderSettings,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let output_dir = root.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    let source = root.path().join("input.pdf");
+    let bytes = fixture(3);
+    let digest = sha256_bytes(&bytes);
+    fs::write(&source, &bytes).unwrap();
+    let render = |options: &[&str]| {
+        cli(root.path())
+            .args(["render", "input.pdf", "--backend", "hayro", "--output-dir"])
+            .arg(&output_dir)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let png = render(&["--pages", "3,1", "--expect-sha256", &digest]);
+    assert!(png.status.success(), "{}", report(&png));
+    let value = report(&png);
+    assert_eq!(value["engine"], "hayro");
+    assert_eq!(value["rasterizer"], "hayro");
+    assert_eq!(value["input"]["sha256"], digest);
+    assert_eq!(value["input"]["size_bytes"], bytes.len());
+    assert_eq!(value["page_count"], 3);
+    assert_eq!(value["pages_selected"], serde_json::json!([1, 3]));
+    assert_eq!(value["output_controls"]["total_pixels"], 80_000);
+    let job = Path::new(value["output_dir"].as_str().unwrap());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(job.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest, value);
+    assert_eq!(fs::read_dir(job).unwrap().count(), 3);
+    let pdf = Pdf::new(std::sync::Arc::new(bytes.clone())).unwrap();
+    for (index, page) in [1, 3].into_iter().enumerate() {
+        let artifact = &value["outputs"][index];
+        let path = job.join(format!("page-{page:04}.png"));
+        assert_eq!(artifact["source_page"], page);
+        assert_eq!(Path::new(artifact["path"].as_str().unwrap()), path);
+        assert_eq!(artifact["width"], 200);
+        assert_eq!(artifact["height"], 200);
+        let published = fs::read(path).unwrap();
+        assert_eq!(artifact["size_bytes"], published.len());
+        assert_eq!(artifact["sha256"], sha256_bytes(&published));
+        let expected = hayro::render(
+            &pdf.pages()[page - 1],
+            &RenderCache::new(),
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &PixmapSettings {
+                x_scale: 2.0,
+                y_scale: 2.0,
+                bg_color: WHITE,
+            },
+        )
+        .into_png()
+        .unwrap();
+        assert_eq!(published, expected);
+        let decoded = image::load_from_memory(&published).unwrap().to_rgb8();
+        assert_eq!(decoded.get_pixel(0, 0).0, [255; 3]);
+        assert!(decoded.pixels().any(|pixel| pixel.0 != [255; 3]));
+    }
+    let jpeg = render(&["--pages", "2", "--max-side", "64", "--to", "jpg"]);
+    assert!(jpeg.status.success(), "{}", report(&jpeg));
+    let jpeg = report(&jpeg);
+    assert_eq!(jpeg["output_controls"]["jpeg_quality"], 90);
+    let artifact = &jpeg["outputs"][0];
+    let published = fs::read(artifact["path"].as_str().unwrap()).unwrap();
+    assert_eq!(artifact["sha256"], sha256_bytes(&published));
+    assert_eq!(artifact["source_page"], 2);
+    let decoded = image::load_from_memory_with_format(&published, image::ImageFormat::Jpeg)
+        .unwrap()
+        .to_rgb8();
+    assert_eq!(decoded.dimensions(), (64, 64));
+    assert!(decoded.pixels().any(|pixel| pixel.0[0] < 128));
+
+    for (options, exit_code, code) in [
+        (
+            ["--expect-sha256", &"0".repeat(64)],
+            2,
+            "document_source_changed",
+        ),
+        (["--pages", "4"], 2, "invalid_arguments"),
+        (["--max-total-pixels", "40000"], 4, "security_rejected"),
+        (["--max-output-bytes", "1"], 4, "security_rejected"),
+    ] {
+        let rejected = render(&options);
+        assert_eq!(rejected.status.code(), Some(exit_code));
+        assert_eq!(report(&rejected)["diagnostics"][0]["code"], code);
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 2);
+    }
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+    fs::write(&source, b"not a PDF").unwrap();
+    let stale = render(&["--expect-sha256", &digest]);
+    assert_eq!(stale.status.code(), Some(2));
+    assert_eq!(
+        report(&stale)["diagnostics"][0]["code"],
+        "document_source_changed"
+    );
+    let wrong_format = render(&[]);
+    assert_eq!(wrong_format.status.code(), Some(3));
+    assert_eq!(
+        report(&wrong_format)["diagnostics"][0]["code"],
+        "unsupported_pdf_input"
+    );
+    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 2);
+}
+
+#[test]
+#[ignore = "set FILEFORGE_TEST_POPPLER_BIN to a directory containing pdfinfo and pdftoppm"]
+fn render_quality_and_cumulative_budgets_are_enforced() {
+    let root = tempfile::tempdir().unwrap();
+    let output_dir = root.path().join("output");
+    fs::create_dir(&output_dir).unwrap();
+    fs::write(root.path().join("input.pdf"), fixture(2)).unwrap();
+    let poppler = std::env::var_os("FILEFORGE_TEST_POPPLER_BIN").expect("Poppler path");
+    let render = |output_options: &[&str]| {
+        cli(root.path())
+            .args([
+                "render",
+                "input.pdf",
+                "--backend",
+                "poppler",
+                "--trusted-input",
+            ])
+            .arg("--output-dir")
+            .arg(&output_dir)
+            .arg("--poppler-bin")
+            .arg(&poppler)
+            .args(["--max-side", "64"])
+            .args(output_options)
+            .output()
+            .unwrap()
+    };
+    let png = render(&[]);
+    assert!(png.status.success(), "{}", report(&png));
+    let png = report(&png);
+    assert_eq!(png["timeout_secs"], 90);
+    let controls = &png["output_controls"];
+    let first_size = png["outputs"][0]["size_bytes"].as_u64().unwrap();
+    let second_size = png["outputs"][1]["size_bytes"].as_u64().unwrap();
+    assert_eq!(controls["total_pixels"], 2 * 64 * 64);
+    assert_eq!(controls["total_output_bytes"], first_size + second_size);
+    assert!(controls["jpeg_quality"].is_null());
+
+    for options in [
+        ["--max-total-pixels", "4096"],
+        ["--max-output-bytes", &first_size.to_string()],
+    ] {
+        let rejected = render(&options);
+        assert_eq!(rejected.status.code(), Some(4));
+        assert_eq!(
+            report(&rejected)["diagnostics"][0]["code"],
+            "security_rejected"
+        );
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
+    }
+    assert_eq!(render(&["--jpeg-quality", "80"]).status.code(), Some(2));
+
+    let jpeg_default = render(&["--to", "jpg"]);
+    let jpeg_low = render(&["--to", "jpg", "--jpeg-quality", "30"]);
+    assert!(jpeg_default.status.success(), "{}", report(&jpeg_default));
+    assert!(jpeg_low.status.success(), "{}", report(&jpeg_low));
+    let (jpeg_default, jpeg_low) = (report(&jpeg_default), report(&jpeg_low));
+    assert_eq!(jpeg_default["output_controls"]["jpeg_quality"], 90);
+    assert_eq!(jpeg_low["output_controls"]["jpeg_quality"], 30);
+    assert_ne!(
+        jpeg_default["outputs"][0]["sha256"],
+        jpeg_low["outputs"][0]["sha256"]
+    );
 }
 
 #[test]

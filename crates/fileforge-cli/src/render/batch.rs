@@ -1,7 +1,8 @@
 //! Batch the existing PDF-to-image renderer over an explicit path list.
 use super::{
-    execute as render, invalid, io_error, poppler_path, selected_pages, Backend, RenderArgs,
-    Target, MAX_SELECTED_PAGES, MAX_SIDE, MAX_SOURCE_PDF_PAGES,
+    execute as render, invalid, io_error, poppler_path, render_limit_capabilities, selected_pages,
+    Backend, RenderArgs, RenderLimits, Target, DEFAULT_PDF_TIMEOUT_SECS, MAX_SELECTED_PAGES,
+    MAX_SOURCE_PDF_PAGES,
 };
 use crate::batch_jobs::{self, BatchReport};
 use clap::{Args, ValueEnum};
@@ -37,12 +38,11 @@ pub(crate) struct BatchArgs {
     trusted_input: bool,
     #[arg(long, value_enum, default_value = "png")]
     to: ImageTarget,
-    /// Longest image edge in pixels.
-    #[arg(long, value_parser = clap::value_parser!(u32).range(64..=i64::from(MAX_SIDE)))]
-    max_side: Option<u32>,
-    /// Deadline per PDF, shared by its external commands.
-    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=600))]
-    timeout_secs: u64,
+    #[command(flatten)]
+    limits: RenderLimits,
+    /// Deadline per PDF, shared by its external commands (default 90).
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..=600))]
+    timeout_secs: Option<u64>,
     /// Maximum concurrent render jobs.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=i64::from(MAX_JOBS)))]
     jobs: u8,
@@ -60,6 +60,8 @@ pub(crate) fn capabilities() -> Value {
         "max_jobs": MAX_JOBS,
         "max_source_pdf_pages": MAX_SOURCE_PDF_PAGES,
         "max_selected_pages_per_input": MAX_SELECTED_PAGES,
+        "output_controls_per_input": render_limit_capabilities(),
+        "timeout_secs_default": DEFAULT_PDF_TIMEOUT_SECS,
         "input_order_preserved": true,
         "index_base": 0,
         "writes_files": true,
@@ -87,6 +89,11 @@ pub(crate) fn execute(
             "batch-render requires explicit source pages or ranges",
         ));
     }
+    let target = match args.to {
+        ImageTarget::Png => Target::Png,
+        ImageTarget::Jpg => Target::Jpg,
+    };
+    args.limits.validate(target)?;
     selected_pages(Some(&args.pages), MAX_SOURCE_PDF_PAGES)?;
     poppler_path(&args.poppler_bin, "pdfinfo")?;
     poppler_path(&args.poppler_bin, "pdftoppm")?;
@@ -97,10 +104,6 @@ pub(crate) fn execute(
         ));
     }
     let jobs = usize::from(args.jobs).min(args.inputs.len());
-    let target = match args.to {
-        ImageTarget::Png => Target::Png,
-        ImageTarget::Jpg => Target::Jpg,
-    };
     batch_jobs::execute(
         &args.inputs,
         jobs,
@@ -111,7 +114,7 @@ pub(crate) fn execute(
                     backend: Backend::Poppler,
                     office_exe: None,
                     wordcraft_strict: false,
-                    poppler_bin: args.poppler_bin.clone(),
+                    poppler_bin: Some(args.poppler_bin.clone()),
                     output_dir: output_dir.clone(),
                     trusted_input: args.trusted_input,
                     to: target,
@@ -119,7 +122,7 @@ pub(crate) fn execute(
                     range: None,
                     pages: Some(args.pages.clone()),
                     expect_sha256: None,
-                    max_side: args.max_side,
+                    limits: args.limits,
                     timeout_secs: args.timeout_secs,
                 },
                 policy,

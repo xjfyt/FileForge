@@ -53,6 +53,8 @@ CLI 集成测试包括：帮助/版本、真实能力列表、参数错误 JSON 
 
 PDF Agent 回归覆盖元信息与内容流解码分离、选页及局部错误、原页映射和表格 XLSX 回读。`pdf_page_artifacts` 的外部工具用例可用已配置的 qpdf 与 Poppler 手动复跑。引擎预检覆盖路径发现、依赖区分和版本探测。使用真实语料时记录原件 SHA-256 及产物清单，敏感内容不写入测试日志。
 
+`cargo test --locked -p fileforge-cli --features pdf-render-native --test pdf_page_artifacts` 验证进程内 Hayro 页图。用合成 PDF 比对同配置 Hayro PNG 字节，校验 JPEG 可解码、页映射、源及产物摘要、清单和失败时的目录清理。
+
 版本绑定回归覆盖 CLI 和 MCP 从 PDF 元信息取摘要、按页复读成功以及源内容改变后拒绝。外部页产物测试验证旧摘要无法生成新的出图或裁页目录。
 
 Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。
