@@ -109,6 +109,24 @@ impl Completion {
 // Human-only image detail. Read fixed numeric fields and known encoding labels;
 // never copy private source metadata or alter the serialized receipt/state.
 fn image_summary(value: &Value, published_bytes: usize) -> Option<String> {
+    if value["engine"] == "fileforge-image-measurement" {
+        let measurement = &value["conversion"]["measurement"];
+        if value["conversion"]["operation"] == "measure_crop" {
+            return Some(format!(
+                "Measured crop is {}x{} pixels at {}x scale. Clipped to image bounds: {}.",
+                measurement["width"].as_u64()?,
+                measurement["height"].as_u64()?,
+                measurement["scale"].as_u64()?,
+                measurement["clamped"].as_bool()?
+            ));
+        }
+        return Some(format!(
+            "Pixel difference: {:.2}%; rebuilt image resampled: {}; returned regions: {}.",
+            measurement["overall_difference_pct"].as_f64()?,
+            measurement["scaled"].as_bool()?,
+            measurement["worst_regions"].as_array()?.len()
+        ));
+    }
     let image = &value["conversion"]["image"];
     let (width, height, encoding) = match value["engine"].as_str()? {
         "fileforge-image-transcode" => (

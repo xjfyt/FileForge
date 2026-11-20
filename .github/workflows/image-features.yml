@@ -109,7 +109,7 @@ jobs:
           cargo test -p fileforge-cli --locked --target "$TARGET" "${feature_args[@]}" \
             --test png_discovery --test jpeg_discovery --test webp_discovery \
             --test png_processing --test jpeg_processing --test webp_processing --test mcp \
-            --test transcode_resize --test image_target_size
+            --test transcode_resize --test image_target_size --test image_measurement
           if [[ "$FEATURES" == *fileforge-cli/mcp* ]]; then
             cargo test -p fileforge-mcp -p fileforge-cli --lib --locked --target "$TARGET" "${feature_args[@]}"
           fi

@@ -54,8 +54,8 @@
 | RTF | 正文与常见 CJK 代码页 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 DOCX |
 | 微信桌面聊天导出 ZIP | 显式 `wechat-export` 读取三种已知 TXT 文件名，支持 UTF-8 和 GB18030 | 无 convert 路线 | 只读 JSON，媒体载荷不解析。见[聊天导出合同](wechat-export.md) |
 | EPUB | 按 OPF spine 顺序的正文 | 无 convert 路线 | 没有已接入渲染/reformat 路线 |
-| PNG / JPEG / WebP | 可选 `image info`；`inspect` 只探测 | 使用独立 `image transcode`，不走 convert | 原生图片模块，不需要 Office 引擎；native WebP 是独立 feature |
-| GIF | 签名探测 | 无 | 无动画处理/转码路线 |
+| PNG / JPEG / WebP | 可选 `image info`、`image pixel-diff`、`image dominant-colors`、`image measure-crop`；`inspect` 只探测 | 使用独立 `image transcode`，不走 convert | 原生图片模块，不需要 Office 引擎；图像测量限每源 4,194,304 像素，native WebP 是独立 feature |
+| GIF / BMP | 可选 `image pixel-diff`、`image dominant-colors`、`image measure-crop`。GIF 用逻辑画布首帧并返回帧回执，`inspect` 可探测 GIF 签名 | 无 | 有界像素测量，热图及裁剪发布 PNG |
 | ZIP / GZIP | 有限容器或签名探测 | 无 | 无通用解包、压缩或格式转换 |
 
 存储内容读取不需要外部进程或网络；只有显式 `render` / `reformat` 调用配置的本地引擎。`document` 自动按内容路由，`extract` 显式指定格式；CSV/TSV 的行列不能由统一 document 自动推断。

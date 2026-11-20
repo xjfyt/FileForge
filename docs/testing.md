@@ -25,6 +25,8 @@ python3 scripts/check_docs.py
 
 双仓适配可使用 [CLI v1 共享夹具与向量](../contracts/cli-consumer-v1/README.md)。`consumer_contract` 运行实际 CLI，检验可稳定消费的字段、退出码和原件/产物约束。Linux 发布专项使用支持原子发布的文件系统。最低系统验收设置 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1`，避免将平台不支持误判为通过。
 
+`cargo test --locked -p fileforge-cli --features image-processing --test image_measurement` 验证位图测量。BMP/GIF 用合成输入校验首帧合成色、来源摘要、尺寸拒绝及裁剪产物像素。默认构建只检查能力发现，图片 feature CI 同时运行启用构建。
+
 PPTX 演讲者备注、出错回指和选页范围可用 `cargo test --locked -p fileforge-cli --test pptx notes_` 回归。
 
 PDF 分页 Markdown 和框线表格可用 `cargo test --locked -p fileforge-cli --test pdf` 回归。真实文件的本机工具对照及复测方式见 [PDF 性能与效果对照](pdf-benchmark-20261112.md)。

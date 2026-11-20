@@ -29,6 +29,8 @@ pub mod text_window;
 pub use hash::{check_expected_sha256, sha256_bytes, validate_expected_sha256};
 pub mod html;
 #[cfg(feature = "image-processing")]
+pub mod image_measurement;
+#[cfg(feature = "image-processing")]
 pub mod image_processing;
 #[cfg(feature = "image-processing")]
 pub mod image_target_size;
@@ -85,6 +87,8 @@ pub enum Format {
     Png,
     Jpeg,
     Gif,
+    /// Explicit BMP measurement input. Prefix detection does not guess BMP.
+    Bmp,
     Webp,
     Pdf,
     Zip,
@@ -113,6 +117,7 @@ impl Format {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Gif => "gif",
+            Self::Bmp => "bmp",
             Self::Webp => "webp",
             Self::Pdf => "pdf",
             Self::Zip => "zip",

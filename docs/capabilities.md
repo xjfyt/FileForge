@@ -32,6 +32,7 @@
 | 可编辑文档格式转换 | `reformat` | 明确配置 LibreOffice/Pandoc；下表 15 条路线 |
 | 文档内原图导出 | `extract-image` | 一次导出选中的原始 PNG/有限 baseline JPEG；DOCX 仅正文 inline 子集 |
 | 已有图片处理 | `image` | 可选 feature：PNG 操作及 PNG/JPEG/WebP 转码、缩放、裁剪、旋转/翻转等 |
+| 位图像素差、主色与测量裁剪 | `image pixel-diff` / `image dominant-colors` / `image measure-crop` | 可选 `image-processing`。PNG/JPEG/WebP/BMP/GIF 首帧有界像素测量，返回输入摘要，可发布 PNG 热图或裁剪。见[图像测量合同](image-measurement.md) |
 | 确定性转换产物核对 | `verify` | 重新生成受支持的 `convert` 结果并逐字节比较已有产物；不比较任意等价文档 |
 | 转换前校验 | `plan` | 显式 text/CSV/TSV 的 10 条受限路线；不产生内容或文件，不规划所有其他命令 |
 | 能力与格式发现 | `capabilities` / `formats` | 当前构建的能力、路由、feature、限制；不是已安装外部引擎的探测 |
@@ -148,6 +149,7 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 | 将整页文档变成图片 | `render` | 上述外部引擎路线，一次可以导出全部页面 |
 | 获取 DOCX/PPTX 内已存在的图片 | `extract-image --format docx\|pptx --picture N` | 导出一个原始图片部件，只有结构检查，不应用裁剪/旋转/遮挡；DOCX 仅正文 inline 子集，浮动 anchor 不支持 |
 | 处理已经存在的位图 | `image` | 需 `image-processing`；不接受 PPTX、PDF 等文档作为输入 |
+| 比较、测色、裁剪归一化位图 | `image pixel-diff` / `image dominant-colors` / `image measure-crop` | 需 `image-processing`。默认同尺寸比较，显式对齐或 MiWork 比较配置可缩放重建图。BMP/GIF 仅准入三个测量命令，GIF 回执标明仅使用首帧。测量裁剪可按指定倍数发布详情 PNG |
 
 `image` 提供 PNG 的 info/reencode/optimize/rotate/crop/resize；PNG/JPEG/WebP 的 info/transcode 可做受限互转，同格式转码也支持。transcode 可组合 EXIF 朝向、裁剪、四分之一旋转、翻转及缩放，透明转 JPEG 必须明确背景；不默认放大。PNG optimize 为保持样本/元数据的无损优化且不会变大，JPEG 再编码有损。WebP 默认纯 Rust 无损编码，原生有损/无损模式需 `native-webp`。
 
@@ -158,7 +160,7 @@ JPEG 与原生有损 WebP 可使用 `--target-bytes` 做有限质量采样，无
 | 构建 | 新增能力 | 不应误读为 |
 | --- | --- | --- |
 | 默认 `cargo build --locked -p fileforge-cli` | 读取、结构、转换、核对、渲染/重排接口、原图导出、文本窗口/搜索 | 渲染引擎已安装 |
-| `--features image-processing` | PNG/JPEG/WebP 图片处理 | 文档页图必须开启此 feature |
+| `--features image-processing` | PNG/JPEG/WebP 图片处理及 BMP/GIF 首帧像素测量 | 文档页图必须开启此 feature |
 | `--features native-webp` | 隐含 image-processing，增加 libwebp 原生编码 | 全格式任意互转或硬资源隔离 |
 | `--features mcp` | `serve mcp` 十个只读工具 | CLI 所有命令均已暴露到 MCP |
 

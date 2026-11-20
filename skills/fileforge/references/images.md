@@ -25,6 +25,10 @@ Use `target/debug/fileforge` for those builds. Default builds enable neither fea
 
 Use explicit formats, relative input paths under an authorized `--root`, an existing trusted output directory on a supported filesystem, and a fresh single-leaf output name with the target extension. Never overwrite the source. Capture JSON stdout and stderr separately. Inspect diagnostics, losses and the publication receipt even on failure; unknown publication or interrupted stdout requires read-only reconciliation before any retry. See [publication rules](limits-and-output.md#publication-and-retries). Binary image output is file-only, never raw stdout or inline JSON.
 
+## Pixel measurement
+
+Check `image_measurement.available` and `source_formats` before using `pixel-diff`, `dominant-colors` or `measure-crop` with explicit `--format png|jpeg|webp|bmp|gif`. GIF is measured on its logical canvas using the first frame only. An uncovered or transparent pixel is composited to white. The GIF source receipt identifies the single-frame selection. The three measurement commands share bounded admission, and publish heatmaps and measured crops only as PNG. BMP/GIF admission applies to measurement; the `image transcode` and `image info` format lists retain their own contracts. See [pixel measurement](../../../docs/image-measurement.md).
+
 ## Choose image settings by scenario
 
 Start with the requested goal: exact samples, smaller bytes, a required format/size, or an explicitly acceptable visual loss. Confirm format compatibility, transparency and metadata requirements before comparing candidates. A request to make a file smaller is not permission to flatten alpha, discard metadata, resize/crop, or introduce unspecified loss. Keep candidates separate and always encode from the same original input, not from an already degraded candidate.

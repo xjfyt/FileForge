@@ -138,6 +138,7 @@ PPTX→HTML 中的 `[Picture N: image content not extracted]` 是固定缺失标
 
 `image` 子命令（需 `image-processing` feature）只处理**已经存在的位图文件**的
 info/transcode/resize/crop/rotate/reencode/optimize，不接受文档作为输入。
+`image pixel-diff`、`image dominant-colors` 与 `image measure-crop` 提供 PNG/JPEG/WebP/BMP/GIF 首帧的归一化像素测量、源摘要、可选差异热图和裁剪 PNG。使用 `--comparison-profile miwork` 可显式选择 MiWork 式的比较尺寸对齐，裁剪回执包含实际应用的区间和缩放。见[图像测量合同](image-measurement.md)。
 
 ### 微信桌面导出 ZIP
 
@@ -175,6 +176,7 @@ CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明�
 | CSV / TSV / 纯 UTF-8 文本 | 支持，需显式指定格式 |
 | Markdown | 只按 UTF-8 纯文本读取，不解析 Markdown 语义 |
 | PNG / JPEG / WebP | 仅 `image` 子命令处理已有位图（需 feature） |
+| BMP / GIF | `image` 的三个测量命令接受 BMP 和 GIF 首帧（需 feature） |
 | PDF | 提取文本层（页级文本、页数、`pdf_type`、`needs_ocr`） |
 | 旧 `.doc` / `.xls` / `.ppt`（OLE2） | 支持存储文本/单元格/幻灯片文本；无版式、样式、宏、OLE 对象 |
 | ODT / ODS / ODP | 支持 `content.xml` 正文；无版式、样式、公式求值、绘图 |

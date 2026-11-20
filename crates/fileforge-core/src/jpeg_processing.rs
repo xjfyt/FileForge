@@ -389,6 +389,26 @@ fn decode(input: &[u8], w: u32, h: u32) -> Result<png::Pixels, Error> {
         bytes,
     })
 }
+fn decode_srgb(
+    input: &[u8],
+    width: u32,
+    height: u32,
+    orientation: u8,
+    profile: Option<&moxcms::ColorProfile>,
+) -> Result<png::Pixels, Error> {
+    let mut pixels = decode(input, width, height)?;
+    if let Some(profile) = profile {
+        color::convert(&mut pixels, profile)?;
+    }
+    orient(pixels, orientation)
+}
+
+pub(crate) fn decode_for_measurement(input: &[u8]) -> Result<png::Pixels, Error> {
+    let (width, height, _, orientation, profile, _) = admit_color(input)?;
+    png::dimensions(width, height)?;
+    decode_srgb(input, width, height, orientation, profile.as_ref())
+}
+
 pub fn info_jpeg(policy: &Policy, path: &Path) -> Result<Info, Error> {
     let input = png::read_png(policy, path)?;
     let (w, h, jfif, orientation, profile, _) = admit_color(&input)?;
@@ -582,12 +602,11 @@ fn process_bytes_geometry(
                 j[9] = j[11];
                 j[10..12].copy_from_slice(&x);
             }
-            let mut decoded = decode(input, w, h)?;
-            if let Some(profile) = profile {
-                color::convert(&mut decoded, &profile)?;
-                icc_converted_to_srgb = true;
-            }
-            (orient(decoded, orientation)?, Some(j))
+            icc_converted_to_srgb = profile.is_some();
+            (
+                decode_srgb(input, w, h, orientation, profile.as_ref())?,
+                Some(j),
+            )
         }
     };
     // PNG subset cannot represent physical density/aspect metadata. Do not silently discard it.

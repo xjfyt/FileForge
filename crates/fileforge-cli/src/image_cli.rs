@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand, ValueEnum};
 use fileforge_core::{
-    image_processing as png, image_target_size as target_size, jpeg_processing as jpeg,
-    webp_processing as webp, Policy,
+    image_measurement as measure, image_processing as png, image_target_size as target_size,
+    jpeg_processing as jpeg, webp_processing as webp, Policy,
 };
 use serde_json::json;
 use std::{io, path::PathBuf, time::Instant};
@@ -22,10 +22,45 @@ impl Format {
     }
 }
 #[derive(Clone, Copy, ValueEnum)]
+pub(super) enum MeasurementFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Bmp,
+    Gif,
+}
+
+impl MeasurementFormat {
+    fn core(self) -> measure::SourceFormat {
+        match self {
+            Self::Png => measure::SourceFormat::Png,
+            Self::Jpeg => measure::SourceFormat::Jpeg,
+            Self::Webp => measure::SourceFormat::Webp,
+            Self::Bmp => measure::SourceFormat::Bmp,
+            Self::Gif => measure::SourceFormat::Gif,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(super) struct MeasurementInput {
+    input: PathBuf,
+    /// Explicit pixel input format. GIF measurements use the first frame.
+    #[arg(long, value_enum)]
+    format: MeasurementFormat,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 pub(super) enum Sampling {
     S444,
     S420,
 }
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum ComparisonProfile {
+    Miwork,
+}
+
 fn crop_rectangle(s: &str) -> Result<[u32; 4], String> {
     let values = s
         .split(',')
@@ -49,6 +84,30 @@ fn background(s: &str) -> Result<[u8; 3], String> {
     }
     Ok(rgb)
 }
+fn measurement_region(s: &str) -> Result<measure::Region, String> {
+    let values: Vec<_> = s
+        .split(',')
+        .map(|value| value.trim().parse::<u32>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| "Expected x1,y1,x2,y2 as unsigned integers")?;
+    let [x1, y1, x2, y2] = values[..] else {
+        return Err("Expected x1,y1,x2,y2".into());
+    };
+    Ok(measure::Region { x1, y1, x2, y2 })
+}
+
+fn measured_crop_region(s: &str) -> Result<measure::CropRegion, String> {
+    let values: Vec<_> = s
+        .split(',')
+        .map(|value| value.trim().parse::<i64>())
+        .collect::<Result<_, _>>()
+        .map_err(|_| "Expected x1,y1,x2,y2 as integers")?;
+    let [x1, y1, x2, y2] = values[..] else {
+        return Err("Expected x1,y1,x2,y2".into());
+    };
+    Ok(measure::CropRegion { x1, y1, x2, y2 })
+}
+
 #[derive(Args)]
 pub(super) struct Input {
     input: PathBuf,
@@ -135,6 +194,54 @@ pub(super) enum Command {
         #[command(flatten)]
         input: Input,
     },
+    /// Compare normalized PNG/JPEG/WebP/BMP/first-frame GIF pixels, with an optional PNG heatmap.
+    PixelDiff {
+        #[command(flatten)]
+        input: MeasurementInput,
+        rebuilt: PathBuf,
+        #[arg(long, value_enum)]
+        rebuilt_format: MeasurementFormat,
+        /// Requested grid along each axis, reduced for images smaller than the grid.
+        #[arg(long, default_value_t = 8, value_parser=clap::value_parser!(u32).range(1..=measure::MAX_GRID as i64))]
+        grid: u32,
+        #[arg(long, default_value_t = 6, value_parser=clap::value_parser!(u32).range(1..=measure::MAX_RESULTS as i64))]
+        top: u32,
+        /// Allow resizing the rebuilt image to the original dimensions with a triangle filter.
+        #[arg(long)]
+        resize_rebuilt: bool,
+        /// MiWork automatically triangle-resizes a mismatched rebuilt image. Grid and top can be overridden.
+        #[arg(long, value_enum)]
+        comparison_profile: Option<ComparisonProfile>,
+        /// Trusted directory for the optional heatmap.
+        #[arg(long, requires = "output")]
+        output_root: Option<PathBuf>,
+        /// Single .png filename for the optional heatmap.
+        #[arg(long, requires = "output_root")]
+        output: Option<PathBuf>,
+    },
+    /// Count and cluster normalized PNG/JPEG/WebP/BMP/first-frame GIF colors in a region.
+    DominantColors {
+        #[command(flatten)]
+        input: MeasurementInput,
+        /// Optional zero-based half-open rectangle x1,y1,x2,y2 in oriented pixels.
+        #[arg(long, value_parser = measurement_region)]
+        region: Option<measure::Region>,
+        #[arg(long, default_value_t = 5, value_parser=clap::value_parser!(u32).range(1..=measure::MAX_RESULTS as i64))]
+        top: u32,
+    },
+    /// Crop normalized PNG/JPEG/WebP/BMP/first-frame GIF pixels to PNG.
+    MeasureCrop {
+        #[command(flatten)]
+        input: MeasurementInput,
+        #[command(flatten)]
+        output: Output,
+        /// Zero-based half-open rectangle x1,y1,x2,y2 in oriented pixels. Partly outside rectangles are clipped.
+        #[arg(long, value_parser = measured_crop_region, allow_hyphen_values = true)]
+        region: measure::CropRegion,
+        /// Integer scale from 1 to 8 within the existing output budgets.
+        #[arg(long, default_value_t = 1, value_parser=clap::value_parser!(u32).range(1..=measure::MAX_CROP_SCALE as i64))]
+        scale: u32,
+    },
     /// Exact expanded PNG pixels; grayscale/palette may become RGB/RGBA. Not guaranteed smaller or privacy scrubbed.
     Reencode {
         #[command(flatten)]
@@ -205,8 +312,185 @@ fn error(error: fileforge_core::Error, as_json: bool) -> io::Result<u8> {
     }
     Ok(error.exit_code)
 }
+fn emit_measurement(
+    report: &fileforge_core::Report,
+    metadata: serde_json::Value,
+    as_json: bool,
+    summary: &str,
+) -> io::Result<u8> {
+    let mut value = serde_json::to_value(report).map_err(io::Error::other)?;
+    value["conversion"] = metadata;
+    super::emit(&value, as_json, summary)?;
+    Ok(report.exit_code)
+}
+
 pub(super) fn run(command: Command, policy: &Policy, as_json: bool) -> io::Result<u8> {
     let (input, output, operation, name) = match command {
+        Command::PixelDiff {
+            input,
+            rebuilt,
+            rebuilt_format,
+            grid,
+            top,
+            resize_rebuilt,
+            comparison_profile,
+            output_root,
+            output,
+        } => {
+            let output = output_root.zip(output);
+            if output.as_ref().is_some_and(|(_, path)| {
+                !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            }) {
+                return error(
+                    fileforge_core::Error {
+                        code: "invalid_arguments",
+                        message: "Heatmap output requires a .png filename".into(),
+                        exit_code: 2,
+                    },
+                    as_json,
+                );
+            }
+            let start = Instant::now();
+            let difference = match measure::pixel_diff(
+                policy,
+                measure::Source {
+                    path: &input.input,
+                    format: input.format.core(),
+                },
+                measure::Source {
+                    path: &rebuilt,
+                    format: rebuilt_format.core(),
+                },
+                measure::DiffOptions {
+                    grid,
+                    top,
+                    resize_rebuilt: resize_rebuilt
+                        || matches!(comparison_profile, Some(ComparisonProfile::Miwork)),
+                    include_heatmap: output.is_some(),
+                },
+            ) {
+                Ok(difference) => difference,
+                Err(e) => return error(e, as_json),
+            };
+            let mut report = measure::report(
+                &input.input,
+                &difference.original,
+                start.elapsed().as_millis(),
+            );
+            if difference.scaled {
+                report.losses.push(fileforge_core::Diagnostic {
+                    code: "rebuilt_image_resampled".into(),
+                    message: "The rebuilt image was resized for comparison; its source pixels were resampled".into(),
+                });
+            }
+            let mut metadata = json!({"operation":"pixel_diff", "measurement":difference});
+            if matches!(comparison_profile, Some(ComparisonProfile::Miwork)) {
+                metadata["comparison_profile"] = json!("miwork");
+            }
+            let summary = format!(
+                "Pixel difference: {:.2}%; rebuilt image resampled: {}; returned regions: {}.",
+                difference.overall_difference_pct,
+                difference.scaled,
+                difference.worst_regions.len()
+            );
+            if let Some((root, path)) = output {
+                report.requested_target = Some("png".into());
+                return super::file_output::bytes_to_file(
+                    report,
+                    difference.heatmap.as_deref(),
+                    metadata,
+                    &root,
+                    &path,
+                    png::MAX_OUTPUT_BYTES,
+                    192 * 1024,
+                )?
+                .emit(as_json);
+            }
+            return emit_measurement(&report, metadata, as_json, &summary);
+        }
+        Command::DominantColors { input, region, top } => {
+            let start = Instant::now();
+            let colors = match measure::dominant_colors(
+                policy,
+                measure::Source {
+                    path: &input.input,
+                    format: input.format.core(),
+                },
+                region,
+                top,
+            ) {
+                Ok(colors) => colors,
+                Err(e) => return error(e, as_json),
+            };
+            let report = measure::report(&input.input, &colors.image, start.elapsed().as_millis());
+            let summary = colors
+                .colors
+                .iter()
+                .map(|color| format!("{}  {:.2}%", color.hex, color.percentage))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return emit_measurement(
+                &report,
+                json!({"operation":"dominant_colors", "measurement":colors}),
+                as_json,
+                &summary,
+            );
+        }
+        Command::MeasureCrop {
+            input,
+            output,
+            region,
+            scale,
+        } => {
+            if !output
+                .output
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            {
+                return error(
+                    fileforge_core::Error {
+                        code: "invalid_arguments",
+                        message: "Measured crop output requires a .png filename".into(),
+                        exit_code: 2,
+                    },
+                    as_json,
+                );
+            }
+            let start = Instant::now();
+            let cropped = match measure::measure_crop(
+                policy,
+                measure::Source {
+                    path: &input.input,
+                    format: input.format.core(),
+                },
+                region,
+                scale,
+            ) {
+                Ok(cropped) => cropped,
+                Err(e) => return error(e, as_json),
+            };
+            let mut report =
+                measure::report(&input.input, &cropped.image, start.elapsed().as_millis());
+            report.requested_target = Some("png".into());
+            if scale > 1 {
+                report.losses.push(fileforge_core::Diagnostic {
+                    code: "crop_image_resampled".into(),
+                    message: "Triangle upscaling resampled the cropped pixels".into(),
+                });
+            }
+            return super::file_output::bytes_to_file(
+                report,
+                Some(&cropped.png),
+                json!({"operation":"measure_crop", "measurement":cropped}),
+                &output.output_root,
+                &output.output,
+                png::MAX_OUTPUT_BYTES,
+                64 * 1024,
+            )?
+            .emit(as_json);
+        }
         Command::Transcode {
             input,
             output,

@@ -296,7 +296,7 @@ struct ExtractArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Bounded PNG/JPEG/WebP info/transcode with resize/crop/rotate/flip; PNG-only editing.
+    /// Optional bitmap geometry, optimization and pixel measurement.
     ///
     /// Requires image-processing; native WebP encoding additionally requires native-webp.
     #[cfg(feature = "image-processing")]
@@ -941,6 +941,24 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         "max_messages":fileforge_core::wechat_export::MAX_MESSAGES,
         "max_report_bytes":fileforge_core::wechat_export::MAX_REPORT_BYTES,
         "content_coverage":"named_transcripts_only", "writes_files":false, "mcp":false
+    });
+    value["image_measurement"] = json!({
+        "available":cfg!(feature="image-processing"), "feature":"image-processing",
+        "commands":["image pixel-diff","image dominant-colors","image measure-crop"],
+        "source_formats":["png","jpeg","webp","bmp","gif"], "explicit_source_formats_required":true,
+        "gif":{"frame_selection":"first_frame_only","frames_decoded":1,"coverage":"in_canvas_first_image_frame"},
+        "max_side":4096, "max_pixels_per_source":4194304, "max_input_bytes_per_source":8388608,
+        "policy_max_bytes_also_applies":true, "max_grid_per_axis":32, "max_results":1024,
+        "max_resampling_intermediate_pixels":4194304,
+        "rgb_basis":"srgb_reference_composite_on_white_in_sample_space",
+        "pixel_difference":"floor_mean_absolute_rgb_delta_normalized_by_255",
+        "dimension_alignment":"explicit_resize_rebuilt_triangle",
+        "pixel_diff_defaults":{"grid":8,"top":6}, "dominant_colors_defaults":{"top":5},
+        "miwork_comparison":{"flag":"--comparison-profile","value":"miwork","dimension_alignment":"auto_resize_mismatched_rebuilt_triangle"},
+        "measured_crop":{"region_flag":"--region","signed_coordinates":true,"partly_out_of_bounds":"clip","empty_intersection":"reject","scale_range":[1,8],"default_scale":1,"upscale_filter":"triangle","max_output_side":4096,"max_output_pixels":4194304,"max_output_bytes":8388608,"publication":"atomic_no_replace_png"},
+        "region_coordinates":"zero_based_half_open_oriented_pixels",
+        "source_sha256":true, "optional_heatmap":"atomic_no_replace_png",
+        "mcp":false, "hard_memory_or_time_bound":false
     });
     value["image_transcode_geometry"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","crop":"--crop x,y,width,height (EXIF-oriented visual pixels)","rotate":[90,180,270],"flip":["horizontal","vertical"],"order":["icc_to_srgb","exif_orientation","crop","rotate_clockwise","flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"target_bytes_compatible":false,"max_geometry_pixels":4194304,"max_geometry_side":4096,"retained_samples_exact":true,"hidden_rgb_preserved":true,"no_overwrite":true,"hard_memory_or_time_bound":false});
     value["image_transcode_resize"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","required_pair":["--max-width","--max-height"],"algorithm_flag":"--resize-algorithm","algorithms":["lanczos3","nearest"],"default_algorithm":"lanczos3","source_formats":["png","jpeg","webp"],"target_formats":["png","jpeg","webp"],"max_output_pixels":4194304,"max_output_side":4096,"max_output_bytes":8388608,"source_admission_unchanged":true,"allow_upscale":false,"fit":"inside_box_floor_minimum_one_pixel","order":["source_admission","icc_to_srgb","exif_orientation","optional_crop_rotate_flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"lossless_resampling":false,"hard_memory_or_time_bound":false});

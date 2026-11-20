@@ -19,7 +19,7 @@ zune-jpeg = { version = "=0.5.15", optional = true, default-features = false, fe
 jpeg-encoder = { version = "=0.7.1", optional = true }
 oxipng = { version = "=10.2.1", optional = true, default-features = false }
 png = { version = "=0.18.1", optional = true }
-image = { version = "=0.25.8", optional = true, default-features = false, features = ["png"] }
+image = { version = "=0.25.8", optional = true, default-features = false, features = ["bmp", "gif", "png"] }
 serde.workspace = true
 serde_json.workspace = true
 libc.workspace = true
