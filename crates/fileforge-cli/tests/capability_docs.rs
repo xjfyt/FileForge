@@ -180,6 +180,38 @@ fn agent_document_routes_have_capability_and_help_entries() {
     assert!(GUIDE.contains("engine-preflight"));
     assert_eq!(caps["office_inventory"]["command"], "office-inventory");
     assert!(GUIDE.contains("office-inventory"));
+    assert_eq!(
+        caps["office_inventory"]["xlsx_defined_names"]["flag"],
+        "--include-defined-names"
+    );
+    assert_eq!(
+        caps["office_inventory"]["xlsx_defined_names"]["default"],
+        false
+    );
+    assert!(GUIDE.contains("--include-defined-names"));
+    assert_eq!(
+        caps["xlsx_named_range"]["command"],
+        "extract --format xlsx --name"
+    );
+    assert!(GUIDE.contains("extract --format xlsx --name"));
+    assert_eq!(caps["xlsx_named_range"]["source_sha256"], true);
+    assert_eq!(
+        caps["xlsx_named_range"]["cell_pagination"]["max_cells"],
+        2000
+    );
+    assert_eq!(
+        caps["xlsx_named_range"]["cell_pagination"]["scope"],
+        "selected_sparse_cells"
+    );
+    assert_eq!(
+        caps["xlsx_named_range"]["cell_pagination"]["output_only"],
+        true
+    );
+    assert!(GUIDE.contains("--max-cells"));
+    assert_eq!(
+        caps["xlsx_named_range"]["expected_source_sha256_flag"],
+        "--expect-sha256"
+    );
     assert_eq!(caps["rendering"]["max_source_pdf_pages"], 5000);
     assert_eq!(caps["rendering"]["max_selected_pages"], 256);
 }

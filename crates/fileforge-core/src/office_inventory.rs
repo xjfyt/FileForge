@@ -71,6 +71,9 @@ pub struct Inventory {
     pub unit_count: usize,
     #[serde(flatten)]
     pub entries: Entries,
+    /// Present only for an explicit XLSX defined-name inventory request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defined_names: Option<Vec<xlsx::DefinedName>>,
     pub coverage: &'static str,
     pub checked_payloads: usize,
     pub decoded_payload_bytes: usize,
@@ -189,6 +192,7 @@ fn inspect_reader<R: Read + Seek>(
     input: R,
     size: u64,
     source: Source,
+    include_defined_names: bool,
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
     report: &mut Report,
@@ -298,11 +302,15 @@ fn inspect_reader<R: Read + Seek>(
             ("xlsx", "sheet", sheets.len(), Entries::Workbook { sheets })
         }
     };
+    let defined_names = include_defined_names
+        .then(|| xlsx::defined_names(&root, unit_count))
+        .transpose()?;
     Ok(Inventory {
         format,
         unit_kind,
         unit_count,
         entries,
+        defined_names,
         coverage: "directory_and_selected_payloads",
         checked_payloads: package.checked,
         decoded_payload_bytes: package.decoded,
@@ -312,6 +320,20 @@ fn inspect_reader<R: Read + Seek>(
 
 /// Inventory an admitted input using one handle and bounded, selective package reads.
 pub fn inspect(policy: &Policy, path: &Path, source: Source) -> InventoryReport {
+    inspect_impl(policy, path, source, false)
+}
+
+/// Inventory XLSX sheets and explicitly return stored defined-name metadata.
+pub fn inspect_xlsx_with_defined_names(policy: &Policy, path: &Path) -> InventoryReport {
+    inspect_impl(policy, path, Source::Xlsx, true)
+}
+
+fn inspect_impl(
+    policy: &Policy,
+    path: &Path,
+    source: Source,
+    include_defined_names: bool,
+) -> InventoryReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-office-inventory";
@@ -324,12 +346,24 @@ pub fn inspect(policy: &Policy, path: &Path, source: Source) -> InventoryReport 
         if size > policy.max_bytes.min(MAX_COMPAT_INPUT_BYTES) {
             return Err(budget());
         }
-        let value = inspect_reader(file, size, source, compat, &mut log, &mut report)?;
+        let value = inspect_reader(
+            file,
+            size,
+            source,
+            include_defined_names,
+            compat,
+            &mut log,
+            &mut report,
+        )?;
         Ok(value)
     })();
     let office_inventory = match result {
         Ok(value) => {
-            report.fidelity = "stored_office_directory_only";
+            report.fidelity = if include_defined_names {
+                "stored_office_directory_and_defined_names"
+            } else {
+                "stored_office_directory_only"
+            };
             report.input.evidence = Some("office_directory_and_selected_zip_payloads");
             report.notices.push(Diagnostic {
                 code: "office_inventory_scope".into(),

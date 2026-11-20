@@ -124,6 +124,7 @@ fn inventory_preserves_workbook_order_and_skips_worksheet_payloads() {
         .1
         .replace("</Types>", &(content_types + "</Types>"));
     parts[2].1 = parts[2].1.replace("<sheets>", r#"<sheets><sheet name="分析" sheetId="9" r:id="r3" state="veryHidden"/><sheet name="Summary &amp; totals" sheetId="4" r:id="r2"/>"#);
+    parts[2].1 = parts[2].1.replace("</workbook>", r#"<definedNames><definedName name="金额">'Summary &amp; totals'!$A$1</definedName><definedName name="金额" localSheetId="0" hidden="1">[Other.xlsx]Data!$B$1</definedName><definedName name="_xlnm.Print_Area" localSheetId="2" hidden="false">'雪'!$A$1:$B$3</definedName></definedNames></workbook>"#);
     parts[3].1 = parts[3]
         .1
         .replace("</Relationships>", &(relations + "</Relationships>"));
@@ -156,6 +157,37 @@ fn inventory_preserves_workbook_order_and_skips_worksheet_payloads() {
         ])
     );
     assert!(!value.to_string().contains("UNREAD_CELL"));
+    assert!(inventory.get("defined_names").is_none());
+    let named = run(
+        dir.path(),
+        &[
+            "office-inventory",
+            "book.xlsx",
+            "--format",
+            "xlsx",
+            "--include-defined-names",
+        ],
+    );
+    assert!(
+        named.status.success(),
+        "{}",
+        String::from_utf8_lossy(&named.stdout)
+    );
+    let named = json(&named);
+    assert_eq!(
+        named["fidelity"],
+        "stored_office_directory_and_defined_names"
+    );
+    let inventory = &named["office_inventory"];
+    assert_eq!(inventory["checked_payloads"], 4);
+    assert_eq!(
+        inventory["defined_names"],
+        serde_json::json!([
+            {"name": "金额", "expression": "'Summary & totals'!$A$1", "local_sheet_index": null, "hidden": null},
+            {"name": "金额", "expression": "[Other.xlsx]Data!$B$1", "local_sheet_index": 1, "hidden": true},
+            {"name": "_xlnm.Print_Area", "expression": "'雪'!$A$1:$B$3", "local_sheet_index": 3, "hidden": false}
+        ])
+    );
     assert!(!run(
         dir.path(),
         &["--json", "extract", "book.xlsx", "--format", "xlsx"]
@@ -168,6 +200,64 @@ fn inventory_preserves_workbook_order_and_skips_worksheet_payloads() {
         .replace("worksheets/sheet3.xml", "../../outside.xml");
     std::fs::write(&path, archive(&parts)).unwrap();
     assert!(!run(dir.path(), &args).status.success());
+}
+
+#[test]
+fn defined_name_inventory_is_opt_in_and_rejects_malformed_or_over_budget_declarations() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("names.xlsx");
+    let explicit = [
+        "office-inventory",
+        "names.xlsx",
+        "--format",
+        "xlsx",
+        "--include-defined-names",
+    ];
+    std::fs::write(&source, archive(&fixture(""))).unwrap();
+    let empty = run(dir.path(), &explicit);
+    assert!(empty.status.success());
+    assert_eq!(
+        json(&empty)["office_inventory"]["defined_names"],
+        serde_json::json!([])
+    );
+
+    for (names, exit_code) in [
+        (r#"<definedNames><definedName name="Invalid" localSheetId="1">A1</definedName></definedNames>"#.to_owned(), 2),
+        (r#"<definedNames><definedName>A1</definedName></definedNames>"#.to_owned(), 2),
+        (r#"<definedNames><definedName name="Invalid" hidden="maybe">A1</definedName></definedNames>"#.to_owned(), 2),
+        (r#"<definedNames><definedName name="Invalid"><unexpected/></definedName></definedNames>"#.to_owned(), 2),
+        ("<definedNames/><definedNames/>".to_owned(), 2),
+        (format!("<definedNames>{}</definedNames>", r#"<definedName name="Repeated">A1</definedName>"#.repeat(513)), 4),
+        (format!(r#"<definedNames><definedName name="Big">{}</definedName></definedNames>"#, "a".repeat(16385)), 4),
+    ] {
+        let mut parts = fixture("");
+        parts[2].1 = parts[2].1.replace("</workbook>", &(names + "</workbook>"));
+        let bytes = archive(&parts);
+        std::fs::write(&source, &bytes).unwrap();
+        let output = run(dir.path(), &explicit);
+        let report = json(&output);
+        assert_eq!(output.status.code(), Some(exit_code), "{report}");
+        assert_eq!(report["office_inventory"], serde_json::Value::Null);
+        let old = run(dir.path(), &["--json", "office-inventory", "names.xlsx", "--format", "xlsx"]);
+        assert!(old.status.success());
+        assert!(json(&old)["office_inventory"].get("defined_names").is_none());
+        assert_eq!(std::fs::read(&source).unwrap(), bytes);
+    }
+    let incompatible = run(
+        dir.path(),
+        &[
+            "office-inventory",
+            "missing.pptx",
+            "--format",
+            "pptx",
+            "--include-defined-names",
+        ],
+    );
+    assert_eq!(incompatible.status.code(), Some(2));
+    assert_eq!(
+        json(&incompatible)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
 }
 
 #[test]
@@ -369,6 +459,10 @@ fn shared_and_array_formula_metadata_remains_visible_in_both_modes() {
         assert!(cells[1]["formula"].is_null());
         assert_eq!(cells[1]["formula_metadata"]["kind"], "shared_follower");
         assert_eq!(cells[1]["formula_metadata"]["anchor_column"], 1);
+        assert_eq!(
+            cells[1]["formula_metadata"]["anchor_precedes_follower"],
+            true
+        );
         assert_eq!(cells[1]["value"]["value"], "3");
         assert_eq!(cells[2]["formula_metadata"]["kind"], "array_anchor");
         assert!(cells[3]["formula"].is_null());
@@ -528,7 +622,12 @@ fn number_formats_preserve_declarations_without_computing_display_values() {
         };
         let metadata = &workbook["number_format_metadata"];
         assert_eq!(metadata["interpretation"], "declared_only_not_effective");
+        assert_eq!(metadata["declared_codes_preserved"], true);
         assert_eq!(metadata["custom_number_formats"][0]["code"], "\u{1b}0.00");
+        assert_eq!(
+            metadata["custom_number_formats"][0]["declared_code"],
+            "_x001B_0.00"
+        );
         assert_eq!(metadata["base_style_count"], 1);
         assert!(metadata["cell_formats"][0]["number_format_id"].is_null());
         assert!(metadata["cell_formats"][0]["apply_number_format"].is_null());
@@ -2502,4 +2601,494 @@ fn non_xml_cell_structure_fails_closed_in_hidden_and_unselected_data() {
             assert!(json(&out)["verification"].is_null());
         }
     }
+}
+
+fn write_named_ranges(root: &std::path::Path, names: &str) -> Vec<u8> {
+    let mut parts = fixture(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>8</v></c></row>"#);
+    parts[0].1 = parts[0].1.replace(
+        "</Types>",
+        &format!(
+            r#"<Override PartName="/xl/worksheets/sheet2.xml" ContentType="{SHEET_TYPE}"/></Types>"#
+        ),
+    );
+    parts[2].1 = parts[2].1.replace("</sheets></workbook>", &format!(r#"<sheet name="O&apos;Brien! Data" sheetId="19" r:id="r2"/></sheets><definedNames>{names}</definedNames></workbook>"#));
+    parts[3].1 = parts[3].1.replace("</Relationships>", &format!(r#"<Relationship Id="r2" Type="{OFFICE_REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#));
+    parts.push(("xl/worksheets/sheet2.xml".into(), format!(r#"<worksheet xmlns="{MAIN}"><sheetData><row r="1"><c r="A1"><v>11</v></c><c r="C1"><v>13</v></c></row><row r="2"><c r="B2"><v>22</v></c></row></sheetData></worksheet>"#)));
+    let bytes = archive(&parts);
+    std::fs::write(root.join("named.xlsx"), &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn named_range_uses_source_scope_and_applies_existing_sparse_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = write_named_ranges(
+        root.path(),
+        r#"<definedName name="Totals">雪!$B$1</definedName><definedName name="Totals" localSheetId="1">='O''Brien! Data'!$A$1:B$2</definedName><definedName name="Unique">'O''Brien! Data'!$B2</definedName>"#,
+    );
+    let query = |name, extra: &[&str]| {
+        let mut args = vec![
+            "--json",
+            "extract",
+            "named.xlsx",
+            "--format",
+            "xlsx",
+            "--name",
+            name,
+        ];
+        args.extend_from_slice(extra);
+        run(root.path(), &args)
+    };
+    let selected = query("Totals", &["--sheet-index", "2"]);
+    let report = json(&selected);
+    assert!(selected.status.success(), "{report}");
+    let selected = &report["workbook"];
+    assert_eq!(
+        selected["selection"]["defined_name"],
+        serde_json::json!({"requested_name": "Totals", "local_sheet_index": 2, "resolved_sheet_index": 2})
+    );
+    assert_eq!(
+        selected["selection"]["range"],
+        serde_json::json!({"start_row": 1, "start_column": 1, "end_row": 2, "end_column": 2})
+    );
+    assert_eq!(selected["sheets"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["sheets"][0]["name"], "O'Brien! Data");
+    assert_eq!(selected["sheets"][0]["cells"].as_array().unwrap().len(), 2);
+    assert_eq!(selected["sheets"][0]["cells"][0]["value"]["value"], "11");
+    assert_eq!(selected["sheets"][0]["cells"][1]["value"]["value"], "22");
+
+    let workbook_scoped = query("Totals", &["--sheet", "雪"]);
+    let report = json(&workbook_scoped);
+    assert!(workbook_scoped.status.success(), "{report}");
+    assert_eq!(
+        report["workbook"]["sheets"][0]["cells"][0]["value"]["value"],
+        "8"
+    );
+    assert_eq!(
+        report["workbook"]["selection"]["defined_name"]["local_sheet_index"],
+        serde_json::Value::Null
+    );
+
+    let unique = query("Unique", &[]);
+    let report = json(&unique);
+    assert!(unique.status.success(), "{report}");
+    assert_eq!(
+        report["workbook"]["sheets"][0]["cells"][0]["value"]["value"],
+        "22"
+    );
+    assert_eq!(
+        report["workbook"]["selection"]["defined_name"]["resolved_sheet_index"],
+        2
+    );
+
+    for (name, expected) in [
+        ("Totals", "xlsx_defined_name_ambiguous"),
+        ("totals", "xlsx_defined_name_not_found"),
+    ] {
+        let failure = query(name, &[]);
+        assert_eq!(failure.status.code(), Some(2));
+        let report = json(&failure);
+        assert_eq!(report["workbook"], serde_json::Value::Null);
+        assert_eq!(report["diagnostics"][0]["code"], expected);
+    }
+    let mut corrupt = bytes.clone();
+    let value_offset = corrupt
+        .windows(b"<v>8</v>".len())
+        .position(|segment| segment == b"<v>8</v>")
+        .unwrap();
+    corrupt[value_offset + 3] = b'9';
+    std::fs::write(root.path().join("named.xlsx"), corrupt).unwrap();
+    let invalid = query("Totals", &["--sheet-index", "2"]);
+    assert!(
+        !invalid.status.success(),
+        "unselected bad payload was ignored"
+    );
+    assert_eq!(json(&invalid)["workbook"], serde_json::Value::Null);
+    std::fs::write(root.path().join("named.xlsx"), &bytes).unwrap();
+
+    let legacy = run(
+        root.path(),
+        &[
+            "--json",
+            "extract",
+            "named.xlsx",
+            "--format",
+            "xlsx",
+            "--sheet",
+            "雪",
+            "--range",
+            "B1",
+        ],
+    );
+    assert!(legacy.status.success());
+    assert!(json(&legacy)["workbook"]["selection"]
+        .get("defined_name")
+        .is_none());
+    assert_eq!(
+        std::fs::read(root.path().join("named.xlsx")).unwrap(),
+        bytes
+    );
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn named_range_declines_dynamic_external_unions_and_ambiguous_scope() {
+    let root = tempfile::tempdir().unwrap();
+    let args = [
+        "--json",
+        "extract",
+        "named.xlsx",
+        "--format",
+        "xlsx",
+        "--name",
+        "Named",
+        "--sheet",
+        "雪",
+    ];
+    for expression in [
+        "OFFSET(雪!$A$1,0,0,2,2)",
+        "[Other.xlsx]雪!$A$1",
+        "'[Other.xlsx]雪'!$A$1",
+        "雪!$A$1,雪!$A$2",
+        "雪!$A:$C",
+        "雪!$B$1:$A$1",
+        "雪!$XFE$1",
+        "雪!A$$1",
+        "雪!A01",
+        "'O''Brien! Data'!A1",
+        "'O'Brien! Data'!A1",
+        "[Name]",
+        "1",
+        "Unknown!A1",
+    ] {
+        write_named_ranges(
+            root.path(),
+            &format!(r#"<definedName name="Named">{expression}</definedName>"#),
+        );
+        let output = run(root.path(), &args);
+        let report = json(&output);
+        assert_eq!(output.status.code(), Some(3), "{expression}: {report}");
+        assert_eq!(
+            report["diagnostics"][0]["code"], "xlsx_defined_name_unsupported",
+            "{expression}"
+        );
+        assert_eq!(report["workbook"], serde_json::Value::Null);
+    }
+    write_named_ranges(
+        root.path(),
+        r#"<definedName name="Named" localSheetId="0">雪!A1</definedName><definedName name="Named" localSheetId="0">雪!B1</definedName>"#,
+    );
+    let duplicate = run(root.path(), &args);
+    assert_eq!(duplicate.status.code(), Some(2));
+    assert_eq!(
+        json(&duplicate)["diagnostics"][0]["code"],
+        "xlsx_defined_name_ambiguous"
+    );
+
+    for extra in [
+        vec!["--format", "docx"],
+        vec!["--format", "xlsx", "--range", "A1"],
+    ] {
+        let mut args = vec!["--json", "extract", "absent", "--name", "Named"];
+        args.extend(extra);
+        let output = run(root.path(), &args);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(json(&output)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+}
+
+#[test]
+fn named_range_binds_the_same_bounded_bytes_before_the_zip_decoder() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("named.xlsx");
+    let bytes = write_named_ranges(
+        root.path(),
+        r#"<definedName name="Amount">雪!$B$1</definedName>"#,
+    );
+    let digest = fileforge_core::sha256_bytes(&bytes);
+    let base = [
+        "--json",
+        "extract",
+        "named.xlsx",
+        "--format",
+        "xlsx",
+        "--name",
+        "Amount",
+    ];
+    let checked = |expectation: &str| {
+        let mut args = base.to_vec();
+        args.extend(["--expect-sha256", expectation]);
+        run(root.path(), &args)
+    };
+    for output in [run(root.path(), &base), checked(&digest.to_uppercase())] {
+        let report = json(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["input"]["sha256"], digest);
+        assert_eq!(report["input"]["bytes_hashed"], bytes.len());
+        assert_eq!(report["input"]["size_bytes"], bytes.len());
+        assert_eq!(
+            report["workbook"]["selection"]["defined_name"]["requested_name"],
+            "Amount"
+        );
+        assert_eq!(
+            report["workbook"]["sheets"][0]["cells"][0]["value"]["value"],
+            "8"
+        );
+    }
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
+
+    let normal = run(
+        root.path(),
+        &["--json", "extract", "named.xlsx", "--format", "xlsx"],
+    );
+    assert!(normal.status.success());
+    let normal = json(&normal);
+    assert!(normal["input"].get("sha256").is_none());
+    assert!(normal["input"].get("bytes_hashed").is_none());
+    let non_named = run(
+        root.path(),
+        &[
+            "--json",
+            "extract",
+            "named.xlsx",
+            "--format",
+            "xlsx",
+            "--expect-sha256",
+            &digest,
+        ],
+    );
+    assert_eq!(non_named.status.code(), Some(2));
+    assert_eq!(
+        json(&non_named)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
+
+    // A revision mismatch must short-circuit before the ZIP parser even when
+    // the changed bytes cannot be opened as an OOXML package.
+    let changed = b"not an OOXML package";
+    std::fs::write(&source, changed).unwrap();
+    let failure = checked(&digest);
+    let report = json(&failure);
+    assert_eq!(failure.status.code(), Some(2), "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "document_source_changed");
+    assert_eq!(report["workbook"], serde_json::Value::Null);
+    assert!(report["input"].get("sha256").is_none());
+    assert_eq!(report["input"]["bytes_hashed"], changed.len());
+    let parse_failure = checked(&fileforge_core::sha256_bytes(changed));
+    assert_eq!(parse_failure.status.code(), Some(3));
+    assert_eq!(
+        json(&parse_failure)["diagnostics"][0]["code"],
+        "ooxml_container_mismatch"
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), changed);
+
+    std::fs::remove_file(&source).unwrap();
+    let invalid_argument = checked("malformed digest");
+    let report = json(&invalid_argument);
+    assert_eq!(invalid_argument.status.code(), Some(2));
+    assert_eq!(report["diagnostics"][0]["code"], "invalid_arguments");
+    assert_eq!(report["input"]["bytes_probed"], 0);
+}
+
+#[test]
+fn named_range_cell_pages_report_exact_sparse_counts_and_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = write_named_ranges(
+        root.path(),
+        r#"<definedName name="Ledger">'O''Brien! Data'!A1:C2</definedName>"#,
+    );
+    let digest = fileforge_core::sha256_bytes(&bytes);
+    let base = [
+        "--json",
+        "extract",
+        "named.xlsx",
+        "--format",
+        "xlsx",
+        "--name",
+        "Ledger",
+    ];
+    let full = run(root.path(), &base);
+    let full_report = json(&full);
+    assert!(full.status.success(), "{full_report}");
+    assert!(full_report["workbook"]["selection"]
+        .get("cell_page")
+        .is_none());
+    let selected = &full_report["workbook"]["sheets"][0]["cells"];
+    assert_eq!(selected.as_array().unwrap().len(), 3);
+
+    for offset in 0..=3 {
+        let offset_str = offset.to_string();
+        let mut args = base.to_vec();
+        args.extend(["--max-cells", "1", "--expect-sha256", &digest]);
+        if offset != 0 {
+            args.extend(["--cell-offset", &offset_str]);
+        }
+        let output = run(root.path(), &args);
+        let report = json(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["input"]["sha256"], digest);
+        let workbook = &report["workbook"];
+        let count = usize::from(offset < 3);
+        let end = offset + count;
+        assert_eq!(workbook["selection"]["source_cell_count"], 5);
+        assert_eq!(workbook["selection"]["source_sheet_count"], 2);
+        assert_eq!(workbook["selection"]["returned_sheet_count"], 1);
+        assert_eq!(workbook["selection"]["returned_cell_count"], count);
+        assert_eq!(
+            workbook["selection"]["cell_page"],
+            serde_json::json!({
+                "offset": offset, "max_cells": 1, "total_cells": 3, "returned_cells": count,
+                "next_offset": (end < 3).then_some(end), "complete": end == 3,
+            })
+        );
+        let only = &workbook["sheets"][0]["cells"];
+        assert_eq!(only.as_array().unwrap().len(), count);
+        if count == 1 {
+            assert_eq!(only[0], selected[offset]);
+        }
+    }
+    let mut out_of_range = base.to_vec();
+    out_of_range.extend(["--cell-offset", "4", "--max-cells", "1"]);
+    let error = run(root.path(), &out_of_range);
+    let report = json(&error);
+    assert_eq!(error.status.code(), Some(2));
+    assert_eq!(report["diagnostics"][0]["code"], "invalid_xlsx_selection");
+    assert_eq!(report["workbook"], serde_json::Value::Null);
+
+    let mut stale = base.to_vec();
+    stale.extend([
+        "--cell-offset",
+        "1",
+        "--max-cells",
+        "1",
+        "--expect-sha256",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+    ]);
+    let error = run(root.path(), &stale);
+    assert_eq!(error.status.code(), Some(2));
+    assert_eq!(
+        json(&error)["diagnostics"][0]["code"],
+        "document_source_changed"
+    );
+    assert_eq!(
+        std::fs::read(root.path().join("named.xlsx")).unwrap(),
+        bytes
+    );
+
+    for invalid in [
+        vec!["--cell-offset", "1"],
+        vec!["--max-cells", "0"],
+        vec!["--max-cells", "2001"],
+        vec!["--cell-offset", "100001", "--max-cells", "1"],
+    ] {
+        let mut args = base.to_vec();
+        args.extend(invalid);
+        let error = run(root.path(), &args);
+        assert_eq!(error.status.code(), Some(2));
+        assert_eq!(json(&error)["diagnostics"][0]["code"], "invalid_arguments");
+    }
+    let error = run(
+        root.path(),
+        &[
+            "--json",
+            "extract",
+            "absent",
+            "--format",
+            "xlsx",
+            "--max-cells",
+            "1",
+        ],
+    );
+    assert_eq!(error.status.code(), Some(2));
+    assert_eq!(json(&error)["diagnostics"][0]["code"], "invalid_arguments");
+
+    let mut corrupt = bytes;
+    let position = corrupt
+        .windows(b"<v>8</v>".len())
+        .position(|segment| segment == b"<v>8</v>")
+        .unwrap();
+    corrupt[position + 3] = b'9';
+    std::fs::write(root.path().join("named.xlsx"), &corrupt).unwrap();
+    let mut args = base.to_vec();
+    args.extend(["--max-cells", "1"]);
+    let error = run(root.path(), &args);
+    let report = json(&error);
+    assert!(
+        !error.status.success(),
+        "pagination omitted unselected-sheet validation: {report}"
+    );
+    assert_eq!(report["workbook"], serde_json::Value::Null);
+    assert_eq!(
+        std::fs::read(root.path().join("named.xlsx")).unwrap(),
+        corrupt
+    );
+}
+
+#[test]
+fn named_range_cell_pages_keep_formula_only_context_for_omitted_anchors() {
+    let root = tempfile::tempdir().unwrap();
+    let mut parts = fixture(
+        r#"<row r="1"><c r="A1"><f t="shared" si="7" ref="A1:A2">3+2</f><v>5</v></c><c r="B1"><f t="array" ref="B1:B2">6+1</f><v>7</v></c></row><row r="2"><c r="A2"><f t="shared" si="7"/><v>9</v></c><c r="B2"><v>11</v></c></row>"#,
+    );
+    parts[2].1 = parts[2].1.replace("</workbook>", r#"<definedNames><definedName name="Full">雪!A1:B2</definedName><definedName name="OnlyMembers">雪!A2:B2</definedName></definedNames></workbook>"#);
+    let bytes = archive(&parts);
+    let source = root.path().join("named.xlsx");
+    std::fs::write(&source, &bytes).unwrap();
+    for (name, offset, outside) in [("Full", "2", false), ("OnlyMembers", "0", true)] {
+        let output = run(
+            root.path(),
+            &[
+                "--json",
+                "extract",
+                "named.xlsx",
+                "--format",
+                "xlsx",
+                "--name",
+                name,
+                "--cell-offset",
+                offset,
+                "--max-cells",
+                "2",
+            ],
+        );
+        let report = json(&output);
+        assert!(output.status.success(), "{report}");
+        let workbook = &report["workbook"];
+        let sheet = &workbook["sheets"][0];
+        assert_eq!(workbook["selection"]["formula_anchor_count"], 2);
+        assert_eq!(sheet["cells"][0]["row"], 2);
+        assert_eq!(sheet["cells"][1]["row"], 2);
+        for (anchor, formula) in sheet["formula_anchors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(["3+2", "6+1"])
+        {
+            assert_eq!(anchor["row"], 1);
+            assert_eq!(anchor["formula"], formula);
+            assert_eq!(anchor["outside_selected_range"], outside);
+            assert!(anchor.get("value").is_none());
+            assert!(anchor.get("style_index").is_none());
+        }
+    }
+    let first = run(
+        root.path(),
+        &[
+            "--json",
+            "extract",
+            "named.xlsx",
+            "--format",
+            "xlsx",
+            "--name",
+            "Full",
+            "--max-cells",
+            "2",
+        ],
+    );
+    assert!(first.status.success());
+    assert_eq!(
+        json(&first)["workbook"]["selection"]["formula_anchor_count"],
+        0
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
 }

@@ -13,6 +13,8 @@ use std::{
     time::Instant,
 };
 
+mod named_range;
+pub use named_range::NamedRangeSummary;
 pub mod print;
 
 pub const MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024;
@@ -20,7 +22,12 @@ pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PART_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_DECODED_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SHEETS: usize = 32;
+pub const MAX_DEFINED_NAMES: usize = 512;
+pub const MAX_DEFINED_NAME_BYTES: usize = 1024;
+pub const MAX_DEFINED_NAME_EXPRESSION_BYTES: usize = 16 * 1024;
+pub const MAX_DEFINED_NAMES_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_CELLS: usize = 100_000;
+pub const MAX_NAMED_RANGE_PAGE_CELLS: usize = 2_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SHARED_FORMULA_GROUPS: usize = 1024;
 pub const MAX_ARRAY_FORMULAS: usize = 128;
@@ -95,6 +102,10 @@ pub enum SheetSelector {
 #[derive(Debug, Serialize)]
 pub struct SelectionSummary {
     pub requested_sheet: Option<SheetSelector>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defined_name: Option<NamedRangeSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_page: Option<CellPageSummary>,
     pub range: Option<CellRange>,
     pub source_sheet_count: usize,
     pub source_cell_count: usize,
@@ -104,7 +115,53 @@ pub struct SelectionSummary {
     pub parsing_scope: &'static str,
     pub metadata_scope: &'static str,
 }
-/// Formula-only context for selected members whose anchor is outside the range.
+/// Bounds for returning a slice of the validated sparse cells in a named range.
+#[derive(Clone, Copy, Debug)]
+pub struct NamedRangeCellPage {
+    pub offset: usize,
+    pub max_cells: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CellPageSummary {
+    pub offset: usize,
+    pub max_cells: usize,
+    pub total_cells: usize,
+    pub returned_cells: usize,
+    pub next_offset: Option<usize>,
+    pub complete: bool,
+}
+
+impl NamedRangeCellPage {
+    fn validate(self) -> Result<(), Error> {
+        if self.offset > MAX_CELLS || !(1..=MAX_NAMED_RANGE_PAGE_CELLS).contains(&self.max_cells) {
+            return Err(selection_error(
+                "Named range cell page offset or limit exceeds its bounds",
+            ));
+        }
+        Ok(())
+    }
+
+    fn summary(self, total_cells: usize) -> Result<CellPageSummary, Error> {
+        if self.offset > total_cells {
+            return Err(selection_error(
+                "Named range cell offset exceeds the selected sparse cell count",
+            ));
+        }
+        let returned_cells = self.max_cells.min(total_cells - self.offset);
+        let end = self.offset + returned_cells;
+        Ok(CellPageSummary {
+            offset: self.offset,
+            max_cells: self.max_cells,
+            total_cells,
+            returned_cells,
+            next_offset: (end < total_cells).then_some(end),
+            complete: end == total_cells,
+        })
+    }
+}
+
+/// Formula-only context for returned members whose anchor is omitted from output.
 /// Deliberately excludes the anchor's stored value and style.
 #[derive(Debug, Serialize)]
 pub struct FormulaAnchorContext {
@@ -118,6 +175,7 @@ pub struct FormulaAnchorContext {
 #[derive(Debug, Serialize)]
 pub struct NumberFormatMetadata {
     pub interpretation: &'static str,
+    pub declared_codes_preserved: bool,
     pub custom_number_formats: Vec<CustomNumberFormat>,
     pub cell_formats: Vec<CellFormatDeclaration>,
     pub base_style_count: usize,
@@ -126,6 +184,8 @@ pub struct NumberFormatMetadata {
 pub struct CustomNumberFormat {
     pub id: u32,
     pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared_code: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct CellFormatDeclaration {
@@ -164,6 +224,7 @@ pub enum FormulaMetadata {
         shared_index: u32,
         anchor_row: u32,
         anchor_column: u32,
+        anchor_precedes_follower: bool,
     },
     ArrayAnchor {
         range: CellRange,
@@ -759,9 +820,16 @@ fn parse_cell(n: &Node, strings: &[String]) -> Result<Cell, Error> {
     })
 }
 fn cell_range(text: &str) -> Result<CellRange, Error> {
+    cell_range_with(text, coordinate)
+}
+
+fn cell_range_with(
+    text: &str,
+    parse_coordinate: impl Fn(&str) -> Result<(u32, u32), Error>,
+) -> Result<CellRange, Error> {
     let (first, last) = text.split_once(':').unwrap_or((text, text));
-    let (start_row, start_column) = coordinate(first)?;
-    let (end_row, end_column) = coordinate(last)?;
+    let (start_row, start_column) = parse_coordinate(first)?;
+    let (end_row, end_column) = parse_coordinate(last)?;
     if start_row > end_row || start_column > end_column {
         return Err(invalid());
     }
@@ -826,6 +894,7 @@ fn parse_formula(
                         shared_index,
                         anchor_row: 0,
                         anchor_column: 0,
+                        anchor_precedes_follower: false,
                     }),
                 ))
             } else {
@@ -863,7 +932,7 @@ fn validate_formulas(cells: &mut [Cell]) -> Result<Vec<ArrayFormula>, Error> {
     let mut shared = BTreeMap::new();
     let mut indices = HashSet::new();
     let mut arrays: Vec<ArrayFormula> = Vec::new();
-    for cell in cells.iter() {
+    for (source_index, cell) in cells.iter().enumerate() {
         match cell.formula_metadata {
             Some(FormulaMetadata::SharedAnchor {
                 shared_index,
@@ -871,7 +940,7 @@ fn validate_formulas(cells: &mut [Cell]) -> Result<Vec<ArrayFormula>, Error> {
             }) => {
                 indices.insert(shared_index);
                 if shared
-                    .insert(shared_index, (cell.row, cell.column, range))
+                    .insert(shared_index, (cell.row, cell.column, range, source_index))
                     .is_some()
                 {
                     return Err(invalid());
@@ -899,19 +968,22 @@ fn validate_formulas(cells: &mut [Cell]) -> Result<Vec<ArrayFormula>, Error> {
             return Err(budget());
         }
     }
-    for cell in cells {
+    for (source_index, cell) in cells.iter_mut().enumerate() {
         if let Some(FormulaMetadata::SharedFollower {
             shared_index,
             anchor_row,
             anchor_column,
+            anchor_precedes_follower,
         }) = &mut cell.formula_metadata
         {
-            let (row, column, range) = shared.get(shared_index).ok_or_else(invalid)?;
+            let (row, column, range, anchor_index) =
+                shared.get(shared_index).ok_or_else(invalid)?;
             if !range.contains(cell.row, cell.column) {
                 return Err(invalid());
             }
             *anchor_row = *row;
             *anchor_column = *column;
+            *anchor_precedes_follower = *anchor_index < source_index;
         }
         // At most 128 ranges and 100,000 actual cells: no range-area expansion.
         if let Some(array) = arrays
@@ -974,12 +1046,7 @@ pub(crate) fn decode_selected_parts(
     bytes: &[u8],
     selected: &[&str],
 ) -> Result<BTreeMap<String, Vec<u8>>, Error> {
-    decode_parts_retaining(
-        bytes,
-        &OoxmlOptions::strict(),
-        &mut OmissionLog::default(),
-        Some(selected),
-    )
+    decode_parts_retaining(bytes, &OoxmlOptions::strict(), Some(selected))
 }
 
 /// Bounded ZIP admission shared by the three OOXML extractors. The strict path
@@ -990,13 +1057,24 @@ pub(crate) fn decode_parts_with_options(
     options: &OoxmlOptions,
     log: &mut OmissionLog,
 ) -> Result<BTreeMap<String, Vec<u8>>, Error> {
-    decode_parts_retaining(bytes, options, log, None)
+    let mut parts = decode_unmodified_parts(bytes, options)?;
+    if options.compatibility.is_lossy() {
+        ooxml_compat::normalize_parts_with_protection(&mut parts, log, options.preserve_names);
+    }
+    Ok(parts)
+}
+
+/// Validate every package part before consumers inspect unmodified XML subtrees.
+pub(crate) fn decode_unmodified_parts(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+) -> Result<BTreeMap<String, Vec<u8>>, Error> {
+    decode_parts_retaining(bytes, options, None)
 }
 
 fn decode_parts_retaining(
     bytes: &[u8],
     options: &OoxmlOptions,
-    log: &mut OmissionLog,
     selected: Option<&[&str]>,
 ) -> Result<BTreeMap<String, Vec<u8>>, Error> {
     // A mislabelled file is a container mismatch, not a security incident.
@@ -1053,9 +1131,6 @@ fn decode_parts_retaining(
         {
             return Err(invalid());
         }
-    }
-    if options.compatibility.is_lossy() {
-        ooxml_compat::normalize_parts_with_protection(&mut parts, log, options.preserve_names);
     }
     Ok(parts)
 }
@@ -1149,15 +1224,21 @@ fn read_number_formats(
         if id < 164 || !ids.insert(id) {
             return Err(invalid());
         }
-        let code = decode_xstring(n.required("formatCode")?)?;
+        let declared = n.required("formatCode")?;
+        let code = decode_xstring(declared)?;
         if code.len() > MAX_TEXT_BYTES {
             return Err(budget());
         }
-        retained += code.len();
+        let declared_code = (declared != code).then(|| declared.to_owned());
+        retained += code.len() + declared_code.as_ref().map_or(0, String::len);
         if retained > MAX_RETAINED_TEXT {
             return Err(budget());
         }
-        custom_number_formats.push(CustomNumberFormat { id, code });
+        custom_number_formats.push(CustomNumberFormat {
+            id,
+            code,
+            declared_code,
+        });
     }
     let base = checked_records(&root, "cellStyleXfs", "xf", MAX_CELL_FORMATS)?;
     let cells = checked_records(&root, "cellXfs", "xf", MAX_CELL_FORMATS)?;
@@ -1198,6 +1279,7 @@ fn read_number_formats(
     Ok((
         Some(NumberFormatMetadata {
             interpretation: "declared_only_not_effective",
+            declared_codes_preserved: true,
             custom_number_formats,
             cell_formats,
             base_style_count: base.len(),
@@ -1227,6 +1309,15 @@ pub(crate) fn parse_with_options(
     options: &OoxmlOptions,
     log: &mut OmissionLog,
 ) -> Result<Workbook, Error> {
+    parse_workbook(bytes, options, log, false).map(|(workbook, _)| workbook)
+}
+
+fn parse_workbook(
+    bytes: &[u8],
+    options: &OoxmlOptions,
+    log: &mut OmissionLog,
+    include_defined_names: bool,
+) -> Result<(Workbook, Vec<DefinedName>), Error> {
     if bytes.len() as u64 > options.max_input_bytes {
         return Err(budget());
     }
@@ -1415,7 +1506,12 @@ pub(crate) fn parse_with_options(
             formula_anchors: Vec::new(),
         });
     }
-    Ok(Workbook {
+    let definitions = if include_defined_names {
+        defined_names(&root, sheets.len())?
+    } else {
+        Vec::new()
+    };
+    let workbook = Workbook {
         format: "xlsx",
         calculation_performed: false,
         cached_values_freshness: "unknown",
@@ -1423,7 +1519,57 @@ pub(crate) fn parse_with_options(
         sheets,
         number_format_metadata,
         selection: None,
-    })
+    };
+    Ok((workbook, definitions))
+}
+
+/// A stored name declaration. The expression is data, not evaluated or resolved.
+#[derive(Debug, Serialize)]
+pub struct DefinedName {
+    pub name: String,
+    pub expression: String,
+    /// A one-based index in source sheet order, or None for workbook scope.
+    pub local_sheet_index: Option<usize>,
+    pub hidden: Option<bool>,
+}
+
+pub(crate) fn defined_names(root: &Node, sheet_count: usize) -> Result<Vec<DefinedName>, Error> {
+    let Some(names) = root.child("definedNames")? else {
+        return Ok(Vec::new());
+    };
+    only(names, &["definedName"])?;
+    if names.children.len() > MAX_DEFINED_NAMES {
+        return Err(budget());
+    }
+    let mut retained = 0;
+    let mut entries = Vec::with_capacity(names.children.len());
+    for item in &names.children {
+        if !item.children.is_empty() {
+            return Err(invalid());
+        }
+        let name = item.required("name")?;
+        if name.trim().is_empty() {
+            return Err(invalid());
+        }
+        retained += name.len() + item.text.len();
+        if name.len() > MAX_DEFINED_NAME_BYTES
+            || item.text.len() > MAX_DEFINED_NAME_EXPRESSION_BYTES
+            || retained > MAX_DEFINED_NAMES_TEXT_BYTES
+        {
+            return Err(budget());
+        }
+        let local_sheet_index = optional_u32(item, "localSheetId")?.map(|index| index as usize);
+        if local_sheet_index.is_some_and(|index| index >= sheet_count) {
+            return Err(invalid());
+        }
+        entries.push(DefinedName {
+            name: name.to_owned(),
+            expression: item.text.clone(),
+            local_sheet_index: local_sheet_index.map(|index| index + 1),
+            hidden: optional_bool(item, "hidden")?,
+        });
+    }
+    Ok(entries)
 }
 
 pub(crate) struct SheetEntry<'a> {
@@ -1502,11 +1648,20 @@ fn selection_error(message: &str) -> Error {
         exit_code: 2,
     }
 }
-fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Workbook, Error> {
-    if selection.sheet.is_none() && selection.range.is_none() {
+fn apply_selection(workbook: Workbook, selection: &Selection) -> Result<Workbook, Error> {
+    filter_workbook(workbook, selection, None, None)
+}
+
+fn filter_workbook(
+    mut workbook: Workbook,
+    selection: &Selection,
+    named: Option<(&str, &[DefinedName])>,
+    page: Option<NamedRangeCellPage>,
+) -> Result<Workbook, Error> {
+    if selection.sheet.is_none() && selection.range.is_none() && named.is_none() {
         return Ok(workbook);
     }
-    let range = selection
+    let mut range = selection
         .range
         .as_ref()
         .map(|text| {
@@ -1519,7 +1674,7 @@ fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Work
         .transpose()?;
     let source_sheet_count = workbook.sheets.len();
     let source_cell_count = workbook.sheets.iter().map(|s| s.cells.len()).sum();
-    let index = match &selection.sheet {
+    let mut index = match &selection.sheet {
         None => None,
         Some(SheetSelector::Index(index)) => {
             if *index == 0 || *index > source_sheet_count {
@@ -1541,6 +1696,14 @@ fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Work
                 })?,
         ),
     };
+    let defined_name = if let Some((name, names)) = named {
+        let (target, bounds, summary) = named_range::resolve(&workbook, names, name, index)?;
+        index = Some(target);
+        range = Some(bounds);
+        Some(summary)
+    } else {
+        None
+    };
     if let Some(index) = index {
         workbook.sheets = workbook
             .sheets
@@ -1549,13 +1712,34 @@ fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Work
             .filter_map(|(i, s)| (i == index).then_some(s))
             .collect();
     }
+    let mut cell_page = None;
     if let Some(range) = range {
         for sheet in &mut workbook.sheets {
+            let in_range = |cell: &Cell| range.contains(cell.row, cell.column);
+            let page_coordinates: Option<HashSet<_>> = if let Some(page) = page {
+                let matched = sheet.cells.iter().filter(|cell| in_range(cell));
+                let summary = page.summary(matched.clone().count())?;
+                let coordinates = matched
+                    .skip(summary.offset)
+                    .take(summary.returned_cells)
+                    .map(|cell| (cell.row, cell.column))
+                    .collect();
+                cell_page = Some(summary);
+                Some(coordinates)
+            } else {
+                None
+            };
+            let coordinate_is_returned = |row, column| {
+                page_coordinates.as_ref().map_or_else(
+                    || range.contains(row, column),
+                    |coordinates| coordinates.contains(&(row, column)),
+                )
+            };
             let mut anchors = HashSet::new();
             for cell in sheet
                 .cells
                 .iter()
-                .filter(|c| range.contains(c.row, c.column))
+                .filter(|cell| coordinate_is_returned(cell.row, cell.column))
             {
                 let anchor = match cell.formula_metadata {
                     Some(FormulaMetadata::SharedFollower {
@@ -1570,7 +1754,7 @@ fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Work
                     _ => None,
                 };
                 if let Some((row, column)) = anchor {
-                    if !range.contains(row, column) {
+                    if !coordinate_is_returned(row, column) {
                         anchors.insert((row, column));
                     }
                 }
@@ -1584,18 +1768,22 @@ fn apply_selection(mut workbook: Workbook, selection: &Selection) -> Result<Work
                         column: cell.column,
                         formula: cell.formula.clone().ok_or_else(invalid)?,
                         formula_metadata: cell.formula_metadata.clone().ok_or_else(invalid)?,
-                        outside_selected_range: true,
+                        outside_selected_range: !range.contains(cell.row, cell.column),
                     });
                 }
             }
             if sheet.formula_anchors.len() != anchors.len() {
                 return Err(invalid());
             }
-            sheet.cells.retain(|c| range.contains(c.row, c.column));
+            sheet
+                .cells
+                .retain(|cell| coordinate_is_returned(cell.row, cell.column));
         }
     }
     workbook.selection = Some(SelectionSummary {
         requested_sheet: selection.sheet.clone(),
+        defined_name,
+        cell_page,
         range,
         source_sheet_count,
         source_cell_count,
@@ -1643,16 +1831,74 @@ pub(crate) fn apply_compatibility_losses(
     report.losses.extend(losses);
 }
 
+/// Resolve a single static local defined name, then apply the same sparse range filter.
+/// The input digest identifies the exact bounded bytes passed to the XLSX decoder.
+pub fn extract_named_range(
+    policy: &Policy,
+    path: &Path,
+    name: &str,
+    sheet: Option<SheetSelector>,
+    expected_sha256: Option<&str>,
+) -> ExtractionReport {
+    extract_named_range_with_page(policy, path, name, sheet, expected_sha256, None)
+}
+
+/// Filter output after whole-package validation. Every page uses the same input checks.
+pub fn extract_named_range_with_page(
+    policy: &Policy,
+    path: &Path,
+    name: &str,
+    sheet: Option<SheetSelector>,
+    expected_sha256: Option<&str>,
+    page: Option<NamedRangeCellPage>,
+) -> ExtractionReport {
+    let file = page
+        .map(NamedRangeCellPage::validate)
+        .transpose()
+        .and_then(|_| {
+            expected_sha256
+                .map(crate::validate_expected_sha256)
+                .transpose()
+        })
+        .and_then(|_| policy.open(path));
+    extract_opened_with_filter(
+        policy,
+        path,
+        &Selection { sheet, range: None },
+        Some(name),
+        expected_sha256,
+        page,
+        file,
+    )
+}
+
 pub(crate) fn extract_selected_opened(
     policy: &Policy,
     path: &Path,
     selection: &Selection,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
+    extract_opened_with_filter(policy, path, selection, None, None, None, file)
+}
+
+fn extract_opened_with_filter(
+    policy: &Policy,
+    path: &Path,
+    selection: &Selection,
+    name: Option<&str>,
+    expected_sha256: Option<&str>,
+    page: Option<NamedRangeCellPage>,
+    file: Result<std::fs::File, Error>,
+) -> ExtractionReport {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-xlsx-subset";
-    let options = policy.ooxml_options();
+    let mut options = policy.ooxml_options();
+    if name.is_some() {
+        // The explicit reader validates this collection. Default extraction
+        // still applies its existing omission policy to name metadata.
+        options.preserve_names = &["definedNames"];
+    }
     let mut log = OmissionLog::default();
     let result = (|| {
         let file = file?;
@@ -1670,7 +1916,26 @@ pub(crate) fn extract_selected_opened(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        apply_selection(parse_with_options(&bytes, &options, &mut log)?, selection)
+        match name {
+            Some(name) => {
+                if name.len() > MAX_DEFINED_NAME_BYTES {
+                    return Err(budget());
+                }
+                if name.trim().is_empty() {
+                    return Err(selection_error("Requested defined name must not be blank"));
+                }
+                let digest = crate::sha256_bytes(&bytes);
+                report.input.size_bytes = Some(bytes.len() as u64);
+                report.input.bytes_hashed = report.input.size_bytes;
+                if let Some(expected) = expected_sha256 {
+                    crate::check_expected_sha256(expected, &digest)?;
+                }
+                report.input.sha256 = Some(digest);
+                let (workbook, definitions) = parse_workbook(&bytes, &options, &mut log, true)?;
+                filter_workbook(workbook, selection, Some((name, &definitions)), page)
+            }
+            None => apply_selection(parse_with_options(&bytes, &options, &mut log)?, selection),
+        }
     })();
     let workbook = match result {
         Ok(workbook) => {
@@ -2151,10 +2416,18 @@ mod tests {
             Some(FormulaMetadata::SharedFollower {
                 shared_index: 7,
                 anchor_row: 1,
-                anchor_column: 2
+                anchor_column: 2,
+                anchor_precedes_follower: false,
             })
         );
         assert_eq!(c[2].value, None);
+        assert!(matches!(
+            c[2].formula_metadata,
+            Some(FormulaMetadata::SharedFollower {
+                anchor_precedes_follower: true,
+                ..
+            })
+        ));
         assert_eq!(c.len(), 3);
     }
     #[test]
@@ -2236,7 +2509,8 @@ mod tests {
             Some(FormulaMetadata::SharedFollower {
                 shared_index: 0,
                 anchor_row: 1,
-                anchor_column: 3
+                anchor_column: 3,
+                anchor_precedes_follower: true,
             })
         );
     }
@@ -2326,7 +2600,12 @@ mod tests {
         let b = parse(&archive(&p, true)).unwrap();
         let m = b.number_format_metadata.as_ref().unwrap();
         assert_eq!(m.interpretation, "declared_only_not_effective");
+        assert!(m.declared_codes_preserved);
         assert_eq!(m.custom_number_formats[0].code, "_0.00&quot;");
+        assert_eq!(
+            m.custom_number_formats[0].declared_code.as_deref(),
+            Some("_x005F_0.00&quot;")
+        );
         assert_eq!(m.base_style_count, 1);
         assert_eq!(m.cell_formats[0].number_format_id, None);
         assert_eq!(m.cell_formats[0].apply_number_format, None);

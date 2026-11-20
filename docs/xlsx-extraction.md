@@ -48,6 +48,18 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --max-bytes 1048576
 
 没有 `--json` 时，先输出工作表数量、缓存警告及共享/数组成员说明，再输出转义后的 workbook JSON，避免单元格控制字符直接影响终端。自动化应使用 `--json`。成功不证明缓存新鲜、有效显示样式已解析、业务 schema 满足要求或工作簿能在 Excel 中完整打开。
 
+## 定义名称目录
+
+```sh
+fileforge --root ./inputs office-inventory book.xlsx --format xlsx --include-defined-names
+```
+
+此显式选项输出 JSON，增加 `office_inventory.defined_names`。每条记录包含 `name`、`expression`、`local_sheet_index` 和 `hidden`，按工作簿声明顺序排列。`local_sheet_index:null` 代表工作簿作用域，否则为 `sheets` 的**一基源顺序**，由 XML 的零基 `localSheetId` 映射，与 `sheetId` 无关。`hidden` 保留 `true`、`false` 和未声明 `null`；同一名称可保留在多个作用域。工作簿缺少该集合时，显式请求得到空数组。普通目录请求省略此字段。参见 [Microsoft 对定义名称作用域的说明](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/16c3c118-f358-493d-a99f-4c85ca834c00)。
+
+只读取工作簿 XML 的声明。`expression` 是 XML 解码后的存储文字，可含范围、公式、常量、空字符串或外部引用。其他属性和关联对象超出此表示。不会执行公式或宏、跟随引用、打开工作表负载，按名称选区使用下述独立提取参数。该选项只适用于 XLSX；与 `--format pptx` 组合返回 `invalid_arguments`。
+
+集合、条目及作用域解析失败时不返回部分记录。最多 512 条，名称最多 1024 UTF-8 字节，每条表达式最多 16 KiB，所有名称和表达式累计最多 64 KiB，并受目录 JSON 的 128 KiB 上限约束。超过预算返回 `security_rejected`。能力查询在 `capabilities.office_inventory.xlsx_defined_names` 报告限额和读取范围。
+
 <a id="工作表与区域选择"></a>
 
 ## 二、工作表与区域选择
@@ -79,6 +91,41 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 `capabilities.xlsx_selection` 声明名称精确区分大小写、一基索引、大写 A1 范围、无工作表时应用全部表、`parsing_scope=entire_workbook`、`privacy_boundary=false`，以及区域外锚点 `formula_only_no_values_or_styles`。
 
+### 按定义名称选取静态区域
+
+```sh
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --sheet '销售 明细'
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --expect-sha256 "$SOURCE_SHA256"
+```
+
+定义名称区分大小写，按存储名称精确匹配。没有表选择时，该名称须在工作簿及全部表作用域中唯一。有 `--sheet` 或 `--sheet-index` 时，先在指定表的局部作用域匹配，再查工作簿作用域，并要求最终引用同一张表。选定作用域中的重复声明返回歧义。`--name` 和显式 `--range` 互斥。
+
+只接受单个本地工作表上的静态 A1 单元格或矩形，包括 `$` 锚定及可选的一个前导 `=`。表名可以用单引号包裹，单引号以 `''` 转义。选区边界用既有 A1 范围校验。公式求值、外部工作簿、跨表区域、联合区域、整行整列和无法解析的目标均返回 `xlsx_defined_name_unsupported`，退出 3。找不到名称或有歧义分别返回 `xlsx_defined_name_not_found` 或 `xlsx_defined_name_ambiguous`，退出 2。失败不返回部分工作簿。
+
+成功报告 `workbook.selection.defined_name` 增加 `requested_name`、`local_sheet_index`（一基，`null` 代表工作簿作用域）、`resolved_sheet_index`（一基）。`workbook.selection.range` 仍是解析后的包含两端坐标。源工作簿继续全量校验，按定义名称选区只过滤输出，沿用稀疏格、样式和公式锚点边界。不会回退到全表或扩大读取范围。机器发现入口为 `capabilities.xlsx_named_range`。
+
+名称提取的 `input.sha256` 与 `input.bytes_hashed` 标识本次实际送入 ZIP 解码器的同一批受限来源字节。可传 64 位十六进制 `--expect-sha256` 绑定原件版本，大小写均可。摘要不匹配时，在 ZIP 校验和解析前返回 `document_source_changed`（退出 2），`workbook` 为 `null`，不返回新版本摘要。超限仍按原输入预算拒绝。该参数只随 `extract --format xlsx --name` 使用，其他提取路线不增加摘要字段。
+
+#### 分页返回名称选区
+
+```sh
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --max-cells 100
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --max-cells 100 --cell-offset 100 --expect-sha256 "$SOURCE_SHA256"
+```
+
+`--max-cells` 启用分页，范围为 1–2000。`--cell-offset` 需要搭配 `--max-cells`，缺省为 0，最大 100000。偏移按整段名称区域中已存储的稀疏单元格计数，顺序为行列升序，缺格不占位置，显式空格计入。续页复用相同名称、省略或固定同一工作表条件和源 SHA-256。回执 `workbook.selection.cell_page` 包含：
+
+| 字段 | 含义 |
+| --- | --- |
+| `offset` / `max_cells` | 生效的零基偏移与请求页大小 |
+| `total_cells` / `returned_cells` | 名称区域中的稀疏格总数与本页实际条数 |
+| `next_offset` / `complete` | 下一页起点或 `null`；`complete` 表示已到选区末尾 |
+
+`returned_cell_count` 等于本页条数。`source_cell_count` 仍是整个工作簿的显式单元格数。偏移等于总数返回成功的空末页，超过总数返回 `invalid_xlsx_selection`（退出 2）。分页返回值不携带页外单元格的缓存或样式。返回的共享公式跟随格或数组成员如需页外锚点，会保留仅有公式的锚点上下文，`outside_selected_range` 仍按完整 A1 选区判断。
+
+分页限制单次回执的 `cells` 条数。每页仍完整读取、核验摘要和解析工作簿，样式及其他结构元数据继续受全套预算约束。默认 16 MiB JSON 上限仍适用。能力入口为 `capabilities.xlsx_named_range.cell_pagination`。未传分页参数时省略 `cell_page`。`convert`、`verify`、MCP 及默认提取行为照旧。
+
 <a id="共享与数组公式元数据"></a>
 
 ## 三、共享与数组公式元数据
@@ -90,7 +137,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 | kind | 其他字段 | 含义 |
 | --- | --- | --- |
 | `shared_anchor` | `shared_index`、`range` | 共享组锚点；本格 `formula` 保留非空公式文本 |
-| `shared_follower` | `shared_index`、`anchor_row`、`anchor_column` | 共享组成员；`formula=null`，不伪造或平移锚点公式 |
+| `shared_follower` | `shared_index`、`anchor_row`、`anchor_column`、`anchor_precedes_follower` | `anchor_precedes_follower` 记录锚点是否在原工作表 XML 中先于此格出现，和返回的坐标排序无关。`formula=null`。 |
 | `array_anchor` | `range` | 数组公式锚点；本格 `formula` 保留非空公式文本 |
 | `array_member` | `anchor_row`、`anchor_column` | 数组范围内已有的非锚点单元格，含显式空格；`formula=null`，缓存按原值保留 |
 
@@ -103,7 +150,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 例如共享跟随格可返回：
 
 ```json
-{"row":2,"column":2,"style_index":null,"formula":null,"formula_metadata":{"kind":"shared_follower","shared_index":7,"anchor_row":1,"anchor_column":2},"value":{"type":"number","value":"4"}}
+{"row":2,"column":2,"style_index":null,"formula":null,"formula_metadata":{"kind":"shared_follower","shared_index":7,"anchor_row":1,"anchor_column":2,"anchor_precedes_follower":true},"value":{"type":"number","value":"4"}}
 ```
 
 `capabilities.xlsx_formula_support` 分别声明 `normal=stored_text`、`shared=anchor_text_and_follower_metadata`、`array=anchor_text_range_and_member_metadata`，以及 `translation_performed=false`、`calculation_performed=false`、`cached_values_freshness=unknown`、`data_tables=unsupported`。这些是读取/保留能力，不是公式求值能力。
@@ -131,7 +178,8 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 通过唯一的工作簿 styles 关系和对应 content type 读取样式部件，有该部件时输出 `workbook.number_format_metadata`，没有时省略。它包含：
 
 - `interpretation: "declared_only_not_effective"`：只报告声明，不代表该格最终生效的格式。
-- `custom_number_formats: [{id, code}]`：保留自定义格式声明顺序，`code` 经 XML 与 OOXML 字符转义解码一次，不执行或验证完整格式语言。
+- `declared_codes_preserved: true` 表示自定义格式保留 OOXML 字符转义解码之前的声明。
+- `custom_number_formats` 按声明顺序返回 `id` 和经 XML 与 OOXML 字符转义解码一次的 `code`。仅在 OOXML 解码改变值时附加 `declared_code`，其中保留 XML 解码后、OOXML 解码前的值。
 - `cell_formats: [{number_format_id, base_style_index, apply_number_format}]`：按 `cellXfs` 原顺序排列，三个字段均可为 null，缺失不补成默认声明。`apply_number_format` 保留 true、false、缺失三种状态。
 - `base_style_count`：`cellStyleXfs` 条数，只报告数量，不输出或合成继承后的基础样式。
 
@@ -141,7 +189,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract book
 
 **数字格式声明不是显示值，也不是有效样式解析。** 不处理基础样式继承、行/列默认样式、区域设置、条件格式优先级或 `applyNumberFormat` 的有效结果；不将日期序列转日期，不舍入或加货币/百分比符号，不生成 `display_value`。原 `value` 类型与词法值不变，即使声明了日期或数值格式也如此。
 
-每工作簿最多 4096 个 `cellXfs` 和 4096 个 `cellStyleXfs`（分别计数），1024 个自定义数字格式；每个解码格式代码最多 65536 UTF-8 字节，并计入与共享字符串、单元格文本/公式共用的 8 MiB 保留文本预算。XML/解压/输出预算仍然适用。
+每工作簿最多 4096 个 `cellXfs`、4096 个 `cellStyleXfs` 和 1024 个自定义数字格式。每个格式代码最多 65536 UTF-8 字节，`code` 和单独保留的 `declared_code` 都计入与共享字符串、单元格文本及公式共用的 8 MiB 保留文本预算。XML、解压和输出预算仍然适用。
 
 `capabilities.xlsx_number_format_support` 声明 `interpretation=declared_only_not_effective`，且 `effective_format_computed`、`display_rendering_performed`、`date_serial_conversion_performed` 均为 false。`xlsx_extraction_limits` 提供 `max_cell_formats=4096`、`max_base_styles=4096`、`max_custom_number_formats=1024`。
 

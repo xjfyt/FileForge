@@ -13,7 +13,7 @@
 | 查询 PDF 页数与按需抽样 | `document-info` | 验证页树后返回总页数。默认不解码页面内容，可抽样最多八页或通过 `--sha256` 取得源版本 |
 | 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号。`--no-sections` 只保留合并正文，PDF 可用 `--json --sections-only` 只保留逐页正文 |
 | Word 标题与区块阅读 | `document-outline` / `document-blocks` | DOCX 逻辑标题及一基正文区块。续读可校验原件 SHA-256 |
-| 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性，或 PPTX 幻灯片顺序、隐藏状态 |
+| 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性（`--include-defined-names` 可读取定义名称），或 PPTX 幻灯片顺序、隐藏状态 |
 | 旧 Excel 日期 | `xls-dates` | BIFF8 内置日期格式的单元格位置、原始序列号和 ISO 表示 |
 | 批量读取正文 | `batch-document` | 最多 32 个显式输入、有界并发、逐项回执 |
 | PDF 分页 Markdown / 带框线表格 | `extract --format pdf --to md` / `--pdf-tables` | 前者带源页号，后者返回行列、跨行跨列与单元格文本；默认不跑表格分析 |
@@ -42,7 +42,7 @@
 | UTF-8 文本、Markdown 等文本文件 | 全文存储文本；Markdown 不解析成语法树 | 显式 `extract --format text`；不自动猜编码 |
 | CSV / TSV | 字符串行列，不猜表头、数值或公式类型 | `extract --format csv\|tsv`；UTF-8、UTF-16LE/BE、GBK、GB18030；分隔符 comma/semicolon/tab/pipe。`document` 只作为普通文本读取，不自动拆表 |
 | DOCX | 正文段落/简单表格、文字、有限 Markdown、编号与链接等声明 | `--include-headers-footers` 返回独立页眉页脚故事；`--include-pictures` 返回 inline 图片引用；`--include-merged-cells` 读取受限合并几何。这些模式有冲突约束，见 help，不应随意组合 |
-| XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；选择前仍验证整本工作簿 |
+| XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；`extract --format xlsx --name` 可选本地静态定义名称并返回来源 SHA-256，可用 `--expect-sha256` 核对版本，`--max-cells` 与 `--cell-offset` 控制返回页；每页仍验证整本工作簿 |
 | PPTX | 幻灯片本地文本、简单表格、图片引用、缓存字段与链接等 | `--slides 1,3-5` 保留源序；可能含隐藏页；不继承母版文字、不进行视觉排版 |
 | PDF | 文本层、原始页码、页数、`pdf_type`、待 OCR 页 | JSON 下可用 `--pages 1,3-5`；`--allow-partial-pdf-pages` 保留可读页并返回部分状态/退出码 5；可选 `--pdf-tables` 恢复闭合规则网格；没有 OCR 或通用版面识别 |
 | DOC / XLS / PPT | 旧 OLE2 的主正文、BIFF8 单元格、幻灯片文本 | 不保证辅助故事、完整样式和备注；XLS 日期仍可能是序列号，公式不计算 |

@@ -47,7 +47,7 @@
 | DOC | 旧 Word 主正文 | 无 convert 路线 | WordCraft/LibreOffice → PNG/JPG/PDF；LibreOffice → DOCX |
 | PPTX | `office-inventory` 查顺序和隐藏页。正文支持幻灯片文字、表格、图片引用及源页筛选 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
 | PPT | 旧 PowerPoint 幻灯片文字 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 PPTX |
-| XLSX | `office-inventory` 查表名和可见性。正文支持稀疏格、存储值/公式缓存、合并/有限数字格式声明及选表/选区 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
+| XLSX | `office-inventory` 查表名和可见性，加 `--include-defined-names` 读取定义名称。正文支持稀疏格、存储值/公式缓存、合并/有限数字格式声明及选表/选区。`extract --name` 选本地静态定义名称 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
 | XLS | BIFF8 存储单元格及已有公式缓存，`xls-dates` 另读支持的内置日期格式 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |
 | PDF | `document-info` 查验证页数，可选抽样。正文支持 JSON 选页、逐页部分返回、框线表和有限单行填色表 | `pdf-tables-xlsx` 导出识别出的表及合并格；`extract --to text\|md` 输出正文 | Poppler 或可选进程内 Hayro → PNG/JPG，qpdf 和 `pdfinfo` → 选页 PDF。Pandoc 可经文本桥接 → DOCX，无版式恢复 |
 | ODT / ODS / ODP | 存储正文/单元格/幻灯片 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF |

@@ -475,6 +475,8 @@ mod tests {
             number_format_metadata: None,
             selection: Some(xlsx::SelectionSummary {
                 requested_sheet: Some(xlsx::SheetSelector::Index(1)),
+                defined_name: None,
+                cell_page: None,
                 range,
                 source_sheet_count: 1,
                 source_cell_count: 0,

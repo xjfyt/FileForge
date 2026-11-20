@@ -9,7 +9,7 @@ mod reformat;
 mod render;
 #[cfg(windows)]
 mod windows_job;
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use fileforge_core::delimited::{self, Delimiter};
 use fileforge_core::ooxml_compat::{OoxmlCompatibility, MAX_COMPAT_INPUT_BYTES};
 use fileforge_core::{
@@ -216,6 +216,84 @@ enum ServeCommand {
     /// Stdout is protocol-only; --json is unsupported. Client roots cannot expand launch scope.
     Mcp,
 }
+// Keep Clap's largest legacy command on its own derive frame so the
+// all-feature debug CLI also starts on Windows' default thread stack.
+#[derive(Args)]
+struct ExtractArgs {
+    input: PathBuf,
+    #[arg(long, value_enum)]
+    format: ExtractionFormat,
+    /// CSV/TSV only: explicit encoding. Defaults to UTF-8.
+    #[arg(long, value_enum)]
+    encoding: Option<TableEncoding>,
+    /// CSV/TSV only: override the format's default separator.
+    #[arg(long, value_enum)]
+    delimiter: Option<TableSeparator>,
+    /// PDF only: return readable pages and explicit diagnostics for failed pages. Requires --json.
+    #[arg(long)]
+    allow_partial_pdf_pages: bool,
+    /// PDF only: include bounded ruled tables and merged cell spans. Requires --json and no --to.
+    #[arg(long)]
+    pdf_tables: bool,
+    /// PDF only: select original 1-based pages, for example 1,3-5. Requires --json.
+    #[arg(long)]
+    pages: Option<String>,
+    /// DOCX only: include separate stored header/footer stories in the full report.
+    /// Does not infer pages, section application or visual order. Conflicts with --to.
+    #[arg(long)]
+    include_headers_footers: bool,
+    /// DOCX only: full body report with merge geometry and blank covered grid positions.
+    /// Cannot combine with --to, pictures or header/footer stories; not visual rendering.
+    #[arg(long)]
+    include_merged_cells: bool,
+    /// DOCX only: explicit body-inline picture references and missing-image markers, full report only.
+    /// Conflicts with --to and --include-headers-footers; no decoding or visual layout.
+    #[arg(long)]
+    include_pictures: bool,
+    /// PPTX only: 1-based slides, e.g. 1,3-5. Original source order and indices are retained.
+    /// The entire presentation is parsed before filtering; hidden/blank selected slides remain included.
+    #[arg(long)]
+    slides: Option<String>,
+    /// DOCX: stored-body text or escaped Markdown. PPTX: slide-local text (--to text only).
+    /// DOCX: Omits blocks, hyperlink targets and numbering/style metadata; no Word rendering or list labels.
+    /// PPTX omits structured metadata; keeps generated slide/picture markers, not picture alt text.
+    /// PPTX includes hidden/blank slides, omits picture names/titles/descriptions, and has no Markdown target.
+    /// PDF: stored text or literal Markdown with original page headings.
+    /// Raw stdout is UTF-8. DOCX/PPTX and PDF Markdown include a SHA-256 receipt.
+    #[arg(long, value_enum)]
+    to: Option<DocumentTarget>,
+    /// DOCX/PPTX --to only: experimental no-replace publication; requires --output.
+    /// Uses the same Linux/Windows local NTFS/macOS owner-controlled local APFS restrictions as convert.
+    /// File mode emits metadata only; Windows/macOS published_not_durable returns exit 1.
+    #[arg(long, requires_all = ["output", "to"])]
+    output_root: Option<PathBuf>,
+    /// Single output leaf name; requires --output-root and explicit --to.
+    #[arg(long, requires_all = ["output_root", "to"])]
+    output: Option<PathBuf>,
+    /// XLSX only: select an exact, case-sensitive worksheet name.
+    #[arg(long, conflicts_with = "sheet_index", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    sheet: Option<String>,
+    /// XLSX only: select a one-based worksheet index.
+    #[arg(long, conflicts_with = "sheet", value_parser = clap::value_parser!(u32).range(1..))]
+    sheet_index: Option<u32>,
+    /// XLSX only: return sparse cells in an uppercase A1 cell or A1:B2 rectangle.
+    /// Without a sheet selector, applies to every sheet. The entire workbook is parsed.
+    #[arg(long)]
+    range: Option<String>,
+    /// XLSX only: select one exact defined name with a static local A1 reference.
+    #[arg(long = "name", conflicts_with = "range", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    defined_name: Option<String>,
+    /// XLSX --name only: require the SHA-256 of the exact workbook bytes before parsing.
+    #[arg(long, requires = "defined_name")]
+    expect_sha256: Option<String>,
+    /// XLSX --name only: zero-based offset in the matching sparse cells; requires --max-cells.
+    #[arg(long, requires_all = ["defined_name", "max_cells"], value_parser = clap::value_parser!(u32).range(0..=xlsx::MAX_CELLS as i64))]
+    cell_offset: Option<u32>,
+    /// XLSX --name only: maximum returned cells in a page. The entire workbook is validated first.
+    #[arg(long, requires = "defined_name", value_parser = clap::value_parser!(u32).range(1..=xlsx::MAX_NAMED_RANGE_PAGE_CELLS as i64))]
+    max_cells: Option<u32>,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Bounded PNG/JPEG/WebP info/transcode with resize/crop/rotate/flip; PNG-only editing.
@@ -285,69 +363,8 @@ enum Command {
         length: u32,
     },
     /// Extract complete bounded UTF-8 text (escaped report), CSV/TSV, XLSX cells, DOCX body text or PPTX slide-local text.
-    Extract {
-        input: PathBuf,
-        #[arg(long, value_enum)]
-        format: ExtractionFormat,
-        /// CSV/TSV only: explicit encoding. Defaults to UTF-8.
-        #[arg(long, value_enum)]
-        encoding: Option<TableEncoding>,
-        /// CSV/TSV only: override the format's default separator.
-        #[arg(long, value_enum)]
-        delimiter: Option<TableSeparator>,
-        /// PDF only: return readable pages and explicit diagnostics for failed pages. Requires --json.
-        #[arg(long)]
-        allow_partial_pdf_pages: bool,
-        /// PDF only: include bounded ruled tables and merged cell spans. Requires --json and no --to.
-        #[arg(long)]
-        pdf_tables: bool,
-        /// PDF only: select original 1-based pages, for example 1,3-5. Requires --json.
-        #[arg(long)]
-        pages: Option<String>,
-        /// DOCX only: include separate stored header/footer stories in the full report.
-        /// Does not infer pages, section application or visual order. Conflicts with --to.
-        #[arg(long)]
-        include_headers_footers: bool,
-        /// DOCX only: full body report with merge geometry and blank covered grid positions.
-        /// Cannot combine with --to, pictures or header/footer stories; not visual rendering.
-        #[arg(long)]
-        include_merged_cells: bool,
-        /// DOCX only: explicit body-inline picture references and missing-image markers, full report only.
-        /// Conflicts with --to and --include-headers-footers; no decoding or visual layout.
-        #[arg(long)]
-        include_pictures: bool,
-        /// PPTX only: 1-based slides, e.g. 1,3-5. Original source order and indices are retained.
-        /// The entire presentation is parsed before filtering; hidden/blank selected slides remain included.
-        #[arg(long)]
-        slides: Option<String>,
-        /// DOCX: stored-body text or escaped Markdown. PPTX: slide-local text (--to text only).
-        /// DOCX: Omits blocks, hyperlink targets and numbering/style metadata; no Word rendering or list labels.
-        /// PPTX omits structured metadata; keeps generated slide/picture markers, not picture alt text.
-        /// PPTX includes hidden/blank slides, omits picture names/titles/descriptions, and has no Markdown target.
-        /// PDF: stored text or literal Markdown with original page headings.
-        /// Raw stdout is UTF-8. DOCX/PPTX and PDF Markdown include a SHA-256 receipt.
-        #[arg(long, value_enum)]
-        to: Option<DocumentTarget>,
-        /// DOCX/PPTX --to only: experimental no-replace publication; requires --output.
-        /// Uses the same Linux/Windows local NTFS/macOS owner-controlled local APFS restrictions as convert.
-        /// File mode emits metadata only; Windows/macOS published_not_durable returns exit 1.
-        #[arg(long, requires_all = ["output", "to"])]
-        output_root: Option<PathBuf>,
-        /// Single output leaf name; requires --output-root and explicit --to.
-        #[arg(long, requires_all = ["output_root", "to"])]
-        output: Option<PathBuf>,
-        /// XLSX only: select an exact, case-sensitive worksheet name.
-        #[arg(long, conflicts_with = "sheet_index", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-        sheet: Option<String>,
-        /// XLSX only: select a one-based worksheet index.
-        #[arg(long, conflicts_with = "sheet", value_parser = clap::value_parser!(u32).range(1..))]
-        sheet_index: Option<u32>,
-        /// XLSX only: return sparse cells in an uppercase A1 cell or A1:B2 rectangle.
-        /// Without a sheet selector, applies to every sheet. The entire workbook is parsed.
-        #[arg(long)]
-        range: Option<String>,
-    },
-    /// Render trusted Office documents or PDFs with explicitly configured local tools.
+    Extract(ExtractArgs),
+    /// Render Office documents or PDFs with an explicit local backend.
     Render(render::RenderArgs),
     /// Convert trusted documents with explicitly configured LibreOffice or Pandoc.
     Reformat(reformat::ReformatArgs),
@@ -498,6 +515,9 @@ enum WorkflowCommand {
         /// Explicit OOXML format.
         #[arg(long, value_enum)]
         format: InventoryFormat,
+        /// XLSX only: include inert defined-name expressions and scope in a JSON report.
+        #[arg(long)]
+        include_defined_names: bool,
     },
     /// Export supported ruled PDF tables as a text-only XLSX workbook, one sheet per table.
     PdfTablesXlsx {
@@ -796,6 +816,30 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
     });
     value["reformat"] = reformat::capabilities();
     value["engine_preflight"] = engine_preflight::capabilities();
+    value["xlsx_named_range"] = json!({
+        "command": "extract --format xlsx --name",
+        "name_match": "exact_case_sensitive",
+        "explicit_sheet_scope": "sheet_local_then_workbook",
+        "missing_sheet_scope": "require_unique_name_across_scopes",
+        "expression_scope": "one_local_worksheet_static_a1_cell_or_rectangle",
+        "sheet_selectors": ["--sheet", "--sheet-index"],
+        "conflicts_with_range": true,
+        "source_sha256": true,
+        "source_hash_scope": "same_bounded_workbook_bytes",
+        "expected_source_sha256_flag": "--expect-sha256",
+        "cell_pagination": {
+            "offset_flag": "--cell-offset",
+            "max_cells_flag": "--max-cells",
+            "offset_base": 0,
+            "max_offset": xlsx::MAX_CELLS,
+            "max_cells": xlsx::MAX_NAMED_RANGE_PAGE_CELLS,
+            "scope": "selected_sparse_cells",
+            "output_only": true
+        },
+        "formulas_evaluated": false,
+        "external_references_followed": false,
+        "parsing_scope": "entire_workbook"
+    });
     value["office_inventory"] = json!({
         "command": "office-inventory",
         "formats": ["pptx", "xlsx"],
@@ -810,6 +854,18 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         "stored_body_returned": false,
         "worksheet_payloads_read": false,
         "slide_root_visibility_checked": true,
+        "xlsx_defined_names": {
+            "flag": "--include-defined-names",
+            "default": false,
+            "always_json": true,
+            "local_sheet_index_base": 1,
+            "max_names": xlsx::MAX_DEFINED_NAMES,
+            "max_name_bytes": xlsx::MAX_DEFINED_NAME_BYTES,
+            "max_expression_bytes": xlsx::MAX_DEFINED_NAME_EXPRESSION_BYTES,
+            "max_retained_text_bytes": xlsx::MAX_DEFINED_NAMES_TEXT_BYTES,
+            "expressions_evaluated": false,
+            "references_resolved": false
+        },
         "writes_files": false,
         "mcp_available": false
     });
@@ -1123,7 +1179,7 @@ fn run(cli: Cli) -> io::Result<u8> {
         Command::Formats => return emit_formats(cli.json),
         _ => (),
     }
-    if let Command::Extract {
+    if let Command::Extract(ExtractArgs {
         format,
         encoding,
         delimiter,
@@ -1134,13 +1190,14 @@ fn run(cli: Cli) -> io::Result<u8> {
         sheet,
         sheet_index,
         range,
+        defined_name,
         to,
         slides,
         include_headers_footers,
         include_pictures,
         include_merged_cells,
         ..
-    } = &cli.command
+    }) = &cli.command
     {
         if *allow_partial_pdf_pages && (!cli.json || !matches!(format, ExtractionFormat::Pdf)) {
             return emit_local_job(
@@ -1286,6 +1343,17 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             return Ok(2);
         }
+        if defined_name.is_some() && !matches!(format, ExtractionFormat::Xlsx) {
+            return emit_local_job(
+                Err(fileforge_core::Error {
+                    code: "invalid_arguments",
+                    message: "--name requires --format xlsx".into(),
+                    exit_code: 2,
+                }),
+                cli.json,
+                |_| String::new(),
+            );
+        }
         if !matches!(format, ExtractionFormat::Xlsx)
             && (sheet.is_some() || sheet_index.is_some() || range.is_some())
         {
@@ -1412,7 +1480,7 @@ fn run(cli: Cli) -> io::Result<u8> {
         cli.command,
         Command::Convert { .. }
             | Command::Verify { .. }
-            | Command::Extract { to: Some(_), .. }
+            | Command::Extract(ExtractArgs { to: Some(_), .. })
             | Command::ExtractImage { .. }
             | Command::ReadText { .. }
             | Command::SearchText { .. }
@@ -2404,7 +2472,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Pptx,
             to: Some(DocumentTarget::Text),
@@ -2412,7 +2480,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             output,
             slides,
             ..
-        } => {
+        }) => {
             let mut result =
                 pptx::extract_with_selection(&policy, &input, &pptx::Selection { slides });
             if result.presentation.is_some() {
@@ -2502,12 +2570,12 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Pptx,
             slides,
             ..
-        } => {
+        }) => {
             let report = pptx::extract_with_selection(&policy, &input, &pptx::Selection { slides });
             let preamble = if cli.json {
                 ""
@@ -2543,14 +2611,14 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(report.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Docx,
             to: Some(target),
             output_root,
             output,
             ..
-        } => {
+        }) => {
             let representation = match target {
                 DocumentTarget::Text => docx::Representation::Text,
                 DocumentTarget::Md => docx::Representation::Markdown,
@@ -2631,14 +2699,14 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Docx,
             include_headers_footers,
             include_pictures,
             include_merged_cells,
             ..
-        } => {
+        }) => {
             let report = if include_merged_cells {
                 docx::extract_with_merged_cells(&policy, &input)
             } else if include_pictures {
@@ -2677,21 +2745,37 @@ fn run(cli: Cli) -> io::Result<u8> {
             out.write_all(&encoded)?;
             Ok(report.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Xlsx,
             sheet,
             sheet_index,
             range,
+            defined_name,
+            expect_sha256,
+            cell_offset,
+            max_cells,
             ..
-        } => {
-            let selection = xlsx::Selection {
-                sheet: sheet.map(xlsx::SheetSelector::Name).or_else(|| {
-                    sheet_index.map(|index| xlsx::SheetSelector::Index(index as usize))
-                }),
-                range,
+        }) => {
+            let sheet = sheet
+                .map(xlsx::SheetSelector::Name)
+                .or_else(|| sheet_index.map(|index| xlsx::SheetSelector::Index(index as usize)));
+            let report = if let Some(name) = defined_name {
+                let page = max_cells.map(|max_cells| xlsx::NamedRangeCellPage {
+                    offset: cell_offset.unwrap_or(0) as usize,
+                    max_cells: max_cells as usize,
+                });
+                xlsx::extract_named_range_with_page(
+                    &policy,
+                    &input,
+                    &name,
+                    sheet,
+                    expect_sha256.as_deref(),
+                    page,
+                )
+            } else {
+                xlsx::extract_selected(&policy, &input, &xlsx::Selection { sheet, range })
             };
-            let report = xlsx::extract_selected(&policy, &input, &selection);
             // Prepare and validate the entire representation before touching stdout.
             let Some(encoded) = bounded_json(&report, xlsx::MAX_JSON_BYTES) else {
                 emit(
@@ -2739,7 +2823,7 @@ fn run(cli: Cli) -> io::Result<u8> {
         }
         // Every non-OOXML stored-text reader answers with the same envelope, so
         // one arm covers the whole family and the --to text path stays uniform.
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format:
                 format @ (ExtractionFormat::Doc
@@ -2752,7 +2836,7 @@ fn run(cli: Cli) -> io::Result<u8> {
                 | ExtractionFormat::Epub),
             to,
             ..
-        } => {
+        }) => {
             let kind = match format {
                 ExtractionFormat::Doc => Some(fileforge_core::legacy::Kind::Doc),
                 ExtractionFormat::Xls => Some(fileforge_core::legacy::Kind::Xls),
@@ -2828,7 +2912,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Pdf,
             to,
@@ -2836,7 +2920,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             pdf_tables,
             pages,
             ..
-        } => {
+        }) => {
             use fileforge_core::pdf_text;
             let options = pdf_text::ExtractOptions {
                 allow_partial_pages: allow_partial_pdf_pages,
@@ -2951,11 +3035,11 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format: ExtractionFormat::Text,
             ..
-        } => {
+        }) => {
             let result = plain_text::extract(&policy, &input);
             let Some(encoded) = bounded_json(&result, plain_text::MAX_EXTRACTION_JSON_BYTES) else {
                 if cli.json {
@@ -3060,9 +3144,27 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
-        Command::Workflow(WorkflowCommand::OfficeInventory { input, format }) => {
+        Command::Workflow(WorkflowCommand::OfficeInventory {
+            input,
+            format,
+            include_defined_names,
+        }) => {
             use fileforge_core::office_inventory;
-            let result = office_inventory::inspect(&policy, &input, format.into());
+            let as_json = cli.json || include_defined_names;
+            let result = if include_defined_names {
+                if !matches!(format, InventoryFormat::Xlsx) {
+                    let error = error_value(
+                        "invalid_arguments",
+                        "--include-defined-names requires --format xlsx",
+                        2,
+                    );
+                    emit(&error, as_json, "")?;
+                    return Ok(2);
+                }
+                office_inventory::inspect_xlsx_with_defined_names(&policy, &input)
+            } else {
+                office_inventory::inspect(&policy, &input, format.into())
+            };
             let Some(bytes) = bounded_json(&result, office_inventory::MAX_REPORT_BYTES) else {
                 let error = error_value(
                     "security_rejected",
@@ -3071,12 +3173,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 );
                 emit(
                     &error,
-                    cli.json,
+                    as_json,
                     "Office inventory report exceeds output budget",
                 )?;
                 return Ok(4);
             };
-            if cli.json {
+            if as_json {
                 io::stdout().lock().write_all(&bytes)?;
             } else {
                 if let Some(inventory) = result.office_inventory {
@@ -3275,13 +3377,13 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.exit_code)
         }
-        Command::Extract {
+        Command::Extract(ExtractArgs {
             input,
             format,
             encoding,
             delimiter,
             ..
-        } => {
+        }) => {
             let format = match format {
                 ExtractionFormat::Csv => Delimiter::Csv,
                 ExtractionFormat::Tsv => Delimiter::Tsv,

@@ -119,7 +119,7 @@ PDF 优先用 `document-info` 取得页树计数，再按 1 基源页读取 `doc
 
 ### Office 目录与正文定位
 
-`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
+`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`--include-defined-names` 显式返回定义名称及惰性表达式、作用域和隐藏标志，见 [XLSX 定义名称目录](xlsx-extraction.md#定义名称目录)。`extract --format xlsx --name` 可解析单一本地静态范围并返回原坐标的稀疏格。回执 `input.sha256` 与 `input.bytes_hashed` 绑定本次解码字节；传入 `--expect-sha256` 可在解析前拒绝原件版本变化。用 `--max-cells` 启用单页回执，续页使用 `workbook.selection.cell_page.next_offset` 和同一 `--expect-sha256`。每页仍验证整本工作簿。见 [名称选区合同](xlsx-extraction.md#按定义名称选取静态区域)。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
 
 FileForge 负责可独立运行的本地探测、解析、转换和渲染。扫描或混合 PDF 的 `document.pages_needing_ocr` 列出缺少可读文本层的页，宿主可以用 `render` 取得这些页的静态图像。
 OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责。 [MiWork 覆盖矩阵](miwork-coverage.md)
