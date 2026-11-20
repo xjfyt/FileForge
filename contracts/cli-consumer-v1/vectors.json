@@ -1,0 +1,168 @@
+{
+  "vectors_version": "1.0",
+  "report_schema_version": "1.0",
+  "fixtures": {
+    "broken.pdf": "1e7313ace78f0fb481a486939b4885902663102818090805515553d84e0bbfd3",
+    "guide.txt": "ec0279094cf2b65a8751b95a22ebbfd65477cc293c7c15cc8506013e019afbbc",
+    "selected.pdf": "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae"
+  },
+  "cases": [
+    {
+      "id": "capability-discovery",
+      "args": ["capabilities"],
+      "exit": 0,
+      "expect": {
+        "/workflow_routing/document_metadata": "document-info",
+        "/document_info/metadata_decodes_page_content": false
+      }
+    },
+    {
+      "id": "pdf-prefix-is-not-page-tree-validation",
+      "args": ["inspect", "--sha256", "broken.pdf"],
+      "exit": 0,
+      "expect": {
+        "/status": "success",
+        "/input/detected_format": "pdf",
+        "/input/evidence": "prefix_only",
+        "/input/sha256": "1e7313ace78f0fb481a486939b4885902663102818090805515553d84e0bbfd3",
+        "/outputs": []
+      },
+      "absent": ["/document_info", "/text"]
+    },
+    {
+      "id": "pdf-metadata-only",
+      "args": ["document-info", "--sha256", "selected.pdf"],
+      "exit": 0,
+      "expect": {
+        "/status": "success",
+        "/input/detected_format": "pdf",
+        "/input/sha256": "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae",
+        "/input/bytes_hashed": 1103,
+        "/document_info/format": "pdf",
+        "/document_info/pagination/count": 4,
+        "/document_info/pagination/basis": "verified_page_tree",
+        "/document_info/coverage": "metadata_only",
+        "/document_info/sampled_pages": [],
+        "/outputs": []
+      },
+      "absent": ["/text", "/sections"]
+    },
+    {
+      "id": "pdf-metadata-partial-sample",
+      "args": ["document-info", "--sha256", "--sample-pages", "4,1,3", "selected.pdf"],
+      "exit": 5,
+      "expect": {
+        "/status": "partial",
+        "/input/sha256": "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae",
+        "/document_info/format": "pdf",
+        "/document_info/pagination/count": 4,
+        "/document_info/pagination/basis": "verified_page_tree",
+        "/document_info/coverage": "sample_only",
+        "/document_info/sampled_pages/0/page": 1,
+        "/document_info/sampled_pages/0/status": "has_stored_text",
+        "/document_info/sampled_pages/1/page": 3,
+        "/document_info/sampled_pages/1/status": "no_readable_stored_text",
+        "/document_info/sampled_pages/2/page": 4,
+        "/document_info/sampled_pages/2/status": "decode_failed",
+        "/document_info/sampled_pages/2/diagnostic/code": "unsupported_pdf",
+        "/document_info/pages_needing_ocr": [3],
+        "/outputs": []
+      },
+      "absent": ["/document_info/sampled_pages/3", "/text", "/sections"],
+      "stdout_excludes": ["FILEFORGE_CONTRACT_PAGE_ONE", "FILEFORGE_CONTRACT_UNSELECTED"]
+    },
+    {
+      "id": "pdf-selected-text-with-ocr-page",
+      "args": ["document", "--pages", "3,1", "--sections-only", "--expect-sha256", "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae", "selected.pdf"],
+      "exit": 0,
+      "expect": {
+        "/status": "success", "/format": "pdf", "/text_representation": "sections_only", "/text": "", "/text_chars": 27,
+        "/pages": 4, "/pages_selected": [1, 3], "/pages_needing_ocr": [3], "/needs_ocr": false,
+        "/sections/0/name": "Page 1", "/sections/0/text": "FILEFORGE_CONTRACT_PAGE_ONE",
+        "/sections/1/name": "Page 3", "/sections/1/text": "",
+        "/input/sha256": "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae"
+      },
+      "absent": ["/sections/2"],
+      "stdout_excludes": ["FILEFORGE_CONTRACT_UNSELECTED"]
+    },
+    {
+      "id": "pdf-selected-partial-text",
+      "args": ["document", "--pages", "4,1,3", "--sections-only", "--allow-partial-pdf-pages", "--expect-sha256", "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae", "selected.pdf"],
+      "exit": 5,
+      "expect": {
+        "/status": "partial", "/format": "pdf", "/text_representation": "sections_only", "/text": "", "/text_chars": 27,
+        "/pages": 4, "/pages_selected": [1, 3, 4], "/pages_needing_ocr": [3], "/needs_ocr": false, "/pages_undecodable": [4],
+        "/sections/0/name": "Page 1", "/sections/0/text": "FILEFORGE_CONTRACT_PAGE_ONE",
+        "/sections/1/name": "Page 3", "/sections/1/text": "",
+        "/fidelity": "lossy_partial_content", "/page_diagnostics/0/page": 4, "/page_diagnostics/0/code": "unsupported_pdf",
+        "/input/sha256": "0bad28f8ea5d504ebe10f7cbdce7c67c52ce30be637ff79d35c3ae928ce899ae"
+      },
+      "absent": ["/sections/2"],
+      "stdout_excludes": ["FILEFORGE_CONTRACT_UNSELECTED"]
+    },
+    {
+      "id": "pdf-selected-failed-without-partial-opt-in",
+      "args": ["document", "--pages", "4,1,3", "--sections-only", "selected.pdf"],
+      "exit": 3,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "unsupported_pdf", "/sections": [], "/text": ""},
+      "stdout_excludes": ["FILEFORGE_CONTRACT_PAGE_ONE", "FILEFORGE_CONTRACT_UNSELECTED"]
+    },
+    {
+      "id": "pdf-reject-mismatched-source-revision",
+      "args": ["document", "--pages", "1", "--sections-only", "--expect-sha256", "0000000000000000000000000000000000000000000000000000000000000000", "selected.pdf"],
+      "exit": 2,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "document_source_changed", "/sections": [], "/text": ""},
+      "stdout_excludes": ["FILEFORGE_CONTRACT_PAGE_ONE", "FILEFORGE_CONTRACT_UNSELECTED"]
+    },
+    {
+      "id": "pdf-reject-out-of-range-page",
+      "args": ["document", "--pages", "5", "--sections-only", "selected.pdf"],
+      "exit": 2,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "invalid_pdf_page_selection", "/sections": [], "/text": ""}
+    },
+    {
+      "id": "pdf-reject-invalid-page-tree",
+      "args": ["document-info", "broken.pdf"],
+      "exit": 2,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "invalid_pdf", "/document_info": null, "/outputs": []}
+    },
+    {
+      "id": "pdf-reject-input-budget",
+      "args": ["--max-bytes", "10", "document-info", "selected.pdf"],
+      "exit": 4,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "security_rejected", "/document_info": null, "/outputs": []}
+    },
+    {
+      "id": "plain-text-document-preserves-crlf",
+      "args": ["document", "--no-sections", "guide.txt"],
+      "exit": 0,
+      "expect": {"/status": "success", "/format": "text", "/source": "decoded_utf8_text", "/text": "Synthetic FileForge fixture.\r\nSecond line.\r\n", "/text_chars": 44, "/sections": [], "/pages": null}
+    },
+    {
+      "id": "plain-text-window-is-byte-scoped",
+      "args": ["read-text", "--offset", "0", "--length", "9", "guide.txt"],
+      "exit": 0,
+      "expect": {"/status": "success", "/page/start_byte": 0, "/page/end_byte": 9, "/page/next_offset": 9, "/page/entire_source_validated": false, "/page/end_of_file": false, "/page/text": "Synthetic"}
+    }
+  ],
+  "publication": {
+    "args": ["convert", "guide.txt", "--format", "text", "--to", "html"],
+    "destination": "guide.html",
+    "synced": {
+      "id": "publication-synced",
+      "exit": 0,
+      "expect": {"/status": "success", "/publication/state": "published", "/publication/published": true, "/publication/overwrite": false, "/publication/file_sync_completed": true, "/publication/directory_sync_completed": true}
+    },
+    "unconfirmed": {
+      "id": "publication-unconfirmed",
+      "exit": 1,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "output_published_not_durable", "/publication/state": "published_not_durable", "/publication/published": true, "/publication/overwrite": false, "/publication/file_sync_completed": true, "/publication/directory_sync_completed": false, "/publication/durability": "unconfirmed"}
+    },
+    "collision": {
+      "id": "publication-collision",
+      "exit": 1,
+      "expect": {"/status": "failed", "/diagnostics/0/code": "output_exists", "/publication/state": "not_published", "/publication/published": false, "/publication/bytes_published": 0, "/outputs": []},
+      "absent": ["/publication/sha256"]
+    }
+  }
+}

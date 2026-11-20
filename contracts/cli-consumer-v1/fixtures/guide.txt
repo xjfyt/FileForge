@@ -1,0 +1,2 @@
+Synthetic FileForge fixture.
+Second line.

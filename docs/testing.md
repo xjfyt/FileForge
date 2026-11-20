@@ -23,6 +23,8 @@ python3 scripts/check_docs.py
 
 它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
 
+双仓适配可使用 [CLI v1 共享夹具与向量](../contracts/cli-consumer-v1/README.md)。`consumer_contract` 运行实际 CLI，检验可稳定消费的字段、退出码和原件/产物约束。Linux 发布专项使用支持原子发布的文件系统。最低系统验收设置 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1`，避免将平台不支持误判为通过。
+
 PDF 分页 Markdown 和框线表格可用 `cargo test --locked -p fileforge-cli --test pdf` 回归。真实文件的本机工具对照及复测方式见 [PDF 性能与效果对照](pdf-benchmark-20261112.md)。
 
 版本一致性还可用 Python 3.11+ 标准库单独检查（不替代 Rust 编译或运行测试）：
