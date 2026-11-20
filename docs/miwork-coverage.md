@@ -1,10 +1,12 @@
 # FileForge 对 MiWork 文件处理能力的覆盖
 
-FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的 `capabilities` 为准。下文 MiWork 行为固定于所列源码基线；不能用其历史测试段落判断 FileForge 当前是否支持某功能。PPT/PPTX 整篇/选页导图、XLSX 可见表/A1 区域打印均已实现。
+FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `capabilities`。MiWork 的基线审计与后续显式接入分别记录源码证据。
 
 审计日期 2026-11-10。MiWork 对照基线为本地相邻仓库提交 `9d1238acff1e7265552b7992cedf3bf47d708c01`，依据已注册工具、执行路由、格式读取器和宿主接线。云端部分记录客户端实现的请求与回执契约，本轮没有调用生产服务或上传样本。
 
 2026-11-13 的本地接入以 MiWork `c2001c8c` 为基线增加了可选 FileForge worker。设置 `MIWORK_FILEFORGE_EXE` 后，`pdf_read(mode=info)` 查询验证页数、源 SHA-256 和可选样本。`pdf_read(mode=text,pages="1,3-5")` 返回待 OCR 页、失败页与逐页正文，可传 `expectedSha256` 验证源版本。旧正文和 probe 入口沿用原实现。按回执页号使用 `file_convert(engine=local,indexes)` 出图时，也可传同一摘要再调用图片 OCR。框线表可由 FileForge `pdf-tables-xlsx` 生成工作簿。 [接入与验收计划](proposals/agent-document-processing.md)
+
+2026-11-20 的本地接入在 MiWork 工作树增加显式 PDF 页图、DOCX 正文和 XLSX 静态命名范围分页。以上入口使用管理员配置的本地 FileForge。省略 `engine` 或 `backend` 时仍使用原有自动转换或默认读取。适配源码见 M14–M16。
 
 表中的「可承接」指同一类本地操作可用 FileForge 实现，仍需适配宿主的参数与回执。「部分」指仅覆盖明确列出的格式、输出或语义。「宿主」指产品权限、第三方服务或业务状态仍由 MiWork 负责。
 
@@ -14,7 +16,7 @@ FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的
 | --- | --- | --- | --- |
 | `file_convert` Office → PDF | Word、演示和 Excel 家族优先 Office 自动化，其次探测到的 LibreOffice；可按市场走云 `toPdf`。Windows 隐藏独立 Microsoft Office 实例；macOS PDF 导出另有 AppleScript 路线 | **可承接显式本地导出**。LibreOffice 后端支持 DOC/DOCX/PPT/PPTX/XLS/XLSX/RTF/ODF 家族，另可选择 WordCraft 或 DeckCraft 的指定格式。Microsoft Office 实例管理和云回退由宿主处理，引擎、字体、分页和版式须独立验收 | M1、M2 |
 | `file_convert` Office → 页图 | Windows 隐藏 Office 导 PDF 后用 Hayro；可按市场走云 `toImg`。WPS 安装探测不代表可隔离的 Microsoft Office 实例。非 Windows 没有相同的本机 Office 页图链 | **可承接显式本地导出**。上述文档由匹配后端导出 PDF，再由 Poppler 生成 PNG 或 JPG。Calc 按其整工作簿打印设置分页 | M1、M2 |
-| `file_convert` PDF → 页图 | PDF 直接经本地 Hayro 输出 PNG/JPG。支持 1 基 `indexes` 或 `beginPage`/`endPage`，返回 `renderedPageMap` | **可承接**。FileForge 以 `--pages` 接收编号和闭区间，按 `--to png\|jpg` 出图，以 `outputs[].source_page` 映射宿主页号。页图质量依不同栅格器验证 | M1、M2 |
+| `file_convert` PDF → 页图 | 默认本机路线直接通过 Hayro 输出 PNG/JPG。显式 `engine=fileforge` 可读整份，或用一基 `indexes` 或成对的 `beginPage`/`endPage` 选页。可传 `expectedSha256`，成功返回 `renderedPageMap` | **已接入显式本地 worker**。FileForge 需带 `pdf-render-native`，用 `render --backend hayro` 在 worker 进程内处理 PDF。宿主核验清单、页序、格式、尺寸和产物摘要，之后发布并登记产物。[原生 PDF 页图契约](integration-contract.md#原生-pdf-页图) | M1、M2、M14 |
 | `file_convert` XLSX 指定表或区域 → PDF | `sheet` 按精确表名选择，`range` 可限定 A1 打印区域。只走本机 Excel，回执明确输出该表全部打印页 | **可承接显式本地导出**。`render --backend libreoffice --sheet NAME [--range A1:B8]` 打印可见表，支持 PDF、PNG 和 JPG。分页由 Calc 决定，接入时需对照 Microsoft Excel 的效果 | M1、M2 |
 | `file_convert` MD/TXT、HTML → PDF/页图 | HTML 无头浏览器打印。MD/TXT 的页图先用托管 Pandoc 转 HTML，再以源目录为基址打印；MD/TXT → PDF 的矩阵另走 Pandoc 生成 DOCX 后交给 Office | **部分**。MD/TXT/HTML 可先通过 `reformat` 生成 DOCX，再走 `render`。此组合采用文档布局。浏览器 CSS、相对资源和原始 HTML 打印仍由专门后端处理 | M1、M2 |
 | `file_convert` 旧 Office → OOXML、DOCX/MD/HTML 互转 | DOC/PPT/XLS 到同家族 OOXML，Windows Office/macOS AppleScript 与矩阵允许的云服务。MD/HTML/DOCX 的部分路线使用托管 Pandoc | **部分**。`reformat` 支持 LibreOffice 的 DOC/RTF → DOCX、XLS → XLSX、PPT → PPTX，以及 Pandoc 的 MD/HTML/TXT → DOCX、DOCX → MD/HTML/TXT、MD ↔ HTML、HTML → TXT 和 TXT → HTML。只暂存源文件，资源或格式可能省略。MiWork 的同格式复制仍由宿主承担。FileForge 另有纯 Rust 的文本、表格和 OOXML 存储内容转换 | M1、M2 |
@@ -24,21 +26,37 @@ FileForge 当前完整能力以[能力总览](capabilities.md)及当前构建的
 
 咪鼠转换端口向 `/api/v3/fileConvert/{toWord,toExcel,toPpt,toPdf,toImg}` 发送 multipart，包含文件、每次重算的 `sign` 和可选选页字段。客户端以业务状态 `10010` 及返回路径为成功依据，再下载二进制并登记。页图服务响应只带 URL，宿主将请求页序与返回文件数核对后生成页码映射。该链路的可用性、服务端引擎版本和版式质量需要另外验收。 [FileForge 渲染与回执](integration-contract.md#二页图与-pdf-渲染)
 
+MiWork 的显式 PDF 页图在本机按 Hayro 0.8.0、白底、最长边 1600 像素、最多放大两倍、JPEG 质量 90 处理。源输入最多 64 MiB、5000 个原页、一次最多 256 个选中页。总预算为 2.56 亿像素和 128 MiB 产物，宿主另核验每页最多 16 MiB，清单最多 1 MiB。宿主可按取消信号或 90 秒时限结束 worker。直接运行 FileForge CLI 时，可按原生命令合同调节出图预算。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
+
 ## 文档、表格和 OCR 读取
 
 | MiWork 入口或路线 | 实际实现 | FileForge 覆盖与接入边界 | MiWork 证据 |
 | --- | --- | --- | --- |
-| `doc_read(mode=text)`、`read_file` 文档分支 | 走 `miwork-doc-extract`。AnyDoc 读 Office、ODF、RTF、EPUB 等；PDF 走 pdf-inspector。MiWork Agent 白名单还含 `xlsb`、宏启用及模板等扩展 | **部分**。FileForge 的 `document` 可承接主流存储正文读取并返回来源、页/节、警告和损失。可选只读 MCP 的 `fileforge_document` 要求 `accept_stored_content:true`，按需用 `include_sections:true` 返回分段。XLSB、宏启用 OOXML、受保护文件，以及演讲者备注、故事和 PDF 通用表格识别仍有差距（CLI 的显式框线表格模式只覆盖有界子集） | M5 |
+| `doc_read(mode=text)`、`read_file` 文档分支 | 走 `miwork-doc-extract`。AnyDoc 读 Office、ODF、RTF、EPUB 等；PDF 走 pdf-inspector。MiWork Agent 白名单还含 `xlsb`、宏启用及模板等扩展 | **部分**。FileForge 的 `document` 可承接主流存储正文读取并返回来源、页/节、警告和损失。MiWork 本地实验入口 `doc_read(backend=fileforge)` 已接 PPTX 正文和备注，可用 `slides` 指定原页并核对源摘要。`read_file` 和默认 `doc_read` 继续走现行读取器。可选只读 MCP 的 `fileforge_document` 要求 `accept_stored_content:true`，按需用 `include_sections:true` 返回分段。XLSB、宏启用 OOXML、受保护文件、其他文档辅助故事和 PDF 通用表格识别仍有差距；CLI 的显式框线表格模式只覆盖有界子集 | M5 |
+| `doc_read(mode=text,backend=fileforge)` 的 DOCX | 读取存储正文，可传 `expectedSha256`。宿主返回正文、忠实度、源摘要及诊断 | **已接入显式本地 worker**。FileForge 用 `document --docx-body --no-sections` 读取同一份已校验字节。直接调用 worker 时可保留独立 `Body` 节，并复用返回摘要查询标题或区块。支持受限正文段落和表格。[DOCX 正文契约](docx-extraction.md#校验来源后读取正文) | M5、M15 |
 | `pdf_read` | 缺省读取正文，`probe` 给抽样类型线索，已配置 FileForge 时 `info` 查页数，`text` 加 `pages` 选读原页 | **已接入可选本地 worker**。显式新路线返回总页数、源页、逐页正文及 OCR 或解码失败状态。缺省全文的旧接口由 MiWork 原读取器继续提供。FileForge CLI 另支持分页 Markdown 与框线表格报告及 XLSX。 | M5 |
-| `doc_read(mode=workbook/range/find/objects/styles)` | XLS/XLSX/CSV/TSV 查询可指定工作表、范围、表名、定义名称、列、字面值/公式搜索和游标。CSV 支持多编码、分隔符与坏行报告，XLSX 可读存储样式 | **部分**。FileForge 的 XLSX 有稀疏结构、选表、A1 范围、公式与有限数字格式声明，XLS 读取字符串公式缓存，CSV/TSV 可显式选择 UTF-8、UTF-16LE/BE、GBK、GB18030 及逗号、分号、制表符、竖线。MiWork 的对象/样式查询、游标、坏行报告和匹配语义仍需独立接口 | M5、M6 |
+| `doc_read(mode=workbook/range/find/objects/styles)` | XLS/XLSX/CSV/TSV 查询可指定工作表、范围、表名、定义名称、列、字面值/公式搜索和游标。CSV 支持多编码、分隔符与坏行报告，XLSX 可读存储样式 | **部分**。FileForge 的 XLSX 有稀疏结构、选表、A1 范围、公式与有限数字格式声明。XLS 读取字符串公式缓存，CSV/TSV 支持显式编码与分隔符。工作簿目录、对象/样式查询、查找、CSV 坏行报告和普通范围查询沿用宿主路线 | M5、M6 |
+| `doc_read(mode=range,backend=fileforge,name)` 的 XLSX | 读取单表静态定义名称，支持精确 `sheet`、`columns`、`cursor`、`expectedSha256` 和分页预算 | **已接入显式本地 worker**。`office-inventory --include-defined-names` 提供名称目录，`extract --name` 解析作用域、校验整本并返回稀疏选区。分页时 worker 只返回本页存储格和所需公式锚点，MiWork 再核验窗口并映射既有单元格合同。 [XLSX 分页契约](xlsx-extraction.md#分页返回名称选区) | M6、M16 |
 | `doc_read(mode=outline/locate)` | 依格式包装结构查询或技能 inspect，返回用于后续编辑的 `fileVersion` 与定位信息 | **部分**。FileForge 提供 DOCX 标题和区块续读，以及 PPTX/XLSX 目录。FileForge 的原件哈希和读取坐标用于核对同一来源，MiWork 继续签发用于编辑的 `fileVersion`。 | M4、M5 |
 | `ocr(mode=accurate/angle/table/formula)`、`inspect_image` | 图片 OCR 在本地解码与验证后按产品配置走咪鼠签名接口，或使用 ModelHub 多模态 Responses。国际包的 Agent OCR 限于基础图片文字读取；`inspect_image` 的视觉理解另走模型链路 | **宿主**。FileForge 可提供本地图片探测和转换。文字识别、表格和公式识别、视觉模型及服务路由由宿主负责 | M7 |
+| `image_measure(op=pixel_diff/dominant_colors/crop)` | 本地测量工作区图片，差异返回分区和热图，主色返回颜色和占比，裁剪可放大 | **部分**。`image pixel-diff --comparison-profile miwork` 采用 8×8 网格、至多 6 个差异区和按需三角对齐，`image dominant-colors` 默认返回至多 5 种主色，`image measure-crop` 可裁剪并放大 1–8 倍。FileForge 有界准入 PNG/JPEG/WebP/BMP/GIF，GIF 使用逻辑画布首帧并返回帧回执，每源上限 4,194,304 像素。MiWork 测量与裁剪的源像素上限分别为 16M 和 64M。两者的解码归一化、很小的网格和越界处理也有差别。MiWork 负责参数适配、文件授权和产物登记。[图像测量合同](image-measurement.md) | M12 |
+| 微信聊天导出 ZIP transcript | `miwork-doc-extract::extract_bytes` 优先尝试微信解析器，能从其他有合法消息头的 TXT 提取并保留多个来源 | **部分**。FileForge `wechat-export` 显式读取已知名称、保留独立会话与源摘要，有独立的 ZIP 和文本上限。通用 `document` 和媒体载荷处理仍沿各自路线。[聊天导出合同](wechat-export.md) | M13 |
 | `ocr(mode=file)` | 扫描 PDF Agent OCR 调用咪鼠 `fileOcr`，multipart 上限 20 MiB。`pdf` 别名或 PDF 路径可切入该模式。ModelHub 的 Agent 图片 OCR 不直接收 PDF；允许咪鼠回退且具备权限时由咪鼠处理 | **宿主**。FileForge 报告缺少文本层的页，可按页输出 PNG/JPG，宿主决定是否以及如何执行文字识别 | M7 |
 | `web_fetch` 下载文档分支 | 对完整且有界的 HTTP 文档响应本地抽取，返回 `needsOcr`、页数和覆盖信息。HTML 抓取、Jina 与中文市场 webParser 是独立的网络路由 | **部分**。已准入的本地文档可交给 FileForge。网络请求、重定向、凭据、下载大小和 HTML 正文抽取仍归宿主 | M8 |
+
+显式 DOCX 读取上限为 64 MiB 源字节及 30 秒 worker 运行时间。MiWork `maxBytes` 计量最终 JSON，默认 48 KiB，可设 4096–524288 字节。遇到兼容性省略，回执以 `lossy_partial_content` 和 `losses` 标明，普通正文返回 `body_text_only`。正文回执超限时返回显式错误。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文)
+
+显式 XLSX 查询也受 64 MiB 源字节和 30 秒 worker 时限限制。定义名称和表名区分大小写，均限 1024 UTF-8 字节。指定表时先查该表局部作用域，再查工作簿作用域并核对目标表。省略表时名称须在所有作用域中唯一。CLI 每页可选 1–2000 个存储格，零基偏移最大 100000，每页复查完整工作簿，工作簿存储格上限也是 100000，JSON 上限为 16 MiB。
+
+MiWork 每页默认至多返回 100 项并使用 48 KiB 最终 JSON，可分别设 1–2000 项及 4096–524288 字节。`maxScanCells` 可设 1–2000000，默认 250000，每次新 worker 窗口仍受上述 2000 格限制。`columns` 最多 256 个一基列号（1–16384），列筛除的存储格也计入扫描，可得到空页和有效续读游标。游标绑定源路径、SHA-256 和查询，续页省略 `expectedSha256` 时仍按游标核验。旧的整选区游标保持读取兼容。
+
+在 XLSX 原始回执中，FileForge 保留普通公式、共享或数组锚点与跟随格元数据，以及已存缓存。页外锚点仅提供解释所需的公式，省略对应的值与样式。MiWork 用已核验的前置共享锚点展开兼容公式，数组公式保留锚点和已存成员值语义。缓存缺失明确标记，已有缓存的计算时间未知。无法按既有合同解释的公式或格式元数据返回 `FILEFORGE_XLSX_UNSUPPORTED`。 [公式契约](xlsx-extraction.md#共享与数组公式元数据)
 
 咪鼠图片 OCR 的客户端路径为 `/api/v3/aigc/ocr/{accurate,ocrAngle,table,formula}`，PDF 走同组 `fileOcr`。MiWork 可在允许的渠道上以结构化服务错误报告鉴权、配额、限流和不可用状态。FileForge 的 `needs_ocr` 表示文本层情况，本身不代表识别服务状态。 [FileForge 文本读取契约](stored-text-extraction.md)
 
 FileForge 已补 RTF 常见 CJK 代码页和 ODS 缺少显示段落时的存储值回退。视觉导出和可编辑格式转换通过 CLI 显式调用，OCR 与模型由宿主执行。 [FileForge MCP 合同](mcp-stdio.md)
+
+MiWork 的 `doc_read` 传 `include_notes=false`，知识抽取传 `true`。现有 `miwork-doc-extract::ExtractOptions` 明确把该字段保留为兼容字段，底层 AnyDoc 的 PPT/PPTX 解析固定附加可读的活动备注。FileForge 的合读模式提供同义的本地处理路线，默认合同行为仍由 MiWork 按入口管理。 [PPTX 备注合同](pptx-extraction.md#演讲者备注)
 
 ## 知识工作台与旧 Wiki
 
@@ -70,9 +88,11 @@ Excel 渲染使用 1 份 XLS 和 4 份 XLSX，确认 60 张 PNG 与 5 张 JPG。
 
 真实语料的已知对照是 138 件样本的存储读取。其中 133 件成功，3 件容器未识别，2 件临时文件被排除。Word/PPT 共 11 件有效样本，4 份 PPTX 共 50 张幻灯片，均约为 16:9 且无隐藏页。这批语料适合验证中文、表格和嵌入图像。隐藏页和 4:3 已用合成夹具覆盖，复杂图表仍需专门验收。 [存储读取证据](stored-text-extraction.md#九测试证据) · [PPTX 画质对照实验](../experiments/pptx-render-fidelity/README.md)
 
+2026-11-20 的 Windows worker 验证中，6 份真实 DOCX 在显式和默认 FileForge 读取下的正文及 `Body` 节完全一致，均保留 1–3 项兼容性省略记录。另对 12 份真实 PDF 的首页生成 PNG，其中 3 份还生成 JPEG，独立核对图像可解码性、格式、尺寸、原页映射和清单。上述样本均核对了源 SHA-256，原件字节保持一致。页图样本核对了产物摘要。此处记录 FileForge CLI 结果，MiWork 核心集成和目标平台发行物各有验收记录。
+
 ## MiWork 源码证据
 
-下列路径相对上述 MiWork 提交根目录。
+下列路径相对 MiWork 仓库根目录。M14–M16 为当前本地适配源码。
 
 | 编号 | 路径与关注点 |
 | --- | --- |
@@ -87,3 +107,8 @@ Excel 渲染使用 1 份 XLS 和 4 份 XLSX，确认 60 张 PNG 与 5 张 JPG。
 | M9 | `crates/miwork-product-shell/src/knowledge_workspace.rs` 的端口组装，`crates/miwork-product-shell/src/knowledge_workspace/source_readers.rs` 的原件读取，`crates/miwork-knowledge-workspace/src/processing.rs` 的策略与证据 |
 | M10 | `crates/miwork-product-shell/src/llm_wiki/host_extractor.rs` 的抽取器版本与错误映射，`crates/miwork-product-shell/src/knowledge_workspace/{document_ocr,pdf_ocr_render,run_binding}.rs` 的 OCR、权限与模型策略 |
 | M11 | `AGENTS.md` 的知识 owner 和发行 feature，`docs/04-modules/13-knowledge/08-host-integration.md` 的宿主接入，`src-tauri/src/knowledge_remote/tools.rs` 的远程工具 |
+| M12 | MiWork `1157ef4fe` 的 `src-tauri/src/tools/image_measure.rs`，涵盖 `crop`、`pixel_diff`、`dominant_colors`、路径授权与产物登记 |
+| M13 | MiWork `1157ef4fe` 的 `crates/wechat-export/src/{lib,archive}.rs` 与 `crates/miwork-doc-extract/src/lib.rs` 的专用 ZIP 解析入口 |
+| M14 | `crates/miwork-product-shell/src/office_toolkit/{file_convert.rs,engines/fileforge_pages.rs,fileforge_worker.rs}` 的显式 PDF 页图、回执核验及有界 worker |
+| M15 | `crates/miwork-product-shell/src/office_toolkit/{tools.rs,fileforge_docx.rs}` 的 DOCX 参数、原件绑定与回执投影 |
+| M16 | `crates/miwork-product-shell/src/office_toolkit/fileforge_xlsx.rs` 和 `crates/miwork-doc-extract/src/spreadsheet/{fileforge.rs,fileforge_paging.rs,fileforge/formulas.rs}` 的命名范围、分页与公式投影 |
