@@ -562,6 +562,13 @@ enum WorkflowCommand {
         #[arg(long)]
         sha256: bool,
     },
+    /// Read named desktop WeChat transcripts from an explicit ZIP as JSON, leaving media unread.
+    WechatExport {
+        input: PathBuf,
+        /// Require the archive SHA-256 before opening its ZIP entries.
+        #[arg(long)]
+        expect_sha256: Option<String>,
+    },
     /// Return a bounded DOCX body outline and any producer-cached page count as JSON.
     DocumentOutline {
         input: PathBuf,
@@ -919,6 +926,21 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         "default_encoding": "utf-8",
         "max_input_bytes": delimited::MAX_INPUT_BYTES,
         "max_decoded_bytes": delimited::MAX_DECODED_BYTES
+    });
+    value["wechat_export"] = json!({
+        "available":cfg!(any(unix,windows)), "command":"wechat-export", "output":"json",
+        "source":"explicit_named_desktop_export_zip", "transcript_basenames":["聊天记录.txt","chat history.txt","chat_history.txt"],
+        "transcript_encodings":["utf-8","gb18030"], "media_decoded":false,
+        "source_sha256":true, "expected_source_sha256":true,
+        "max_archive_bytes":fileforge_core::wechat_export::MAX_ARCHIVE_BYTES,
+        "max_entry_bytes":fileforge_core::wechat_export::MAX_ENTRY_BYTES,
+        "max_entry_compression_ratio":fileforge_core::wechat_export::MAX_ENTRY_RATIO,
+        "max_transcripts":fileforge_core::wechat_export::MAX_TRANSCRIPTS,
+        "max_transcript_bytes":fileforge_core::wechat_export::MAX_TRANSCRIPT_BYTES,
+        "max_decoded_bytes":fileforge_core::wechat_export::MAX_DECODED_BYTES,
+        "max_messages":fileforge_core::wechat_export::MAX_MESSAGES,
+        "max_report_bytes":fileforge_core::wechat_export::MAX_REPORT_BYTES,
+        "content_coverage":"named_transcripts_only", "writes_files":false, "mcp":false
     });
     value["image_transcode_geometry"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","crop":"--crop x,y,width,height (EXIF-oriented visual pixels)","rotate":[90,180,270],"flip":["horizontal","vertical"],"order":["icc_to_srgb","exif_orientation","crop","rotate_clockwise","flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"target_bytes_compatible":false,"max_geometry_pixels":4194304,"max_geometry_side":4096,"retained_samples_exact":true,"hidden_rgb_preserved":true,"no_overwrite":true,"hard_memory_or_time_bound":false});
     value["image_transcode_resize"] = json!({"available":cfg!(feature="image-processing"),"command":"image transcode","required_pair":["--max-width","--max-height"],"algorithm_flag":"--resize-algorithm","algorithms":["lanczos3","nearest"],"default_algorithm":"lanczos3","source_formats":["png","jpeg","webp"],"target_formats":["png","jpeg","webp"],"max_output_pixels":4194304,"max_output_side":4096,"max_output_bytes":8388608,"source_admission_unchanged":true,"allow_upscale":false,"fit":"inside_box_floor_minimum_one_pixel","order":["source_admission","icc_to_srgb","exif_orientation","optional_crop_rotate_flip","resize","explicit_jpeg_alpha_compositing","target_encoding"],"lossless_resampling":false,"hard_memory_or_time_bound":false});
@@ -3334,6 +3356,29 @@ fn run(cli: Cli) -> io::Result<u8> {
                 }
             }
             Ok(exit_code)
+        }
+        Command::Workflow(WorkflowCommand::WechatExport {
+            input,
+            expect_sha256,
+        }) => {
+            let result =
+                fileforge_core::wechat_export::extract(&policy, &input, expect_sha256.as_deref());
+            let Some(encoded) =
+                bounded_json(&result, fileforge_core::wechat_export::MAX_REPORT_BYTES)
+            else {
+                emit(
+                    &error_value(
+                        "security_rejected",
+                        "WeChat export report exceeds the JSON byte budget",
+                        4,
+                    ),
+                    true,
+                    "",
+                )?;
+                return Ok(4);
+            };
+            io::stdout().lock().write_all(&encoded)?;
+            Ok(result.report.exit_code)
         }
         Command::Document {
             input,

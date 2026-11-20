@@ -139,6 +139,10 @@ PPTX→HTML 中的 `[Picture N: image content not extracted]` 是固定缺失标
 `image` 子命令（需 `image-processing` feature）只处理**已经存在的位图文件**的
 info/transcode/resize/crop/rotate/reencode/optimize，不接受文档作为输入。
 
+### 微信桌面导出 ZIP
+
+`wechat-export` 提供单独的有界 JSON 路线，按档案内路径区分会话，支持 `--expect-sha256` 绑定来源。已知文件名、编码、消息格式、媒体范围及错误行为见[聊天导出合同](wechat-export.md)。
+
 ## 三、存储内容报告字段
 
 CLI 默认 `--ooxml-compatibility lossy`，成功响应**可能是显式声明的部分内容**：

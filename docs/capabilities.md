@@ -14,6 +14,7 @@
 | 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号。`--no-sections` 只保留合并正文，PDF 可用 `--json --sections-only` 只保留逐页正文 |
 | 核对来源后读取 DOCX 正文 | `document --docx-body` | 显式 JSON 路线返回源 SHA-256。可用 `--expect-sha256` 在解析 ZIP 前核对原件。发现字段为 `capabilities.document.docx_body`。[DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
 | Word 标题与区块阅读 | `document-outline` / `document-blocks` | DOCX 逻辑标题及一基正文区块。续读可校验原件 SHA-256 |
+| 微信桌面聊天导出 ZIP | `wechat-export` | 显式读取命名文本条目，保留会话边界、消息与源 SHA-256。见[聊天导出合同](wechat-export.md) |
 | 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性（`--include-defined-names` 可读取定义名称），或 PPTX 幻灯片顺序、隐藏状态 |
 | 演讲者备注 | `pptx-notes` | Transitional PPTX 中已存储的演讲者正文段落，可选源幻灯片，独立 JSON 报告。兼容模式跳过未引用的备注部件并记录损失 |
 | 合读演示正文和备注 | `document --include-speaker-notes` | PPTX 专用 JSON 模式，可用 `--slides 1,3-5` 限定输出、`--expect-sha256` 核对版本。回执含总页数、原页、正文及备注部件、源 SHA-256。详见[备注合同](pptx-extraction.md#演讲者备注) |

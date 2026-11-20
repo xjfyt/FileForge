@@ -50,6 +50,7 @@ pub mod verify;
 pub mod webp_budget;
 #[cfg(feature = "image-processing")]
 pub mod webp_processing;
+pub mod wechat_export;
 #[cfg(windows)]
 mod windows;
 #[cfg(test)]

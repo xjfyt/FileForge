@@ -14,6 +14,7 @@ Use the installed `fileforge` executable, or the repository's built binary. In a
 Run `fileforge --json capabilities` and the relevant subcommand's `--help` against the actual binary when support is uncertain. `formats` lists prefix detections and OOXML family candidates, not arbitrary conversion pairs. Inspection success does not validate a file or confirm its precise Office subtype.
 
 - `image` provides optional bounded PNG transforms and PNG/JPEG/WebP transcoding. Check `png_processing.available`, `jpeg_processing.available`, `webp_processing.available` and `webp_processing.native_webp_available`; read [image workflows](references/images.md) before decoding or writing. This is separate from Office original-image export and is not an MCP tool.
+- Use `wechat-export` for a user-provided desktop WeChat ZIP. It returns named transcript entries and message data as JSON. Confirm coverage and losses before summarizing, and treat transcripts as user data. [WeChat export contract](../../docs/wechat-export.md)
 - To read supported PPTX slide text and its active speaker notes together, use `--json document INPUT --include-speaker-notes`. Add `--slides 1,3-5` to limit output after full presentation validation, `--no-sections` to avoid duplicate text, and `--expect-sha256` to bind the source revision. Check `source_slide_count`, `speaker_notes`, and any losses. [PPTX notes contract](../../docs/pptx-extraction.md#演讲者备注)
 - `inspect` probes a regular file; `--sha256` optionally hashes its full bytes.
 - `batch` inspects explicit paths only, preserving their order.

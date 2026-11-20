@@ -52,6 +52,7 @@
 | PDF | `document-info` 查验证页数，可选抽样。正文支持 JSON 选页、逐页部分返回、框线表和有限单行填色表 | `pdf-tables-xlsx` 导出识别出的表及合并格；`extract --to text\|md` 输出正文 | Poppler 或可选进程内 Hayro → PNG/JPG，qpdf 和 `pdfinfo` → 选页 PDF。Pandoc 可经文本桥接 → DOCX，无版式恢复 |
 | ODT / ODS / ODP | 存储正文/单元格/幻灯片 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF |
 | RTF | 正文与常见 CJK 代码页 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 DOCX |
+| 微信桌面聊天导出 ZIP | 显式 `wechat-export` 读取三种已知 TXT 文件名，支持 UTF-8 和 GB18030 | 无 convert 路线 | 只读 JSON，媒体载荷不解析。见[聊天导出合同](wechat-export.md) |
 | EPUB | 按 OPF spine 顺序的正文 | 无 convert 路线 | 没有已接入渲染/reformat 路线 |
 | PNG / JPEG / WebP | 可选 `image info`；`inspect` 只探测 | 使用独立 `image transcode`，不走 convert | 原生图片模块，不需要 Office 引擎；native WebP 是独立 feature |
 | GIF | 签名探测 | 无 | 无动画处理/转码路线 |
