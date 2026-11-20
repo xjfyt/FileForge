@@ -9,6 +9,20 @@ fileforge --root /input document-blocks contract.docx --start-block 10 --max-blo
 
 `--max-entries` 默认 32、最大 128，标题文本最多 256 个字符。区块窗口默认 16 块及 16 KiB 区块 JSON，最大分别为 64 块及 64 KiB。范围控制返回内容，命令仍验证 DOCX 包与正文结构。块坐标依赖同一原件内容，哈希不匹配时返回 `document_source_changed`。
 
+## 校验来源后读取正文
+
+```sh
+fileforge --root /input --json document contract.docx --docx-body
+fileforge --root /input --json document contract.docx --docx-body \
+  --no-sections --expect-sha256 <source-sha256>
+```
+
+`--docx-body` 显式使用 DOCX 正文读取器和统一 `document` 回执。读取器打开一次准入文件，为将要解析的同一份有界字节计算 SHA-256。若给定 `--expect-sha256`，先验证摘要格式，再打开文件，读取后在 ZIP 识别及解码前校验摘要。摘要接受大小写十六进制的 64 位字符串。格式错误返回 `invalid_arguments`，失配返回 `document_source_changed`，均为退出码 2，均无正文。正常的包检查与预算仍生效。
+
+成功回执的 `input.sha256` 是小写摘要，`input.size_bytes` 与 `input.bytes_hashed` 都是已解析源字节长度。正文范围由 `format=docx`、`source=stored_body_text`、`engine=fileforge-docx-subset` 标识。普通正文的 `fidelity` 为 `body_text_only`，有兼容省略时为 `lossy_partial_content` 并保留 `losses`。正文以 `text` 返回，`sections` 含一个同文本的 `Body` 节，包括空正文。传 `--no-sections` 时节列表为空。用同一摘要可调用 `document-outline` 或 `document-blocks` 检验后续读取的原件。
+
+本选项需要全局 `--json`，可与 `--no-sections` 组合。PDF 选页及 PPTX 备注选项使用各自的模式。直接调用 `document` 时继续自动识别格式。
+
 CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
 
 `extract <input> --format docx` 显式读取受限 Transitional DOCX 的**已存储正文文字**，按 XML 顺序返回段落和简单矩形表格。它不是 Word 可见文本提取、布局渲染、完整 DOCX 转换或 OOXML 验证器；扩展名不参与选择，`inspect` 的 Word 家族候选也不调用此提取器。

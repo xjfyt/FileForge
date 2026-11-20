@@ -1444,6 +1444,30 @@ fn parse_body(
 pub fn extract(policy: &Policy, path: &Path) -> ExtractionReport {
     extract_with_stories(policy, path, false)
 }
+
+/// Read the ordinary body projection and bind its report to the exact admitted bytes.
+pub fn extract_body_with_revision(
+    policy: &Policy,
+    path: &Path,
+    expected_sha256: Option<&str>,
+) -> ExtractionReport {
+    // Validate before opening the source. Keep a failed open as a report diagnostic.
+    let source = (|| {
+        if let Some(expected) = expected_sha256 {
+            crate::validate_expected_sha256(expected)?;
+        }
+        policy.open(path)
+    })();
+    extract_opened_mode(
+        policy,
+        path,
+        ExtractionMode {
+            revision: Some(SourceRevision { expected_sha256 }),
+            ..ExtractionMode::default()
+        },
+        source,
+    )
+}
 /// Opt-in isolated header/footer stories; body representations remain body-only.
 pub fn extract_with_stories(
     policy: &Policy,
@@ -1520,26 +1544,54 @@ fn extract_opened_selected(
     extract_opened_mode(
         policy,
         path,
-        include_stories,
-        include_pictures,
-        representation,
-        false,
+        ExtractionMode {
+            include_stories,
+            include_pictures,
+            representation,
+            ..ExtractionMode::default()
+        },
         file,
     )
 }
 /// Explicit gridSpan/vMerge support in a full body report, without visual rendering.
 pub fn extract_with_merged_cells(policy: &Policy, path: &Path) -> ExtractionReport {
-    extract_opened_mode(policy, path, false, false, None, true, policy.open(path))
+    extract_opened_mode(
+        policy,
+        path,
+        ExtractionMode {
+            include_merges: true,
+            ..ExtractionMode::default()
+        },
+        policy.open(path),
+    )
 }
-fn extract_opened_mode(
-    policy: &Policy,
-    path: &Path,
+
+struct SourceRevision<'a> {
+    expected_sha256: Option<&'a str>,
+}
+
+#[derive(Default)]
+struct ExtractionMode<'a> {
     include_stories: bool,
     include_pictures: bool,
     representation: Option<Representation>,
     include_merges: bool,
+    revision: Option<SourceRevision<'a>>,
+}
+
+fn extract_opened_mode(
+    policy: &Policy,
+    path: &Path,
+    mode: ExtractionMode<'_>,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
+    let ExtractionMode {
+        include_stories,
+        include_pictures,
+        representation,
+        include_merges,
+        revision,
+    } = mode;
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-docx-subset";
@@ -1552,6 +1604,15 @@ fn extract_opened_mode(
     let mut log = OmissionLog::default();
     let result = (|| {
         let bytes = read_input(file?, options.max_input_bytes, &mut report)?;
+        if let Some(revision) = revision {
+            let digest = crate::sha256_bytes(&bytes);
+            if let Some(expected) = revision.expected_sha256 {
+                crate::check_expected_sha256(expected, &digest)?;
+            }
+            report.input.size_bytes = Some(bytes.len() as u64);
+            report.input.bytes_hashed = report.input.size_bytes;
+            report.input.sha256 = Some(digest);
+        }
         let parts = xlsx::decode_parts_with_options(&bytes, &options, &mut log).map_err(mapped)?;
         parse_parts_mode_with_options(
             &parts,

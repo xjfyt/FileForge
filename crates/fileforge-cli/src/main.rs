@@ -380,11 +380,20 @@ enum Command {
         /// Omit the duplicate per-page, per-sheet or per-chapter text in the report.
         #[arg(long)]
         no_sections: bool,
+        /// DOCX only: read stored body text with its exact source SHA-256. Requires --json.
+        #[arg(long, conflicts_with_all = ["include_speaker_notes", "sections_only", "pages", "allow_partial_pdf_pages"])]
+        docx_body: bool,
+        /// PPTX only: include checked active speaker note paragraphs with slide-local text. Requires --json.
+        #[arg(long, conflicts_with_all = ["sections_only", "pages", "allow_partial_pdf_pages"])]
+        include_speaker_notes: bool,
+        /// PPTX only: select original one-based slides, e.g. 1,3-5. Requires --include-speaker-notes.
+        #[arg(long, requires = "include_speaker_notes")]
+        slides: Option<String>,
         /// PDF only: return per-page sections without aggregate text. Requires --json.
         #[arg(long, conflicts_with_all = ["no_sections", "to"])]
         sections_only: bool,
-        /// Verify the PDF source revision before decoding selected page content.
-        #[arg(long, requires = "sections_only")]
+        /// Verify the source revision before decoding DOCX body, PDF sections or PPTX body and notes.
+        #[arg(long)]
         expect_sha256: Option<String>,
         /// Return a partial PDF report when individual pages fail. Requires --json.
         #[arg(long)]
@@ -518,6 +527,13 @@ enum WorkflowCommand {
         /// XLSX only: include inert defined-name expressions and scope in a JSON report.
         #[arg(long)]
         include_defined_names: bool,
+    },
+    /// Read stored Transitional PPTX speaker-note paragraphs as a JSON report.
+    PptxNotes {
+        input: PathBuf,
+        /// Source slide numbers/ranges, e.g. 1,3-5. Selection filters emitted results.
+        #[arg(long)]
+        slides: Option<String>,
     },
     /// Export supported ruled PDF tables as a text-only XLSX workbook, one sheet per table.
     PdfTablesXlsx {
@@ -739,6 +755,7 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         "batch_stored_document_text": "batch-document",
         "document_metadata": "document-info",
         "office_inventory": "office-inventory",
+        "pptx_speaker_notes": "pptx-notes",
         "xls_builtin_dates": "xls-dates",
         "docx_outline": "document-outline",
         "docx_body_blocks": "document-blocks",
@@ -777,6 +794,13 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         },
         "sections": "page_per_pdf_page, sheet_per_worksheet, slide_per_slide, chapter_per_spine_item",
         "section_omission_flag": "--no-sections",
+        "docx_body": {
+            "flag": "--docx-body", "requires_json": true, "default": false,
+            "source": "stored_body_text", "includes_source_sha256": true,
+            "expected_source_sha256_flag": "--expect-sha256", "section_name": "Body",
+            "validation_order": "source_digest_before_package_inspection_or_decode"
+        },
+        "pptx_speaker_notes": {"flag":"--include-speaker-notes","requires_json":true,"default":false,"source":"stored_slide_text_with_speaker_notes","part_scope_field":"speaker_notes","includes_source_sha256":true,"expected_source_sha256_flag":"--expect-sha256","raw_notes_validated_before_lossy_normalization":true,"slide_selection": {"flag":"--slides","index_base":1,"source_count_field":"source_slide_count","max_bytes":pptx::MAX_SELECTION_BYTES,"max_terms":pptx::MAX_SELECTION_TERMS,"scope":"output_only_after_full_presentation_admission"}},
         "pdf_sections_only": {"flag":"--sections-only","requires_json":true,"text_representation":"sections_only","expected_source_sha256_flag":"--expect-sha256"},
         "max_workbook_text_bytes": fileforge_core::document::MAX_WORKBOOK_TEXT_BYTES,
         "pdf_only_fields": ["pages", "pages_selected", "needs_ocr", "pdf_type", "pages_needing_ocr"],
@@ -816,6 +840,25 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
     });
     value["reformat"] = reformat::capabilities();
     value["engine_preflight"] = engine_preflight::capabilities();
+    value["pptx_speaker_notes"] = json!({
+        "command": "pptx-notes",
+        "output": "json_report",
+        "representation": "stored_speaker_note_paragraphs_only",
+        "index_base": 1,
+        "selection_filters_output_only": true,
+        "includes_hidden_slides": true,
+        "unreferenced_note_parts": {
+            "strict": "reject",
+            "lossy": "omit_existing_part_with_loss"
+        },
+        "max_slides": pptx::MAX_SLIDES,
+        "max_paragraphs": pptx::MAX_PARAGRAPHS,
+        "max_text_bytes": pptx::MAX_OUTPUT_BYTES,
+        "max_report_bytes": pptx::MAX_JSON_BYTES,
+        "external_relationships_fetched": false,
+        "writes_files": false,
+        "mcp_available": false
+    });
     value["xlsx_named_range"] = json!({
         "command": "extract --format xlsx --name",
         "name_match": "exact_case_sensitive",
@@ -3144,6 +3187,20 @@ fn run(cli: Cli) -> io::Result<u8> {
             }
             Ok(result.report.exit_code)
         }
+        Command::Workflow(WorkflowCommand::PptxNotes { input, slides }) => {
+            let result = pptx::notes::extract(&policy, &input, &pptx::Selection { slides });
+            let Some(bytes) = bounded_json(&result, pptx::MAX_JSON_BYTES) else {
+                let error = error_value(
+                    "security_rejected",
+                    "PPTX speaker notes report exceeds output budget",
+                    4,
+                );
+                emit(&error, true, "")?;
+                return Ok(4);
+            };
+            io::stdout().lock().write_all(&bytes)?;
+            Ok(result.report.exit_code)
+        }
         Command::Workflow(WorkflowCommand::OfficeInventory {
             input,
             format,
@@ -3282,11 +3339,31 @@ fn run(cli: Cli) -> io::Result<u8> {
             input,
             to,
             no_sections,
+            docx_body,
+            include_speaker_notes,
+            slides,
             sections_only,
             expect_sha256,
             allow_partial_pdf_pages,
             pages,
         } => {
+            if docx_body && !cli.json {
+                eprintln!("invalid_arguments: --docx-body requires --json");
+                return Ok(2);
+            }
+            if include_speaker_notes && !cli.json {
+                eprintln!("invalid_arguments: --include-speaker-notes requires --json");
+                return Ok(2);
+            }
+            if expect_sha256.is_some() && !docx_body && !sections_only && !include_speaker_notes {
+                let message = "--expect-sha256 requires --docx-body, --sections-only or --include-speaker-notes";
+                if cli.json {
+                    emit(&error_value("invalid_arguments", message, 2), true, "")?;
+                } else {
+                    eprintln!("invalid_arguments: {message}");
+                }
+                return Ok(2);
+            }
             if sections_only && !cli.json {
                 eprintln!("invalid_arguments: --sections-only requires --json");
                 return Ok(2);
@@ -3315,7 +3392,22 @@ fn run(cli: Cli) -> io::Result<u8> {
                 omit_sections: no_sections || raw_text,
                 pages: pages.as_deref(),
             };
-            let result = if sections_only {
+            let result = if docx_body {
+                fileforge_core::document::extract_docx_body(
+                    &policy,
+                    &input,
+                    no_sections,
+                    expect_sha256.as_deref(),
+                )
+            } else if include_speaker_notes {
+                fileforge_core::document::extract_selected_pptx_with_speaker_notes(
+                    &policy,
+                    &input,
+                    no_sections,
+                    &pptx::Selection { slides },
+                    expect_sha256.as_deref(),
+                )
+            } else if sections_only {
                 fileforge_core::document::extract_pdf_sections_with_revision(
                     &policy,
                     &input,

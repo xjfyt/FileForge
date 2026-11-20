@@ -43,9 +43,9 @@
 | --- | --- | --- | --- |
 | UTF-8 / Markdown 等文本 | `document` / `extract --format text`；局部 `read-text` / `search-text` | text → HTML/MD | `reformat` 的 TXT/MD → DOCX/HTML，可继续将 DOCX 交给 render；没有直接浏览器排版 |
 | CSV / TSV | 显式字符串行列，可选编码/分隔符 | CSV/TSV → CSV/TSV/HTML/MD/XLSX | 没有直接 CSV/TSV 渲染路线，可先生成 XLSX 再 render |
-| DOCX | 正文、简单表格、有限编号/链接、标题和区块窗口；可显式选择页眉页脚、inline 图片、合并几何模式 | DOCX → HTML；`extract --to text\|md` 可另输出正文 | WordCraft/LibreOffice → PNG/JPG/PDF；Pandoc → MD/TXT/HTML |
+| DOCX | 正文、简单表格、有限编号/链接、标题和区块窗口。正文可用 `document --docx-body` 绑定源摘要。可显式选择页眉页脚、inline 图片、合并几何模式 | DOCX → HTML；`extract --to text\|md` 可另输出正文 | WordCraft/LibreOffice → PNG/JPG/PDF；Pandoc → MD/TXT/HTML |
 | DOC | 旧 Word 主正文 | 无 convert 路线 | WordCraft/LibreOffice → PNG/JPG/PDF；LibreOffice → DOCX |
-| PPTX | `office-inventory` 查顺序和隐藏页。正文支持幻灯片文字、表格、图片引用及源页筛选 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
+| PPTX | `office-inventory` 查顺序和隐藏页。正文支持幻灯片文字、表格、图片引用及源页筛选。`pptx-notes` 单读演讲者备注，`document --include-speaker-notes --slides` 可选页合读正文和备注。兼容模式报告未引用备注的省略 | PPTX → HTML/MD；`extract --to text` | DeckCraft/LibreOffice → PNG/JPG/PDF，默认全篇 |
 | PPT | 旧 PowerPoint 幻灯片文字 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 PPTX |
 | XLSX | `office-inventory` 查表名和可见性，加 `--include-defined-names` 读取定义名称。正文支持稀疏格、存储值/公式缓存、合并/有限数字格式声明及选表/选区。`extract --name` 选本地静态定义名称 | 单表 → CSV/TSV/HTML/MD；所有表 → HTML/MD | LibreOffice → PNG/JPG/PDF，支持可见表/A1 打印区 |
 | XLS | BIFF8 存储单元格及已有公式缓存，`xls-dates` 另读支持的内置日期格式 | 无 convert 路线 | LibreOffice → PNG/JPG/PDF 或 XLSX |

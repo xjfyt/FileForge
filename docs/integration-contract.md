@@ -115,6 +115,8 @@ PDF 优先用 `document-info` 取得页树计数，再按 1 基源页读取 `doc
 
 `batch-document INPUT... --jobs 4` 接收最多 32 个显式输入。默认省略重复的分节文字，每项 JSON 上限 128 KiB，可用 `--max-report-bytes` 设为 4 KiB 至 1 MiB。超过单项预算时返回 `batch_document_report_limit`，其他项继续。`batch-render` 用已配置的 Poppler 处理最多 8 份 PDF，可并行 2 份，必须指定适用于每份文档的 `--pages`。无效语法在执行前失败，某份 PDF 页码越界只影响该项。成功项各自保留目录和清单。
 
+单个 PPTX 合读正文和备注使用 `--json document --include-speaker-notes`。调用方可添加 `--slides 1,3-5`，以 `source_slide_count` 核对全篇页数，以 `speaker_notes[].slide_index` 核对返回页序。整包入场校验和源 SHA-256 均覆盖全篇，可用 `--expect-sha256` 在解包正文和备注前拒绝版本变化。 [PPTX 备注合同](pptx-extraction.md#演讲者备注)
+
 两个批量入口按提交顺序返回 `reports[].index`（从 0 开始）和 `reports[].report`。全部成功退出 0，部分成功退出 5，全部资源拒绝退出 4，其余全部失败退出 1。以单项回执确定结果和产物。
 
 ### Office 目录与正文定位

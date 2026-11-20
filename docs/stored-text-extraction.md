@@ -119,10 +119,10 @@ fileforge --root /input --json pdf-tables-xlsx book.pdf --pages 5-7 --output-roo
 ```
 
 - `--to md` 生成 `## Page N` 源页号标题，并把提取到的文字放在 Markdown 围栏里。围栏长度超过源文字中的反引号串；控制字符（LF/TAB 除外）用 `\u{0000}` 这样的字面量表示。成功检查但没有文字的页保留标题和 OCR 提示；失败页看 JSON 的 `pages_undecodable`。原始文本不变。无 JSON 时 stdout 仅输出 Markdown，stderr 写警告和产物 SHA-256；JSON 保留提取报告，附加 `output_format=markdown`、`markdown`、`output_sha256`。PDF 提取不接受 `--output-root/--output`。
-- `--pdf-tables` 只在请求时执行，要求 PDF 的完整 JSON 表示（不能组合 `--to`），可以组合选页和部分读取。它从页面内容流中的轴对齐描边或窄填充矩形恢复闭合网格，将同一页的已存储文字按位置分配给单元格。表在同一页内按从上到下、从左到右返回。每项有 `page`、`rows`、`columns`、`cells[]`；页号、行、列均从 1 开始；跨格只返回锚点、`row_span`、`column_span` 和文本。单元格保留内部换行，跨页表不会自动拼接。
+- `--pdf-tables` 只在请求时执行，要求 PDF 的完整 JSON 表示（不能组合 `--to`），可以组合选页和部分读取。它从页面内容流中的轴对齐描边或窄填充矩形恢复闭合网格。未检出描边网格的页可识别由紧邻、等高且各自填色的矩形组成的单行表，至少两个格须含已存储文字。两种方式均按位置分配文字。表在同一页内按从上到下、从左到右返回。每项有 `page`、`rows`、`columns`、`cells[]`；页号、行、列均从 1 开始；跨格只返回锚点、`row_span`、`column_span` 和文本。单元格保留内部换行，跨页表不会自动拼接。
 - JSON 的 `document.tables: []` 表示没找到符合子集的网格，不能证明没有表格。无边框、开放网格、倾斜文字、图片、表单 XObject 和复杂裁剪不在保证范围内；也不会把数值猜成数值类型。每页最多采集 1024 条线和 16,384 个文本片段，单个网格最多 4096 个基本格；全篇另有几何工作预算和 65,536 单元格 / 8 MiB 的表格正文预算。几何超限的页不返回表格，但保留正文并在 `table_pages_limited` 报告；超出文档表格输出上限整体拒绝。扫描页仍由 `pages_needing_ocr` 标识。
 
-`pdf-tables-xlsx` 使用同一闭合网格识别器，每表一张工作表，最多 32 张。保留文本、合并几何和回执中的源页映射，省略表外正文、样式和布局。文本值保持为显式字符串，便于保留前导零与长编号。没有可用表、选页无效或正文解码失败时不发布工作簿。已有文件不会被覆盖，回执和持久性语义见[原子发布](atomic-output.md)。
+`pdf-tables-xlsx` 使用同一表格识别器，每表一张工作表，最多 32 张。保留文本、合并几何和回执中的源页映射，省略表外正文、样式和布局。文本值保持为显式字符串，便于保留前导零与长编号。没有可用表、选页无效或正文解码失败时不发布工作簿。已有文件不会被覆盖，回执和持久性语义见[原子发布](atomic-output.md)。
 
 ### PDF 逐页部分读取
 
@@ -221,6 +221,10 @@ fileforge --root /input --json pdf-tables-xlsx book.pdf --pages 5-7 --output-roo
 | `unsupported_epub` | 3 | spine 与回退都没有可读文档，或无正文 |
 | `security_rejected` | 4 | 超出字节/字符/节点预算 |
 | `transient_file_excluded` | 3 | `~$`、`.~`、系统元数据等临时/锁文件被自动排除 |
+
+### PPTX 正文与演讲者备注
+
+默认 `document` 读取幻灯片正文。显式使用 `--json document --include-speaker-notes INPUT`，按原始顺序合读已存正文及活动备注，并返回备注来源、总页数与完整 ZIP 的 SHA-256。可用 `--slides 1,3-5` 指定范围，用 `--no-sections` 省略重复正文。见[备注合同](pptx-extraction.md#演讲者备注)。
 
 ## 九、测试证据
 

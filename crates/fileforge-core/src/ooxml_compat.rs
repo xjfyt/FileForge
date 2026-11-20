@@ -673,6 +673,22 @@ pub(crate) fn normalize_parts_with_protection(
     log: &mut OmissionLog,
     preserve_names: &[&str],
 ) {
+    normalize_parts_inner(parts, log, preserve_names, false);
+}
+
+pub(crate) fn normalize_pptx_with_speaker_notes(
+    parts: &mut BTreeMap<String, Vec<u8>>,
+    log: &mut OmissionLog,
+) {
+    normalize_parts_inner(parts, log, &["notesMasterIdLst"], true);
+}
+
+fn normalize_parts_inner(
+    parts: &mut BTreeMap<String, Vec<u8>>,
+    log: &mut OmissionLog,
+    preserve_names: &[&str],
+    preserve_speaker_notes: bool,
+) {
     let names: Vec<String> = parts
         .keys()
         .filter(|n| n.ends_with(".xml") && *n != "[Content_Types].xml")
@@ -683,6 +699,14 @@ pub(crate) fn normalize_parts_with_protection(
             Some(node) => node,
             None => continue,
         };
+        if preserve_speaker_notes
+            && node.is(
+                "http://schemas.openxmlformats.org/presentationml/2006/main",
+                "notes",
+            )
+        {
+            continue;
+        }
         let before = log.total();
         prune(&mut node, &name, log, "", "", preserve_names);
         if log.total() == before {

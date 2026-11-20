@@ -13,6 +13,7 @@ use std::{
 };
 use xlsx::{ContentTypes, Node};
 mod links;
+pub mod notes;
 pub use links::Hyperlink;
 use links::Links;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
@@ -255,7 +256,7 @@ fn xml_charge(n: &Node, b: &mut Budget) -> Result<(), Error> {
     }
     Ok(())
 }
-fn append(out: &mut String, s: &str) -> Result<(), Error> {
+pub(crate) fn append(out: &mut String, s: &str) -> Result<(), Error> {
     if out
         .len()
         .checked_add(s.len())
@@ -1111,6 +1112,15 @@ pub(crate) fn parse_parts_with_options(
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
 ) -> Result<Presentation, Error> {
+    parse_body_parts(parts, compat, log, None)
+}
+
+fn parse_body_parts(
+    parts: &BTreeMap<String, Vec<u8>>,
+    compat: OoxmlCompatibility,
+    log: &mut OmissionLog,
+    verified_notes: Option<&BTreeSet<&str>>,
+) -> Result<Presentation, Error> {
     let mut b = Budget::default();
     let mut xml = BTreeMap::new();
     for (name, data) in parts {
@@ -1167,18 +1177,36 @@ pub(crate) fn parse_parts_with_options(
     if !root.is(P, "presentation") {
         return Err(unsupported("Only Transitional PresentationML is supported"));
     }
-    only(
-        root,
-        P,
-        &[
-            "sldMasterIdLst",
-            "sldIdLst",
-            "sldSz",
-            "notesSz",
-            "defaultTextStyle",
-        ],
-    )?;
+    let mut allowed = vec![
+        "sldMasterIdLst",
+        "sldIdLst",
+        "sldSz",
+        "notesSz",
+        "defaultTextStyle",
+    ];
+    if verified_notes.is_some() {
+        allowed.push("notesMasterIdLst");
+    }
+    only(root, P, &allowed)?;
     let rels = graph.get(main).ok_or_else(|| invalid())?;
+    if let Some(masters) = unique(root, P, "notesMasterIdLst")? {
+        only(masters, P, &["notesMasterId"])?;
+        let mut targets = BTreeSet::new();
+        for master in &masters.children {
+            structural(master)?;
+            let target = related(
+                rels,
+                attr(master, R, "id").ok_or_else(invalid)?,
+                "notesMaster",
+            )?;
+            if !master.children.is_empty()
+                || !targets.insert(target)
+                || types.get(target).map(String::as_str) != Some(notes::NOTES_MASTER_TYPE)
+            {
+                return Err(invalid());
+            }
+        }
+    }
     for name in ["sldSz", "notesSz"] {
         if let Some(n) = unique(root, P, name)? {
             structural(n)?;
@@ -1306,10 +1334,14 @@ pub(crate) fn parse_parts_with_options(
                         "printerSettings",
                     ]
                     .contains(&s)
-                })
+                }) || (verified_notes.is_some() && suffix == Some("notesMaster"))
             } else if targets.contains(source.as_str()) {
                 matches!(suffix, Some("slideLayout" | "image"))
                     || (suffix == Some("hyperlink") && r.external)
+                    || (suffix == Some("notesSlide")
+                        && verified_notes.is_some_and(|notes| notes.contains(r.target.as_str())))
+            } else if verified_notes.is_some_and(|notes| notes.contains(source.as_str())) {
+                matches!(suffix, Some("slide" | "notesMaster"))
             } else {
                 match types.get(source).map(String::as_str) {
                     Some(LAYOUT_TYPE) => {
@@ -1319,6 +1351,9 @@ pub(crate) fn parse_parts_with_options(
                         suffix.is_some_and(|s| ["slideLayout", "theme", "image"].contains(&s))
                     }
                     Some(THEME_TYPE) => suffix == Some("image"),
+                    Some(notes::NOTES_MASTER_TYPE) if verified_notes.is_some() => {
+                        matches!(suffix, Some("theme" | "image"))
+                    }
                     _ => false,
                 }
             };
@@ -1344,6 +1379,8 @@ pub(crate) fn parse_parts_with_options(
                 Some("slideLayout") => Some((LAYOUT_TYPE, P, "sldLayout")),
                 Some("slideMaster") => Some((MASTER_TYPE, P, "sldMaster")),
                 Some("theme") => Some((THEME_TYPE, A, "theme")),
+                Some("notesSlide") => Some((notes::NOTES_TYPE, P, "notes")),
+                Some("notesMaster") => Some((notes::NOTES_MASTER_TYPE, P, "notesMaster")),
                 _ => None,
             };
             if let Some((kind, ns, root)) = expected {
@@ -1394,7 +1431,12 @@ pub(crate) fn parse_parts_with_options(
             return Err(unsupported("Unreferenced slide parts are unsupported"));
         }
     }
-    let text = render_slides(&slides)?;
+    let text = if verified_notes.is_some() {
+        // This projection builds its own bounded body+notes text from the blocks.
+        String::new()
+    } else {
+        render_slides(&slides)?
+    };
     Ok(Presentation {
         format: "pptx",
         slides,
@@ -1462,46 +1504,51 @@ fn render_slides(slides: &[Slide]) -> Result<String, Error> {
                 if s.hidden { " (hidden)" } else { "" }
             ),
         )?;
-        for block in &s.blocks {
-            match block {
-                Block::Paragraph { text: t } => {
-                    append(&mut text, t)?;
-                    append(&mut text, "\n")?;
-                }
-                Block::Picture { reference } => {
-                    append(
-                        &mut text,
-                        &format!(
-                            "[Picture {}: image content not extracted]\n",
-                            reference.index
-                        ),
-                    )?;
-                }
-                Block::Table { rows } => {
-                    for row in rows {
-                        for (i, cell) in row.iter().enumerate() {
-                            if i > 0 {
-                                append(&mut text, "\t")?;
-                            }
-                            for (j, p) in cell.iter().enumerate() {
-                                if j > 0 {
-                                    append(&mut text, "\n")?;
-                                }
-                                append(&mut text, p)?;
-                            }
+        render_slide_blocks(s, &mut text)?;
+    }
+    Ok(text)
+}
+
+pub(crate) fn render_slide_blocks(s: &Slide, text: &mut String) -> Result<(), Error> {
+    for block in &s.blocks {
+        match block {
+            Block::Paragraph { text: paragraph } => {
+                append(text, paragraph)?;
+                append(text, "\n")?;
+            }
+            Block::Picture { reference } => {
+                append(
+                    text,
+                    &format!(
+                        "[Picture {}: image content not extracted]\n",
+                        reference.index
+                    ),
+                )?;
+            }
+            Block::Table { rows } => {
+                for row in rows {
+                    for (i, cell) in row.iter().enumerate() {
+                        if i > 0 {
+                            append(text, "\t")?;
                         }
-                        append(&mut text, "\n")?;
+                        for (j, paragraph) in cell.iter().enumerate() {
+                            if j > 0 {
+                                append(text, "\n")?;
+                            }
+                            append(text, paragraph)?;
+                        }
                     }
+                    append(text, "\n")?;
                 }
             }
         }
     }
-    Ok(text)
+    Ok(())
 }
 fn selection_error() -> Error {
     Error { code: "invalid_slide_selection", message: "Use distinct one-based slide indices or inclusive ranges such as 1,3-5; no whitespace, leading zeros, overlaps, reversed ranges or indices outside the presentation".into(), exit_code: 2 }
 }
-fn selected_indices(spec: &str, source_count: usize) -> Result<BTreeSet<usize>, Error> {
+pub(crate) fn selected_indices(spec: &str, source_count: usize) -> Result<BTreeSet<usize>, Error> {
     if spec.len() > MAX_SELECTION_BYTES {
         return Err(budget());
     }
@@ -1581,6 +1628,32 @@ pub(crate) fn extract_opened(
     selection: &Selection,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
+    extract_body(policy, path, selection, file, false, None).0
+}
+
+pub(crate) fn extract_with_notes(
+    policy: &Policy,
+    path: &Path,
+    expected_sha256: Option<&str>,
+) -> (ExtractionReport, Option<notes::PresentationNotes>) {
+    extract_body(
+        policy,
+        path,
+        &Selection::default(),
+        policy.open(path),
+        true,
+        expected_sha256,
+    )
+}
+
+fn extract_body(
+    policy: &Policy,
+    path: &Path,
+    selection: &Selection,
+    file: Result<std::fs::File, Error>,
+    include_speaker_notes: bool,
+    expected_sha256: Option<&str>,
+) -> (ExtractionReport, Option<notes::PresentationNotes>) {
     let start = Instant::now();
     let mut report = Report::new(path);
     report.engine = "fileforge-pptx-subset";
@@ -1602,17 +1675,53 @@ pub(crate) fn extract_opened(
         if bytes.len() as u64 > limit {
             return Err(budget());
         }
-        // Build the complete presentation, including bounded complete text, before
-        // applying any selector. Unsupported unselected content still fails.
-        select(parse_with_options(&bytes, &options, &mut log)?, selection)
+        if include_speaker_notes {
+            // Admit the ZIP once. Check active notes while their text subtrees
+            // are still unmodified, then normalize supported body metadata.
+            report.input.size_bytes = Some(bytes.len() as u64);
+            report.input.bytes_hashed = report.input.size_bytes;
+            let digest = crate::sha256_bytes(&bytes);
+            if let Some(expected) = expected_sha256 {
+                crate::check_expected_sha256(expected, &digest)?;
+            }
+            report.input.sha256 = Some(digest);
+            let mut parts = xlsx::decode_unmodified_parts(&bytes, &options).map_err(mapped)?;
+            let notes = notes::parse(&parts, selection, options.compatibility, &mut log)?;
+            if options.compatibility.is_lossy() {
+                crate::ooxml_compat::normalize_pptx_with_speaker_notes(&mut parts, &mut log);
+            }
+            let active = notes
+                .slides
+                .iter()
+                .filter_map(|s| s.notes_part.as_deref())
+                .collect();
+            let presentation =
+                parse_body_parts(&parts, options.compatibility, &mut log, Some(&active))?;
+            Ok((presentation, Some(notes)))
+        } else {
+            // Build the complete presentation before output selection.
+            let presentation = select(parse_with_options(&bytes, &options, &mut log)?, selection)?;
+            Ok((presentation, None))
+        }
     })();
-    let presentation = match result {
-        Ok(p) => {
+    let (presentation, notes) = match result {
+        Ok((p, notes)) => {
             report.input.detected_format = Some(Format::OoxmlPresentation);
             report.input.evidence = Some("bounded_transitional_pptx_subset_parse");
             report.fidelity = "slide_local_stored_text_and_picture_references";
+            if notes.is_some() {
+                report.input.evidence = Some("bounded_transitional_pptx_body_and_notes_parse");
+                report.fidelity = "slide_local_stored_text_and_speaker_note_paragraphs";
+            }
             xlsx::apply_compatibility_losses(&mut report, log, options.compatibility);
-            report.notices.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            if notes.is_some() {
+                report.notices.push(Diagnostic {
+                    code: "pptx_body_and_speaker_notes_scope".into(),
+                    message: "Stored slide-local paragraphs, simple tables, picture reference markers and active speaker-note body/plain-shape paragraphs only, in original slide order, including hidden and blank slides. Note-master inheritance, note chrome, image pixels, rendered layout and visual reading order are outside this projection. Active speaker notes were checked before lossy normalization. No relationship target is opened outside the package.".into(),
+                });
+            } else {
+                report.notices.push(Diagnostic{code:"pptx_subset".into(),message:"Slide-local stored text and declared PNG/JPEG picture references only, in presentation relationship order and shape XML order, including blank and hidden slides. Not complete presentation content or visible/rendered text. Layout/master/theme text, placeholder inheritance, visibility, styling, generated bullets/numbering, visual reading order and rendering are not resolved; template prompts are not copied. Layout/master metadata is XML-parsed but not semantically interpreted; printer settings are ignored. Supported slide-local paragraphs and simple rectangular tables are preserved; formatting, non-picture shape names/alternative descriptions and non-text geometry are not reproduced. Supported paragraph line/before/after spacing declarations are validated but ignored; visual spacing and inheritance are not reproduced. Unsupported slide-local content and relationships fail the entire extraction. Picture references preserve untrusted shape names/title/alternative descriptions only as metadata; fixed text markers do not expose those strings as slide text. Picture MIME types are declarations, not image/payload verification. Image pixels are never decoded, exported, rendered or OCR-read, so pictured text and visuals are absent. Cropping, effects and visual placement are not reproduced. Supported slide-local field text is stored cache only and may be stale or arbitrary; field values are never evaluated, refreshed or verified against slide numbers or dates. Notes, comments, unsupported field types, charts, diagrams, media, embedded objects, linked images, internal hyperlinks, non-text links and other external relationships are unsupported. Table text uses tabs between cells; structured blocks retain cell boundaries. Package/schema validity and source authenticity are not established.".into()});
+            }
             if p.slides.iter().any(|slide| !slide.hyperlinks.is_empty()) {
                 report.warnings.push(Diagnostic { code: "pptx_hyperlinks".into(), message: "Supported slide-local text-run click targets are untrusted inert metadata in structured slide reports only. Targets may contain private paths, credentials or tokens; review before sharing reports or logs. They are never opened, fetched, executed, safety-checked or emitted as active links. Text/HTML/Markdown preserve labels only and omit destinations. A target string is not authorization to access it or evidence that it is a safe URL. Internal navigation, shape/picture/field/rollover links and other external relationships are unsupported.".into() });
             }
@@ -1631,7 +1740,7 @@ pub(crate) fn extract_opened(
             if p.selection.is_some() {
                 report.warnings.push(Diagnostic{code:"pptx_slide_selection".into(),message:"Slide selection filters output only after full presentation admission and source-wide budgets. Original slide and picture indices are preserved in source order; omitted slides have no placeholder blocks. This is not full-presentation output or a visual/rendered view.".into()});
             }
-            Some(p)
+            (Some(p), notes)
         }
         Err(e) => {
             report.status = "failed";
@@ -1641,14 +1750,17 @@ pub(crate) fn extract_opened(
                 message: e.message,
             });
             report.losses.extend(log.into_diagnostics());
-            None
+            (None, None)
         }
     };
     report.duration_ms = start.elapsed().as_millis();
-    ExtractionReport {
-        report,
-        presentation,
-    }
+    (
+        ExtractionReport {
+            report,
+            presentation,
+        },
+        notes,
+    )
 }
 
 #[cfg(test)]

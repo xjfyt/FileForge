@@ -216,6 +216,184 @@ fn fixture_with_relationships(body: &str, relationships: &str) -> Vec<u8> {
     }
     archive(&parts)
 }
+
+#[test]
+fn document_docx_body_binds_the_ordinary_text_and_navigation_to_source_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("guide.bin");
+    let bytes = fixture("<w:p><w:r><w:t>正文雪</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>");
+    std::fs::write(&input, &bytes).unwrap();
+    let baseline = json(&run(directory.path(), &["--json", "document", "guide.bin"]));
+    assert!(baseline["input"].get("sha256").is_none());
+    let digest = fileforge_core::sha256_bytes(&bytes);
+    let receipt = json(&run(
+        directory.path(),
+        &["--json", "document", "guide.bin", "--docx-body"],
+    ));
+    assert_eq!(receipt["schema_version"], "1.0");
+    for field in [
+        "format",
+        "source",
+        "fidelity",
+        "text",
+        "text_chars",
+        "sections",
+        "warnings",
+        "losses",
+        "diagnostics",
+    ] {
+        assert_eq!(receipt[field], baseline[field], "{field}");
+    }
+    assert_eq!(receipt["status"], "success");
+    assert_eq!(receipt["engine"], "fileforge-docx-subset");
+    assert_eq!(receipt["input"]["sha256"], digest);
+    assert_eq!(receipt["input"]["bytes_hashed"], bytes.len());
+    assert_eq!(receipt["input"]["size_bytes"], bytes.len());
+    assert_eq!(receipt["input"]["detected_format"], "ooxml_word");
+    assert_eq!(
+        receipt["sections"],
+        serde_json::json!([{"name":"Body","text":"正文雪\n\ncell"}])
+    );
+    assert_eq!(receipt["pages"], serde_json::Value::Null);
+    assert_eq!(receipt["needs_ocr"], false);
+
+    let without_sections = run(
+        directory.path(),
+        &[
+            "--json",
+            "document",
+            "guide.bin",
+            "--docx-body",
+            "--no-sections",
+            "--expect-sha256",
+            &digest.to_uppercase(),
+        ],
+    );
+    assert!(without_sections.status.success());
+    let without_sections = json(&without_sections);
+    assert_eq!(without_sections["sections"], serde_json::json!([]));
+    assert_eq!(without_sections["text"], receipt["text"]);
+    assert_eq!(without_sections["input"]["sha256"], digest);
+
+    let blocks = run(
+        directory.path(),
+        &[
+            "--json",
+            "document-blocks",
+            "guide.bin",
+            "--start-block",
+            "2",
+            "--expect-sha256",
+            &digest,
+        ],
+    );
+    assert!(blocks.status.success());
+    let blocks = json(&blocks);
+    assert_eq!(blocks["input"]["sha256"], digest);
+    assert_eq!(
+        blocks["document_blocks"]["blocks"],
+        serde_json::json!([
+            {"block":2,"kind":"table","rows":[[["cell"]]]}
+        ])
+    );
+    assert_eq!(std::fs::read(input).unwrap(), bytes);
+}
+
+#[test]
+fn document_docx_body_rejects_mismatches_before_decoding_and_never_emits_partial_text() {
+    let directory = tempfile::tempdir().unwrap();
+    let name = "broken.docx";
+    let bytes = fixture("<w:p><w:r><w:t>header</w:t></w:r></w:p><w:p>");
+    std::fs::write(directory.path().join(name), &bytes).unwrap();
+    let bad = run(
+        directory.path(),
+        &[
+            "--json",
+            "document",
+            name,
+            "--docx-body",
+            "--expect-sha256",
+            &"0".repeat(64),
+        ],
+    );
+    assert_eq!(bad.status.code(), Some(2));
+    let bad = json(&bad);
+    assert_eq!(bad["diagnostics"][0]["code"], "document_source_changed");
+    assert!(bad["input"].get("sha256").is_none());
+    assert_eq!(bad["text"], "");
+    assert_eq!(bad["sections"], serde_json::json!([]));
+
+    let correct = fileforge_core::sha256_bytes(&bytes);
+    let invalid = run(
+        directory.path(),
+        &[
+            "--json",
+            "document",
+            name,
+            "--docx-body",
+            "--expect-sha256",
+            &correct,
+        ],
+    );
+    assert!(!invalid.status.success());
+    let invalid = json(&invalid);
+    assert_eq!(invalid["diagnostics"][0]["code"], "invalid_docx");
+    assert_eq!(invalid["text"], "");
+    assert_eq!(invalid["sections"], serde_json::json!([]));
+
+    let invalid_digest = run(
+        directory.path(),
+        &[
+            "--json",
+            "document",
+            "missing.docx",
+            "--docx-body",
+            "--expect-sha256",
+            "not-a-digest",
+        ],
+    );
+    assert_eq!(invalid_digest.status.code(), Some(2));
+    assert_eq!(
+        json(&invalid_digest)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
+    let conflict = run(
+        directory.path(),
+        &["--json", "document", name, "--docx-body", "--pages", "1"],
+    );
+    assert_eq!(conflict.status.code(), Some(2));
+    let without_json = run(directory.path(), &["document", name, "--docx-body"]);
+    assert_eq!(without_json.status.code(), Some(2));
+    assert!(without_json.stdout.is_empty());
+    let resource = run(
+        directory.path(),
+        &[
+            "--json",
+            "--max-bytes",
+            "8",
+            "document",
+            name,
+            "--docx-body",
+        ],
+    );
+    assert_eq!(resource.status.code(), Some(4));
+    assert_eq!(json(&resource)["text"], "");
+
+    let empty = fixture("");
+    std::fs::write(directory.path().join("empty.docx"), empty).unwrap();
+    let output = run(
+        directory.path(),
+        &["--json", "document", "empty.docx", "--docx-body"],
+    );
+    assert!(output.status.success());
+    let output = json(&output);
+    assert_eq!(output["text"], "");
+    assert_eq!(
+        output["sections"],
+        serde_json::json!([{"name":"Body","text":""}])
+    );
+}
+
 #[test]
 fn docx_complete_safe_output_and_input_preservation() {
     let dir = tempfile::tempdir().unwrap();

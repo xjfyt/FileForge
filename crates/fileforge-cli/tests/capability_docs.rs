@@ -163,6 +163,7 @@ fn agent_document_routes_have_capability_and_help_entries() {
         ("pdf_selected_pages_artifact", "pdf-slice"),
         ("pdf_ruled_tables_workbook", "pdf-tables-xlsx"),
         ("xls_builtin_dates", "xls-dates"),
+        ("pptx_speaker_notes", "pptx-notes"),
     ] {
         let route = caps["workflow_routing"][key].as_str().unwrap_or_default();
         assert!(route.starts_with(command), "{key}: {route}");
@@ -212,6 +213,21 @@ fn agent_document_routes_have_capability_and_help_entries() {
         caps["xlsx_named_range"]["expected_source_sha256_flag"],
         "--expect-sha256"
     );
+    let slides = &caps["document"]["pptx_speaker_notes"]["slide_selection"];
+    assert_eq!(slides["flag"], "--slides");
+    assert_eq!(slides["index_base"], 1);
+    assert_eq!(slides["source_count_field"], "source_slide_count");
+    assert_eq!(
+        slides["scope"],
+        "output_only_after_full_presentation_admission"
+    );
+    let help = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .args(["document", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--slides"));
+    assert!(GUIDE.contains("--slides 1,3-5"));
     assert_eq!(caps["rendering"]["max_source_pdf_pages"], 5000);
     assert_eq!(caps["rendering"]["max_selected_pages"], 256);
 }

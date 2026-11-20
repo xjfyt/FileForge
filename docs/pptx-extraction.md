@@ -4,7 +4,7 @@ CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `str
 
 `extract <input> --format pptx` 显式读取受限 Transitional PPTX，返回每张幻灯片**本地部件中已存储的文本与有限图片引用元数据**。不是完整演示文稿文本、可见文本、渲染、PPTX → 图片/PDF 渲染或完整 OOXML 验证。扩展名不参与选择，`inspect` 的演示文稿家族候选不代表通过此提取子集。
 
-**准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略 `notesMasterIdLst`/`extLst`/`custDataLst` 等演示级元数据、惰性 `a:hlinkClick` 提示、不含正文的图表/SmartArt 图形框，以及 WPS「expanded」文件中未被 `sldIdLst` 引用的孤立 slide 部件；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。母版/版式继承文字、图表内容、notes 文字仍不提取。`--ooxml-compatibility strict` 保持本文其余部分描述的历史严格子集。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
+**准入策略**：CLI 默认 `--ooxml-compatibility lossy`，可省略 `notesMasterIdLst`/`extLst`/`custDataLst` 等演示级元数据、惰性 `a:hlinkClick` 提示、不含正文的图表/SmartArt 图形框，以及 WPS「expanded」文件中未被 `sldIdLst` 引用的孤立 slide 部件；所有省略写入 `report.losses` 并降级 `fidelity=lossy_partial_content`。母版/版式继承文字、图表内容、备注省略。显式备注工作流见[演讲者备注](#演讲者备注)。`--ooxml-compatibility strict` 保持本文其余部分描述的历史严格子集。完整契约见 [OOXML 兼容策略](ooxml-compatibility.md)。
 
 **结构性文本检查收紧。** 本格式原有结构检查位置只允许 XML 空白（空格、TAB、CR、LF），裸 NBSP、U+2028 等非 XML 空白，包括实体/CDATA 写法，返回 `invalid_pptx`，不再静默丢弃。此范围包括已检查的幻灯片、表格、受支持声明和关系容器；未选内容也在原有完整输入检查范围内。这是对旧版错误接纳输入的兼容性收紧，旧版成功不证明结构有效。实际 `a:t` 文字与属性值仍按原规则保留，XML 空白仍可用于格式化。既有子元素白名单、预算和其他格式的行为不变；原先仅做 XML 解析的辅助部件不会因此新增语义检查，也不构成完整 schema 验证。
 
@@ -201,6 +201,37 @@ python scripts/check_docs.py
 `--to text` 包含缓存文字，但省略字段来源目录，stderr/JSON 警告说明此限制。需要辨认哪段文字来自缓存时，使用不带 `--to` 的结构报告。原有成功输入的文本表示不变；Slide 新增公开字段，Rust 结构字面量调用方需要更新。此功能不是视觉还原、字段刷新或完整 PowerPoint 内容提取。
 
 字段类型依据 [Microsoft 的 DrawingML fld 说明](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/209a8afb-4ce6-4ad9-ad6b-f18da263502e)，不运行该 SDK 或其他外部解析器。
+
+## 演讲者备注
+
+```sh
+fileforge --root ./inputs --json pptx-notes deck.pptx --slides 1,3-5
+```
+
+`pptx-notes` 独立返回 schema `1.0` JSON，省略 `--json` 时也使用 JSON。`presentation_notes.source_slide_count` 是整个演示的页数，`slides` 按呈现关系顺序列出原始一基 `index`、`id`、`hidden`、`notes_part` 和 `paragraphs`。未绑定备注部件的页返回 `notes_part:null` 和空数组；已绑定但没有支持的正文段落的页保留其部件名。空段落和行内换行按正文解析结果保留。未传 `--slides` 时包括隐藏与无备注幻灯片。
+
+读取 Transitional 非宏文档中备注部件直接包含的正文占位符和普通文本形状。省略演示正文、备注母版继承、幻灯片缩略图、页号、日期、页眉与页脚。备注中的分组、对象、字段及链接超出此子集。回执 `fidelity=stored_speaker_note_paragraphs_only`；包兼容处理声明省略时按既有规则降级为 `lossy_partial_content`。自动 `document`、`extract --format pptx`、`convert`、MCP 的默认行为照旧。
+
+备注由源幻灯片的显式内部 `notesSlide` 关系绑定。备注需有匹配的 content type 和 `p:notes` 根，回指同一源幻灯片，并最多声明一个内部 notesMaster 目标。NotesMaster 的内容不会用于文本提取。已引用备注的缺失、重复、错误回指或作用域外关系会导致整次失败。严格模式拒绝未被演示顺序所引用的备注部件。兼容模式跳过确实存在的未引用备注部件，记录 `ooxml_omitted_orphan_part`，不返回其中的文字，也不跟随其关系。源 ZIP 仍执行路径、CRC、大小与解包预算检查。演示中已引用的全部备注均先校验，选页只限制发出的结果。
+
+发现入口为 `capabilities.pptx_speaker_notes`，公布页数、段落、正文和 JSON 上限。该操作只读，不访问任何链接或写文件。备注可能含非公开内容，消费者须按授权使用。有界报告与消费方语义见[集成契约](integration-contract.md)。
+
+### 合读正文和备注
+
+```sh
+fileforge --root ./inputs --json document deck.pptx --include-speaker-notes
+fileforge --root ./inputs --json document deck.pptx --include-speaker-notes --slides 1,3-5 --no-sections
+```
+
+`--slides` 采用一基原始页码，按演示顺序输出，最多 2048 字节、256 个不重叠序号或区间。省略后读整篇。正文、节和 `speaker_notes` 使用同一范围，`source_slide_count` 始终表示源演示总页数。先验证整份演示正文和活动备注，未选页不合格仍会返回错误。
+
+传入 `--expect-sha256` 可用前次回执的 `input.sha256` 固定版本。发现 ZIP 字节不符时，在解包正文和备注前返回 `document_source_changed`（退出 2），回执省略正文及备注。
+
+此模式仅接受探测为 Transitional 非宏 PPTX 的输入，要求 `--json`。`text` 按原始顺序用 `--- Slide N ---` 分隔，包括隐藏与空白页；支持的活动备注段落在同页正文后加 `> ` 标记。`sections` 逐页提供同一来源下的正文和备注，`--no-sections` 只省略这一份重复文字。`speaker_notes` 仍报告每页的原始 `slide_index`、`slide_part`、`hidden`、`notes_part` 和 `paragraph_count`。它的部件名是包内来源标识，`input.sha256` 对应两种文本实际共用的源 ZIP 字节。
+
+正文仍采用已有幻灯片子集。备注保持上面约定的占位符及普通文本形状范围，活动备注在兼容归一化前验证。当前源包含真实省略时，结果仍标为 `lossy_partial_content`，保留损失回执。活动备注关系无效、文本解析失败或合并正文超过 8 MiB 时，拒绝整次结果。无活动备注的页继续返回正文和该页的来源元数据。
+
+2026-11-20 在 Windows 本机读四份未入库 PPTX，共 50 张源幻灯片。独立 XML 关系核对匹配全部 50 份页部件记录。其中一份含 12 张幻灯片，每页映射到一份活动备注及一段已存正文，另有 5 份未引用备注部件。兼容模式保留活动内容并报告未引用部件损失，严格模式以退出码 3 拒绝且不返回部分文字。四份来源摘要均与读前文件和读后文件一致。
 
 ## PPTX → 独立离线 HTML
 

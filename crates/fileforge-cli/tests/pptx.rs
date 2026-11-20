@@ -4,11 +4,15 @@ fn run(root: &std::path::Path, args: &[&str]) -> Output {
     // This suite pins the historical fail-closed PPTX subset. The CLI default
     // is the explicitly-declared `lossy` policy, so opt back into `strict`
     // here; lossy behaviour has its own dedicated tests below.
+    run_with_compatibility(root, "strict", args)
+}
+
+fn run_with_compatibility(root: &std::path::Path, compatibility: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .arg("--root")
         .arg(root)
         .arg("--ooxml-compatibility")
-        .arg("strict")
+        .arg(compatibility)
         .args(args)
         .output()
         .unwrap()
@@ -2018,4 +2022,395 @@ fn text_hyperlinks_expose_targets_only_in_structured_results_and_fail_closed() {
             assert!(!dir.path().join("not-created").exists());
         }
     }
+}
+
+const NOTES_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml";
+const NOTES_MASTER_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml";
+
+fn notes_parts() -> Vec<(String, String)> {
+    let mut result = parts(&[(&shape("SLIDE_BODY_SENTINEL"), true), ("", false)]);
+    let types = &mut result
+        .iter_mut()
+        .find(|(name, _)| name == "[Content_Types].xml")
+        .unwrap()
+        .1;
+    *types = types.replace(
+        "</Types>",
+        &format!(r#"<Override PartName="/ppt/notesSlides/notesSlide2.xml" ContentType="{NOTES_TYPE}"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="{NOTES_MASTER_TYPE}"/></Types>"#),
+    );
+    let body = shape("Speaker says &amp; preserves this").replace(
+        "<p:nvPr/>",
+        r#"<p:nvPr><p:ph type="body" idx="1"/></p:nvPr>"#,
+    );
+    let chrome = shape("DATE_CHROME_SENTINEL")
+        .replace("<p:nvPr/>", r#"<p:nvPr><p:ph type="dt" idx="2"/></p:nvPr>"#);
+    let plaintext = shape("Additional note");
+    result.extend([
+        ("ppt/slides/_rels/slide2.xml.rels".into(),
+         format!(r#"<Relationships xmlns="{REL}"><Relationship Id="note" Type="{R}/notesSlide" Target="../notesSlides/notesSlide2.xml"/></Relationships>"#)),
+        ("ppt/notesSlides/notesSlide2.xml".into(),
+         format!(r#"<p:notes xmlns:p="{P}" xmlns:a="{A}"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{body}{chrome}{plaintext}</p:spTree></p:cSld></p:notes>"#)),
+        ("ppt/notesSlides/_rels/notesSlide2.xml.rels".into(),
+         format!(r#"<Relationships xmlns="{REL}"><Relationship Id="slide" Type="{R}/slide" Target="../slides/slide2.xml"/><Relationship Id="master" Type="{R}/notesMaster" Target="../notesMasters/notesMaster1.xml"/></Relationships>"#)),
+        ("ppt/notesMasters/notesMaster1.xml".into(),
+         format!(r#"<p:notesMaster xmlns:p="{P}"><p:cSld>MASTER_SENTINEL</p:cSld></p:notesMaster>"#)),
+    ]);
+    result
+}
+
+#[test]
+fn notes_are_explicit_preserve_slide_identity_and_exclude_chrome() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.pptx");
+    let source = archive(&notes_parts());
+    std::fs::write(&file, &source).unwrap();
+    // This workflow deliberately emits structured JSON even without --json.
+    let output = run(dir.path(), &["pptx-notes", "notes.pptx"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report = json(&output);
+    assert_eq!(report["schema_version"], "1.0");
+    assert_eq!(report["fidelity"], "stored_speaker_note_paragraphs_only");
+    assert_eq!(report["presentation_notes"]["source_slide_count"], 2);
+    assert_eq!(
+        report["presentation_notes"]["slides"],
+        serde_json::json!([
+            {"index": 1, "id": 256, "hidden": true, "notes_part": "ppt/notesSlides/notesSlide2.xml", "paragraphs": ["Speaker says & preserves this", "Additional note"]},
+            {"index": 2, "id": 257, "hidden": false, "notes_part": null, "paragraphs": []}
+        ])
+    );
+    for absent in [
+        "SLIDE_BODY_SENTINEL",
+        "DATE_CHROME_SENTINEL",
+        "MASTER_SENTINEL",
+    ] {
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(absent));
+    }
+    let selection = run(
+        dir.path(),
+        &["--json", "pptx-notes", "notes.pptx", "--slides", "2"],
+    );
+    assert!(selection.status.success());
+    assert_eq!(
+        json(&selection)["presentation_notes"]["slides"],
+        serde_json::json!([
+            {"index": 2, "id": 257, "hidden": false, "notes_part": null, "paragraphs": []}
+        ])
+    );
+    let legacy = run_with_compatibility(
+        dir.path(),
+        "lossy",
+        &["--json", "extract", "notes.pptx", "--format", "pptx"],
+    );
+    assert!(
+        legacy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&legacy.stdout)
+    );
+    assert!(!String::from_utf8_lossy(&legacy.stdout).contains("Speaker says"));
+    let invalid = run(dir.path(), &["pptx-notes", "notes.pptx", "--slides", "3"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(
+        json(&invalid)["diagnostics"][0]["code"],
+        "invalid_slide_selection"
+    );
+    let over_limit = run(
+        dir.path(),
+        &["--max-bytes", "8", "pptx-notes", "notes.pptx"],
+    );
+    assert_eq!(over_limit.status.code(), Some(4));
+    assert_eq!(
+        json(&over_limit)["diagnostics"][0]["code"],
+        "security_rejected"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), source);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn document_explicitly_combines_speaker_notes_and_preserves_source_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.pptx");
+    let source = archive(&notes_parts());
+    std::fs::write(&file, &source).unwrap();
+    let args = [
+        "--json",
+        "document",
+        "notes.pptx",
+        "--include-speaker-notes",
+    ];
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{output:?}");
+    let report = json(&output);
+    assert_eq!(report["source"], "stored_slide_text_with_speaker_notes");
+    assert_eq!(report["source_slide_count"], 2);
+    assert_eq!(
+        report["fidelity"],
+        "slide_local_stored_text_and_speaker_note_paragraphs"
+    );
+    assert_eq!(
+        report["input"]["sha256"],
+        fileforge_core::sha256_bytes(&source)
+    );
+    assert_eq!(
+        report["speaker_notes"],
+        serde_json::json!([
+            {"slide_index":1,"slide_part":"ppt/slides/slide2.xml","hidden":true,"notes_part":"ppt/notesSlides/notesSlide2.xml","paragraph_count":2},
+            {"slide_index":2,"slide_part":"ppt/slides/slide1.xml","hidden":false,"notes_part":null,"paragraph_count":0},
+        ])
+    );
+    let text = report["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("--- Slide 1 ---\n[Hidden slide]\nSLIDE_BODY_SENTINEL\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("> Speaker says & preserves this\n> Additional note\n\n--- Slide 2 ---\n"),
+        "{text}"
+    );
+    assert!(!text.contains("DATE_CHROME_SENTINEL"));
+    assert!(!text.contains("MASTER_SENTINEL"));
+    assert!(report["sections"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("> Additional note"));
+    assert_eq!(report["sections"][1]["text"], "");
+
+    let mut no_sections = args.to_vec();
+    no_sections.push("--no-sections");
+    let reduced = json(&run(dir.path(), &no_sections));
+    assert_eq!(reduced["sections"], serde_json::json!([]));
+    assert_eq!(reduced["text"], report["text"]);
+    assert_eq!(reduced["speaker_notes"], report["speaker_notes"]);
+    let selected = |selector| {
+        let mut selected_args = args.to_vec();
+        selected_args.extend(["--slides", selector]);
+        run(dir.path(), &selected_args)
+    };
+    let selected_blank = json(&selected("2"));
+    assert_eq!(selected_blank["source_slide_count"], 2);
+    assert_eq!(selected_blank["text"], "--- Slide 2 ---\n");
+    assert_eq!(
+        selected_blank["speaker_notes"][0],
+        report["speaker_notes"][1]
+    );
+    assert_eq!(selected_blank["speaker_notes"].as_array().unwrap().len(), 1);
+    assert_eq!(selected_blank["sections"][0]["name"], "Slide 2");
+    assert_eq!(json(&selected("2,1"))["text"], report["text"]);
+    let mut bound = args.to_vec();
+    let digest = fileforge_core::sha256_bytes(&source);
+    bound.extend(["--slides", "1", "--expect-sha256", &digest]);
+    assert!(run(dir.path(), &bound).status.success());
+    bound.pop();
+    let stale = "0".repeat(64);
+    bound.push(&stale);
+    let mismatched = run(dir.path(), &bound);
+    assert_eq!(mismatched.status.code(), Some(2));
+    let failure = json(&mismatched);
+    assert_eq!(failure["diagnostics"][0]["code"], "document_source_changed");
+    assert_eq!(failure["text"], "");
+    assert!(failure.get("speaker_notes").is_none());
+    for selector in ["3", "1,1", "2-1", "01"] {
+        let rejected = selected(selector);
+        assert_eq!(rejected.status.code(), Some(2), "{selector}");
+        let failure = json(&rejected);
+        assert_eq!(failure["text"], "");
+        assert!(failure.get("speaker_notes").is_none());
+        assert_eq!(failure["diagnostics"][0]["code"], "invalid_slide_selection");
+    }
+    assert_eq!(
+        run(
+            dir.path(),
+            &["--json", "document", "notes.pptx", "--slides", "1"]
+        )
+        .status
+        .code(),
+        Some(2)
+    );
+
+    let default = json(&run_with_compatibility(
+        dir.path(),
+        "lossy",
+        &["--json", "document", "notes.pptx"],
+    ));
+    assert_eq!(default["source"], "stored_slide_text");
+    assert!(default.get("speaker_notes").is_none());
+    assert!(!default["text"]
+        .as_str()
+        .unwrap()
+        .contains("Additional note"));
+    assert_eq!(run(dir.path(), &args[1..]).status.code(), Some(2));
+    std::fs::write(dir.path().join("text.txt"), b"ordinary utf8").unwrap();
+    let invalid = run(
+        dir.path(),
+        &["--json", "document", "text.txt", "--include-speaker-notes"],
+    );
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(
+        json(&invalid)["diagnostics"][0]["code"],
+        "invalid_arguments"
+    );
+    assert_eq!(std::fs::read(file).unwrap(), source);
+}
+
+#[test]
+fn notes_reject_external_missing_ambiguous_and_wrong_back_relationships() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "notes.pptx";
+    let slide_rel = "ppt/slides/_rels/slide2.xml.rels";
+    let note_rel = "ppt/notesSlides/_rels/notesSlide2.xml.rels";
+    for (part, needle, replacement, code) in [
+        (
+            slide_rel,
+            "Target=\"../notesSlides/notesSlide2.xml\"",
+            "Target=\"https://example.invalid/notes.xml\" TargetMode=\"External\"",
+            3,
+        ),
+        (slide_rel, "notesSlide2.xml", "missing.xml", 2),
+        (note_rel, "../slides/slide2.xml", "../slides/slide1.xml", 2),
+        (
+            note_rel,
+            "</Relationships>",
+            &format!(
+                r#"<Relationship Id="duplicate" Type="{R}/slide" Target="../slides/slide2.xml"/></Relationships>"#
+            ),
+            2,
+        ),
+        (note_rel, "/notesMaster\"", "/image\"", 3),
+        (
+            "ppt/notesSlides/notesSlide2.xml",
+            "<a:t>Speaker",
+            "<a:hlinkClick/><a:t>Speaker",
+            3,
+        ),
+    ] {
+        let mut parts = notes_parts();
+        let component = &mut parts.iter_mut().find(|(path, _)| path == part).unwrap().1;
+        assert!(
+            component.contains(needle),
+            "fixture mutation was not applied"
+        );
+        *component = component.replace(needle, replacement);
+        std::fs::write(dir.path().join(name), archive(&parts)).unwrap();
+        // Even with lossy package handling and a different output slide, invalid
+        // notes links/content fail without any partial payload.
+        let output =
+            run_with_compatibility(dir.path(), "lossy", &["pptx-notes", name, "--slides", "2"]);
+        let combined = run_with_compatibility(
+            dir.path(),
+            "lossy",
+            &[
+                "--json",
+                "document",
+                name,
+                "--include-speaker-notes",
+                "--slides",
+                "2",
+            ],
+        );
+        assert_eq!(combined.status.code(), Some(code), "{part} {needle}");
+        assert_eq!(json(&combined)["text"], "");
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{part} {needle}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert_eq!(json(&output)["presentation_notes"], serde_json::Value::Null);
+        let combined = run_with_compatibility(
+            dir.path(),
+            "lossy",
+            &["--json", "document", name, "--include-speaker-notes"],
+        );
+        assert_eq!(
+            combined.status.code(),
+            Some(code),
+            "{part} {needle}: {combined:?}"
+        );
+        let combined = json(&combined);
+        assert_eq!(combined["text"], "");
+        assert!(combined.get("speaker_notes").is_none());
+    }
+}
+
+#[test]
+fn compatibility_notes_report_only_the_active_presentation() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "orphan-notes.pptx";
+    let mut parts = notes_parts();
+    let orphan_name = "ppt/notesSlides/unused.xml";
+    let types = &mut parts
+        .iter_mut()
+        .find(|(path, _)| path == "[Content_Types].xml")
+        .unwrap()
+        .1;
+    *types = types.replace(
+        "</Types>",
+        &format!(r#"<Override PartName="/{orphan_name}" ContentType="{NOTES_TYPE}"/></Types>"#),
+    );
+    let mut orphan = parts
+        .iter()
+        .find(|(path, _)| path == "ppt/notesSlides/notesSlide2.xml")
+        .unwrap()
+        .1
+        .clone();
+    orphan = orphan.replace("Additional note", "UNREFERENCED_NOTE_SENTINEL");
+    parts.push((orphan_name.into(), orphan));
+    let file = dir.path().join(name);
+    std::fs::write(&file, archive(&parts)).unwrap();
+
+    let strict = run_with_compatibility(dir.path(), "strict", &["pptx-notes", name]);
+    assert_eq!(strict.status.code(), Some(3));
+    assert!(json(&strict)["presentation_notes"].is_null());
+
+    let lossy = run_with_compatibility(dir.path(), "lossy", &["pptx-notes", name]);
+    assert_eq!(lossy.status.code(), Some(0));
+    let report = json(&lossy);
+    assert_eq!(report["presentation_notes"]["source_slide_count"], 2);
+    assert_eq!(
+        report["presentation_notes"]["slides"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        report["presentation_notes"]["slides"][0]["paragraphs"][1],
+        "Additional note"
+    );
+    assert_eq!(report["fidelity"], "lossy_partial_content");
+    assert!(report["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["code"] == "ooxml_omitted_orphan_part"));
+    assert!(!String::from_utf8_lossy(&lossy.stdout).contains("UNREFERENCED_NOTE_SENTINEL"));
+
+    let combined = ["--json", "document", name, "--include-speaker-notes"];
+    let strict = run_with_compatibility(dir.path(), "strict", &combined);
+    assert_eq!(strict.status.code(), Some(3));
+    assert_eq!(json(&strict)["text"], "");
+    let lossy = run_with_compatibility(dir.path(), "lossy", &combined);
+    assert_eq!(lossy.status.code(), Some(0), "{lossy:?}");
+    let combined_report = json(&lossy);
+    assert_eq!(combined_report["fidelity"], "lossy_partial_content");
+    assert!(combined_report["losses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["code"] == "ooxml_omitted_orphan_part"));
+    let text = combined_report["text"].as_str().unwrap();
+    assert!(text.contains("SLIDE_BODY_SENTINEL") && text.contains("Additional note"));
+    assert!(!text.contains("UNREFERENCED_NOTE_SENTINEL"));
+
+    parts.pop();
+    std::fs::write(file, archive(&parts)).unwrap();
+    let missing = run_with_compatibility(dir.path(), "lossy", &["pptx-notes", name]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(json(&missing)["presentation_notes"].is_null());
 }

@@ -11,8 +11,8 @@
 //! no format is guessed from a file extension.
 use crate::stored::Section;
 use crate::{
-    delimited, docx, epub, legacy, odf, pdf_text, plain_text, pptx, rtf, xlsx, Diagnostic, Format,
-    Input, Policy, Report,
+    delimited, docx, epub, legacy, odf, pdf_text, plain_text, pptx, rtf, xlsx, Diagnostic, Error,
+    Format, Input, Policy, Report,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -38,6 +38,11 @@ pub struct DocumentText {
     pub text_representation: Option<&'static str>,
     /// Pages, sheets, slides or chapters in reading order.
     pub sections: Vec<Section>,
+    /// PPTX source part coverage for the explicitly combined speaker-notes projection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_notes: Option<Vec<SpeakerNotesSource>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_slide_count: Option<usize>,
     /// Page count, PDF only.
     pub pages: Option<u32>,
     /// True when all PDF pages lack text; mixed PDFs use pages_needing_ocr.
@@ -61,6 +66,15 @@ pub struct DocumentText {
     pub losses: Vec<Diagnostic>,
     pub duration_ms: u128,
     pub exit_code: u8,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SpeakerNotesSource {
+    pub slide_index: usize,
+    pub slide_part: String,
+    pub hidden: bool,
+    pub notes_part: Option<String>,
+    pub paragraph_count: usize,
 }
 
 struct Parts {
@@ -95,7 +109,7 @@ impl Parts {
     }
 }
 
-fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> DocumentText {
+fn assemble(probe: Option<Input>, report: Report, parts: Parts, start: Instant) -> DocumentText {
     DocumentText {
         schema_version: crate::SCHEMA_VERSION,
         status: report.status,
@@ -105,6 +119,8 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         text_representation: None,
         text: parts.text,
         sections: parts.sections,
+        speaker_notes: None,
+        source_slide_count: None,
         pages: parts.pages,
         needs_ocr: parts.needs_ocr,
         pdf_type: parts.pdf_type,
@@ -114,11 +130,11 @@ fn assemble(probe: Input, report: &Report, parts: Parts, start: Instant) -> Docu
         page_diagnostics: parts.page_diagnostics,
         engine: report.engine,
         fidelity: report.fidelity,
-        input: probe,
-        diagnostics: report.diagnostics.clone(),
-        notices: report.notices.clone(),
-        warnings: report.warnings.clone(),
-        losses: report.losses.clone(),
+        input: probe.unwrap_or(report.input),
+        diagnostics: report.diagnostics,
+        notices: report.notices,
+        warnings: report.warnings,
+        losses: report.losses,
         duration_ms: start.elapsed().as_millis(),
         exit_code: report.exit_code,
     }
@@ -148,6 +164,8 @@ fn rejected(
         text_chars: 0,
         text_representation: None,
         sections: Vec::new(),
+        speaker_notes: None,
+        source_slide_count: None,
         pages: None,
         needs_ocr: false,
         pdf_type: None,
@@ -208,10 +226,8 @@ fn pdf(
                 .collect();
         }
     }
-    let mut report = assemble(probe, &result.report, parts, start);
-    if result.report.input.sha256.is_some() {
-        report.input = result.report.input;
-    }
+    let probe = result.report.input.sha256.is_none().then_some(probe);
+    let mut report = assemble(probe, result.report, parts, start);
     if sections_only {
         report.text_representation = Some("sections_only");
         report.text_chars = report
@@ -230,7 +246,20 @@ fn word(
     start: Instant,
     omit_sections: bool,
 ) -> DocumentText {
-    let result = docx::extract(policy, path);
+    assemble_word(
+        docx::extract(policy, path),
+        Some(probe),
+        start,
+        omit_sections,
+    )
+}
+
+fn assemble_word(
+    result: docx::ExtractionReport,
+    probe: Option<Input>,
+    start: Instant,
+    omit_sections: bool,
+) -> DocumentText {
     let mut parts = Parts::stored("stored_body_text", "docx", String::new());
     if let Some(document) = result.document {
         if !omit_sections {
@@ -241,7 +270,7 @@ fn word(
         }
         parts.text = document.text;
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(probe, result.report, parts, start)
 }
 
 fn slide_text(slide: &pptx::Slide) -> String {
@@ -291,7 +320,134 @@ fn slides(
                 .collect();
         }
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(Some(probe), result.report, parts, start)
+}
+
+fn slides_with_speaker_notes(
+    policy: &Policy,
+    path: &Path,
+    probe: Input,
+    start: Instant,
+    omit_sections: bool,
+    selection: &pptx::Selection,
+    expected_sha256: Option<&str>,
+) -> DocumentText {
+    let (result, notes) = pptx::extract_with_notes(policy, path, expected_sha256);
+    let mut report = result.report;
+    let probe = report.input.sha256.is_none().then_some(probe);
+    let mut parts = Parts::stored(
+        "stored_slide_text_with_speaker_notes",
+        "pptx",
+        String::new(),
+    );
+    let coverage = match result.presentation.zip(notes) {
+        Some((presentation, notes)) => {
+            let source_count = notes.source_slide_count;
+            match project_slides_with_notes(presentation, notes, omit_sections, selection) {
+                Ok((text, sections, sources)) => {
+                    parts.text = text;
+                    parts.sections = sections;
+                    Some((sources, source_count))
+                }
+                Err(error) => {
+                    report.status = "failed";
+                    report.fidelity = "no_text_extracted";
+                    report.exit_code = error.exit_code;
+                    report.diagnostics.push(Diagnostic {
+                        code: error.code.into(),
+                        message: error.message,
+                    });
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let mut document = assemble(probe, report, parts, start);
+    if let Some((sources, source_count)) = coverage {
+        document.speaker_notes = Some(sources);
+        document.source_slide_count = Some(source_count);
+    }
+    document
+}
+
+fn project_slides_with_notes(
+    presentation: pptx::Presentation,
+    notes: pptx::notes::PresentationNotes,
+    omit_sections: bool,
+    selection: &pptx::Selection,
+) -> Result<(String, Vec<Section>, Vec<SpeakerNotesSource>), Error> {
+    let scope_error = || Error {
+        code: "pptx_speaker_notes_scope_mismatch",
+        message: "Slide order or identity differs between the text and speaker notes projections"
+            .into(),
+        exit_code: 2,
+    };
+    if presentation.slides.len() != notes.source_slide_count
+        || presentation.slides.len() != notes.slides.len()
+    {
+        return Err(scope_error());
+    }
+    let selected = selection
+        .slides
+        .as_deref()
+        .map(|spec| pptx::selected_indices(spec, notes.source_slide_count))
+        .transpose()?;
+    let mut combined_text = String::new();
+    let mut sections = Vec::new();
+    let mut sources = Vec::with_capacity(presentation.slides.len());
+    for (slide, notes) in presentation.slides.into_iter().zip(notes.slides) {
+        if (slide.index, slide.id, slide.hidden, &slide.part)
+            != (notes.index, notes.id, notes.hidden, &notes.slide_part)
+        {
+            return Err(scope_error());
+        }
+        if selected
+            .as_ref()
+            .is_some_and(|indices| !indices.contains(&slide.index))
+        {
+            continue;
+        }
+        if !combined_text.is_empty() {
+            pptx::append(&mut combined_text, "\n")?;
+        }
+        pptx::append(
+            &mut combined_text,
+            &format!("--- Slide {} ---\n", slide.index),
+        )?;
+        let mut section = String::new();
+        if slide.hidden {
+            pptx::append(&mut section, "[Hidden slide]\n")?;
+        }
+        pptx::render_slide_blocks(&slide, &mut section)?;
+        if !notes.paragraphs.is_empty() {
+            if !section.is_empty() {
+                pptx::append(&mut section, "\n")?;
+            }
+            for paragraph in &notes.paragraphs {
+                for line in paragraph.split('\n') {
+                    pptx::append(&mut section, "> ")?;
+                    pptx::append(&mut section, line)?;
+                    pptx::append(&mut section, "\n")?;
+                }
+            }
+        }
+        pptx::append(&mut combined_text, &section)?;
+        if !omit_sections {
+            sections.push(Section {
+                name: format!("Slide {}", slide.index),
+                text: section,
+            });
+        }
+        sources.push(SpeakerNotesSource {
+            slide_index: slide.index,
+            slide_part: slide.part,
+            hidden: slide.hidden,
+            notes_part: notes.notes_part,
+            paragraph_count: notes.paragraphs.len(),
+        });
+    }
+    Ok((combined_text, sections, sources))
 }
 
 fn cells(
@@ -331,7 +487,7 @@ fn cells(
         }
         parts.text = parts.text.trim_end().to_owned();
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(Some(probe), result.report, parts, start)
 }
 
 fn sheet_text(cells: &[xlsx::Cell], cap: usize) -> Option<String> {
@@ -397,7 +553,7 @@ fn stored(
             parts.sections = document.sections;
         }
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(Some(probe), result.report, parts, start)
 }
 
 fn text_file(policy: &Policy, path: &Path, probe: Input, start: Instant) -> DocumentText {
@@ -406,7 +562,7 @@ fn text_file(policy: &Policy, path: &Path, probe: Input, start: Instant) -> Docu
     if let Some(document) = result.document {
         parts.text = document.text;
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(Some(probe), result.report, parts, start)
 }
 
 fn delimited_text(
@@ -430,7 +586,7 @@ fn delimited_text(
             .collect::<Vec<_>>()
             .join("\n");
     }
-    assemble(probe, &result.report, parts, start)
+    assemble(Some(probe), result.report, parts, start)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -451,7 +607,60 @@ pub fn extract_with_options(
     path: &Path,
     options: DocumentOptions<'_>,
 ) -> DocumentText {
-    extract_mode(policy, path, options, false, None)
+    extract_mode(policy, path, options, false, None, None)
+}
+
+/// Read the DOCX body from one admitted byte sequence and report its revision.
+pub fn extract_docx_body(
+    policy: &Policy,
+    path: &Path,
+    omit_sections: bool,
+    expected_sha256: Option<&str>,
+) -> DocumentText {
+    let start = Instant::now();
+    assemble_word(
+        docx::extract_body_with_revision(policy, path, expected_sha256),
+        None,
+        start,
+        omit_sections,
+    )
+}
+
+/// Include a checked PPTX's active speaker notes alongside stored slide-local body text.
+pub fn extract_pptx_with_speaker_notes(
+    policy: &Policy,
+    path: &Path,
+    omit_sections: bool,
+) -> DocumentText {
+    extract_selected_pptx_with_speaker_notes(
+        policy,
+        path,
+        omit_sections,
+        &pptx::Selection::default(),
+        None,
+    )
+}
+
+/// Validate the entire presentation before selecting source-ordered slide body and note text.
+pub fn extract_selected_pptx_with_speaker_notes(
+    policy: &Policy,
+    path: &Path,
+    omit_sections: bool,
+    selection: &pptx::Selection,
+    expected_sha256: Option<&str>,
+) -> DocumentText {
+    let options = DocumentOptions {
+        omit_sections,
+        ..DocumentOptions::default()
+    };
+    extract_mode(
+        policy,
+        path,
+        options,
+        false,
+        expected_sha256,
+        Some(selection),
+    )
 }
 
 /// Read PDF page records without constructing or duplicating aggregate text.
@@ -471,7 +680,7 @@ pub fn extract_pdf_sections_with_revision(
     expect_sha256: Option<&str>,
 ) -> DocumentText {
     options.omit_sections = false;
-    extract_mode(policy, path, options, true, expect_sha256)
+    extract_mode(policy, path, options, true, expect_sha256, None)
 }
 
 fn extract_mode(
@@ -480,6 +689,7 @@ fn extract_mode(
     options: DocumentOptions<'_>,
     sections_only: bool,
     expect_sha256: Option<&str>,
+    speaker_note_selection: Option<&pptx::Selection>,
 ) -> DocumentText {
     let start = Instant::now();
     if let Some(error) =
@@ -520,6 +730,26 @@ fn extract_mode(
         );
     }
     let input = probe.input;
+    if let Some(selection) = speaker_note_selection {
+        if format != Some(Format::OoxmlPresentation) {
+            return rejected(
+                input,
+                "invalid_arguments".into(),
+                "Speaker-note projection requires a PPTX input".into(),
+                2,
+                start,
+            );
+        }
+        return slides_with_speaker_notes(
+            policy,
+            path,
+            input,
+            start,
+            options.omit_sections,
+            selection,
+            expect_sha256,
+        );
+    }
     if options.pages.is_some() && format != Some(Format::Pdf) {
         return rejected(
             input,

@@ -12,8 +12,11 @@
 | 多文件探测 | `batch` | 显式文件列表、有限并发、保持输入顺序；不是批量读取/转换 |
 | 查询 PDF 页数与按需抽样 | `document-info` | 验证页树后返回总页数。默认不解码页面内容，可抽样最多八页或通过 `--sha256` 取得源版本 |
 | 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号。`--no-sections` 只保留合并正文，PDF 可用 `--json --sections-only` 只保留逐页正文 |
+| 核对来源后读取 DOCX 正文 | `document --docx-body` | 显式 JSON 路线返回源 SHA-256。可用 `--expect-sha256` 在解析 ZIP 前核对原件。发现字段为 `capabilities.document.docx_body`。[DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
 | Word 标题与区块阅读 | `document-outline` / `document-blocks` | DOCX 逻辑标题及一基正文区块。续读可校验原件 SHA-256 |
 | 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性（`--include-defined-names` 可读取定义名称），或 PPTX 幻灯片顺序、隐藏状态 |
+| 演讲者备注 | `pptx-notes` | Transitional PPTX 中已存储的演讲者正文段落，可选源幻灯片，独立 JSON 报告。兼容模式跳过未引用的备注部件并记录损失 |
+| 合读演示正文和备注 | `document --include-speaker-notes` | PPTX 专用 JSON 模式，可用 `--slides 1,3-5` 限定输出、`--expect-sha256` 核对版本。回执含总页数、原页、正文及备注部件、源 SHA-256。详见[备注合同](pptx-extraction.md#演讲者备注) |
 | 旧 Excel 日期 | `xls-dates` | BIFF8 内置日期格式的单元格位置、原始序列号和 ISO 表示 |
 | 批量读取正文 | `batch-document` | 最多 32 个显式输入、有界并发、逐项回执 |
 | PDF 分页 Markdown / 带框线表格 | `extract --format pdf --to md` / `--pdf-tables` | 前者带源页号，后者返回行列、跨行跨列与单元格文本；默认不跑表格分析 |
@@ -43,7 +46,7 @@
 | CSV / TSV | 字符串行列，不猜表头、数值或公式类型 | `extract --format csv\|tsv`；UTF-8、UTF-16LE/BE、GBK、GB18030；分隔符 comma/semicolon/tab/pipe。`document` 只作为普通文本读取，不自动拆表 |
 | DOCX | 正文段落/简单表格、文字、有限 Markdown、编号与链接等声明 | `--include-headers-footers` 返回独立页眉页脚故事；`--include-pictures` 返回 inline 图片引用；`--include-merged-cells` 读取受限合并几何。这些模式有冲突约束，见 help，不应随意组合 |
 | XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；`extract --format xlsx --name` 可选本地静态定义名称并返回来源 SHA-256，可用 `--expect-sha256` 核对版本，`--max-cells` 与 `--cell-offset` 控制返回页；每页仍验证整本工作簿 |
-| PPTX | 幻灯片本地文本、简单表格、图片引用、缓存字段与链接等 | `--slides 1,3-5` 保留源序；可能含隐藏页；不继承母版文字、不进行视觉排版 |
+| PPTX | 幻灯片本地文本、简单表格、图片引用、缓存字段与链接等 | `--slides 1,3-5` 保留源序；可能含隐藏页；不继承母版文字、不进行视觉排版；独立 `pptx-notes` 读取支持的备注段落 |
 | PDF | 文本层、原始页码、页数、`pdf_type`、待 OCR 页 | JSON 下可用 `--pages 1,3-5`；`--allow-partial-pdf-pages` 保留可读页并返回部分状态/退出码 5；可选 `--pdf-tables` 恢复闭合规则网格；没有 OCR 或通用版面识别 |
 | DOC / XLS / PPT | 旧 OLE2 的主正文、BIFF8 单元格、幻灯片文本 | 不保证辅助故事、完整样式和备注；XLS 日期仍可能是序列号，公式不计算 |
 | ODT / ODS / ODP | `content.xml` 中的存储正文/单元格/幻灯片文字 | ODS 可回退到类型值；不重建排版或计算公式 |
