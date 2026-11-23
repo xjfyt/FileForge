@@ -79,7 +79,10 @@ def rust(target):
         cwd=ROOT, text=True, capture_output=True,
     )
     if installed.returncode != 0 or target not in installed.stdout.splitlines():
-        run('rustup', 'toolchain', 'install', version, '--profile', 'minimal', '--target', target)
+        if os.environ.get('FILEFORGE_PREPARED_RUST') == '1':
+            raise ValueError(f'prepared runner missing Rust {version} target {target}')
+        run('rustup', 'toolchain', 'install', version, '--profile', 'minimal', '--target', target,
+            '--no-self-update')
     os.environ['RUSTUP_TOOLCHAIN'] = version
 
 

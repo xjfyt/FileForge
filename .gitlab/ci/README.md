@@ -27,7 +27,11 @@ macOS 目标。也可将变量设为表中的一个平台。Windows/macOS 默认
 
 在 FileForge 的 GitLab 项目中启用能匹配以下标签的受信任 Runner。
 同一宿主上的目标在 FileForge 项目内通过资源锁串行执行。多个项目
-共享宿主时，Runner 管理员可用 Runner 并发配置限制该宿主的总负载。
+共享宿主时，Runner 自身的并发配置限制该宿主的总负载。FileForge 使用 Runner
+为本项目分配的独立 checkout，构建结束后由 Runner 清理。Cargo 下载、构建和
+临时文件均写入本项目目录；macOS 和 Windows 只读取已准备的 Rust 工具链。
+Linux 单个容器的硬上限为 4 CPU、8 GiB 内存、512 个进程，失败或取消时
+只清理带当前项目和作业标签的容器。macOS Cargo 并行度为 1，Windows 为 4。
 
 - `miwork-core-linux-x64` 使用 Bash、Docker 和 ARM64 binfmt。
   容器由固定镜像摘要选择，用户空间和 Rust 工具链独立于 MiWork。

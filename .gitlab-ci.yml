@@ -7,8 +7,10 @@ default:
 
 variables:
   GIT_DEPTH: "0"
-  GIT_STRATEGY: fetch
-  CARGO_BUILD_JOBS: "8"
+  GIT_STRATEGY: clone
+  FF_ENABLE_JOB_CLEANUP: "true"
+  CARGO_BUILD_JOBS: "4"
+  RUST_TEST_THREADS: "2"
   FILEFORGE_RUST_VERSION: "1.98.1"
   MACOSX_DEPLOYMENT_TARGET: "12.0"
   PYTHONUTF8: "1"
@@ -38,12 +40,16 @@ workflow:
 'fileforge:check':
   stage: check
   tags: [miwork-core-linux-x64]
-  timeout: 20m
+  timeout: 25m
   resource_group: fileforge-linux
   script:
     - bash .gitlab/ci/linux.sh
+  after_script:
+    - bash .gitlab/ci/linux.sh cleanup
   variables:
     FILEFORGE_TASK: check
+    RUNNER_SCRIPT_TIMEOUT: 22m
+    RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
     FILEFORGE_LINUX_PLATFORM: linux/amd64
     FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
 
@@ -70,6 +76,8 @@ workflow:
   resource_group: fileforge-linux
   script:
     - bash .gitlab/ci/linux.sh
+  after_script:
+    - bash .gitlab/ci/linux.sh cleanup
 
 'fileforge:package:linux-x64':
   extends: .linux-package
@@ -95,7 +103,7 @@ workflow:
   tags: [miwork-core-darwin-arm64]
   resource_group: fileforge-macos
   variables:
-    CARGO_BUILD_JOBS: "2"
+    CARGO_BUILD_JOBS: "1"
   script:
     - bash .gitlab/ci/macos.sh
 
@@ -141,7 +149,7 @@ workflow:
 'fileforge:release':
   stage: release
   tags: [miwork-core-linux-x64]
-  resource_group: fileforge-release
+  resource_group: fileforge-linux
   rules:
     - if: '$CORE_CREATE_GITLAB_RELEASE == "false"'
       when: never
@@ -152,3 +160,5 @@ workflow:
     FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
   script:
     - bash .gitlab/ci/linux.sh
+  after_script:
+    - bash .gitlab/ci/linux.sh cleanup

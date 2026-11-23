@@ -10,6 +10,11 @@ if ($env:FILEFORGE_PLATFORM -eq 'win32-arm64') {
     Get-Command cl.exe, link.exe -ErrorAction Stop | Out-Null
 }
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
+$env:FILEFORGE_PREPARED_RUST = '1'
+$env:CARGO_HOME = Join-Path $env:CI_PROJECT_DIR 'target/gitlab-ci/cargo'
+$env:TEMP = Join-Path $env:CI_PROJECT_DIR 'target/gitlab-ci/tmp'
+$env:TMP = $env:TEMP
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 
 if ($env:CORE_SIGNING -ne 'unsigned' -and $env:CORE_WINDOWS_SIGNING -ne 'unsigned' -and
     -not $env:FILEFORGE_WINDOWS_CERT_SHA1) {
