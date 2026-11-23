@@ -258,7 +258,8 @@ fn probe_version(
     let stderr = writer.try_clone().map_err(|_| "capture_failed")?;
     let mut command = Command::new(path);
     if tool.name == LIBREOFFICE.name {
-        super::render::setup_libreoffice(&mut command, scratch).map_err(|_| "setup_failed")?;
+        super::render::setup_libreoffice(&mut command, scratch, false)
+            .map_err(|_| "setup_failed")?;
     }
     command.arg(tool.version_flag);
     let (sender, receiver) = mpsc::sync_channel(1);

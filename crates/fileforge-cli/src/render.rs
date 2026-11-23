@@ -31,6 +31,10 @@ const DEFAULT_SIDE: u32 = 1600;
 const DEFAULT_JPEG_QUALITY: u8 = 90;
 const MAX_BATCH_PAGES: u32 = 8;
 const MAX_BATCH_PIXELS: u64 = 24 * 1024 * 1024;
+const POPPLER_PNG_WORKERS: u8 = if cfg!(target_os = "macos") { 2 } else { 1 };
+const MACOS_YAHEI_FALLBACKS: [&str; 2] = ["Hiragino Sans GB", "PingFang SC"];
+const PRESENTATION_FONT_FORMATS: [&str; 3] = ["ppt", "pptx", "odp"];
+const NATIVE_CACHE_PAGES: usize = 8;
 const DEFAULT_PDF_TIMEOUT_SECS: u64 = 90;
 const DEFAULT_OFFICE_TIMEOUT_SECS: u64 = 120;
 
@@ -165,7 +169,7 @@ fn render_limit_capabilities() -> Value {
 }
 
 pub(super) fn capabilities() -> Value {
-    json!({
+    let mut report = json!({
         "available": cfg!(any(unix, windows)),
         "command": "render",
         "document_to_image": cfg!(any(unix, windows)),
@@ -234,7 +238,16 @@ pub(super) fn capabilities() -> Value {
         "output_controls": render_limit_capabilities(),
         "timeout_secs_defaults": {"poppler": DEFAULT_PDF_TIMEOUT_SECS, "hayro": DEFAULT_PDF_TIMEOUT_SECS, "office": DEFAULT_OFFICE_TIMEOUT_SECS},
         "page_selection": {"default": "all", "all_value": "all", "order": "exported_pdf_source_order", "one_job_multiple_outputs": true}
-    })
+    });
+    report["libreoffice_macos_yahei_fallbacks"] = if cfg!(target_os = "macos") {
+        json!({"from": PRESENTATION_FONT_FORMATS, "families": MACOS_YAHEI_FALLBACKS})
+    } else {
+        Value::Null
+    };
+    report["poppler_max_png_workers_per_document"] = json!(POPPLER_PNG_WORKERS);
+    report["native_pdf"]["max_pages_per_render_cache"] =
+        json!(cfg!(feature = "pdf-render-native").then_some(NATIVE_CACHE_PAGES));
+    report
 }
 
 #[derive(Serialize)]
@@ -600,7 +613,11 @@ fn profile_uri(path: &Path) -> Result<String, Error> {
     Ok(uri)
 }
 
-pub(super) fn setup_libreoffice(command: &mut Command, scratch: &Path) -> Result<(), Error> {
+pub(super) fn setup_libreoffice(
+    command: &mut Command,
+    scratch: &Path,
+    presentation_fonts: bool,
+) -> Result<(), Error> {
     let profile = scratch.join("profile");
     fs::create_dir_all(profile.join("user")).map_err(io_error)?;
     fs::write(
@@ -612,8 +629,14 @@ pub(super) fn setup_libreoffice(command: &mut Command, scratch: &Path) -> Result
     ).map_err(io_error)?;
     #[cfg(target_os = "macos")]
     if std::env::var_os("FONTCONFIG_FILE").is_none() {
-        command.env("FONTCONFIG_FILE", macos_fontconfig(scratch)?);
+        let cache = macos_font_cache().unwrap_or_else(|| scratch.join("font-cache"));
+        command.env(
+            "FONTCONFIG_FILE",
+            macos_fontconfig(scratch, &cache, presentation_fonts)?,
+        );
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = presentation_fonts;
     command
         .arg(format!("-env:UserInstallation={}", profile_uri(&profile)?))
         .args(["--headless", "--nologo", "--nodefault", "--norestore"]);
@@ -621,7 +644,53 @@ pub(super) fn setup_libreoffice(command: &mut Command, scratch: &Path) -> Result
 }
 
 #[cfg(target_os = "macos")]
-fn macos_fontconfig(scratch: &Path) -> Result<PathBuf, Error> {
+fn macos_font_cache() -> Option<PathBuf> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut path = [0; libc::PATH_MAX as usize];
+    // confstr returns the required capacity, including the trailing NUL.
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            path.as_mut_ptr().cast(),
+            path.len(),
+        )
+    };
+    let dir = CStr::from_bytes_with_nul(path.get(..len)?).ok()?;
+    // Darwin returns a trailing slash. Strip it before inspecting the entry.
+    let root = PathBuf::from_iter(Path::new(OsStr::from_bytes(dir.to_bytes())).components());
+    private_font_cache(&root)
+}
+
+#[cfg(target_os = "macos")]
+fn private_font_cache(root: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let private_directory = |path: &Path| {
+        fs::symlink_metadata(path).is_ok_and(|metadata| {
+            metadata.is_dir() && metadata.uid() == uid && metadata.mode() & 0o777 == 0o700
+        })
+    };
+    if !root.is_absolute() || root.to_str().is_none() || !private_directory(root) {
+        return None;
+    }
+    let cache = root.join("com.fileforge.fontconfig");
+    match fs::DirBuilder::new().mode(0o700).create(&cache) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return None,
+    }
+    private_directory(&cache).then_some(cache)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_fontconfig(
+    scratch: &Path,
+    cache: &Path,
+    presentation_fonts: bool,
+) -> Result<PathBuf, Error> {
     fn escaped(path: &Path) -> String {
         path.to_string_lossy()
             .replace('&', "&amp;")
@@ -652,9 +721,19 @@ fn macos_fontconfig(scratch: &Path) -> Result<PathBuf, Error> {
     for directory in directories.into_iter().filter(|path| path.is_dir()) {
         xml.push_str(&format!("<dir>{}</dir>", escaped(&directory)));
     }
+    if presentation_fonts {
+        // Keep the requested family first. Scope the fallback to presentation
+        // rendering because it can change the pagination of printed sheets.
+        let [primary, secondary] = MACOS_YAHEI_FALLBACKS;
+        for family in ["Microsoft YaHei", "微软雅黑"] {
+            xml.push_str(&format!(
+                r#"<alias binding="same"><family>{family}</family><accept><family>{primary}</family><family>{secondary}</family></accept></alias>"#
+            ));
+        }
+    }
     xml.push_str(&format!(
         "<cachedir>{}</cachedir></fontconfig>",
-        escaped(&scratch.join("font-cache"))
+        escaped(cache)
     ));
     let config = scratch.join("fonts.conf");
     fs::write(&config, xml).map_err(io_error)?;
@@ -689,7 +768,11 @@ fn libreoffice_command(
         "ods" => ("calc8", calc),
         _ => unreachable!("backend admission checked above"),
     };
-    setup_libreoffice(command, scratch)?;
+    setup_libreoffice(
+        command,
+        scratch,
+        PRESENTATION_FONT_FORMATS.contains(&format),
+    )?;
     command
         .arg(format!("--infilter={input_filter}"))
         .args(["--convert-to", output_filter, "--outdir"])
@@ -885,30 +968,57 @@ fn rasterize_batch(
     let scratch = prefix
         .parent()
         .ok_or_else(|| invalid("Missing raster output parent"))?;
-    let mut command = Command::new(rasterizer);
-    match format {
-        RasterFormat::Png => {
-            command.arg("-png");
+    let render = |range: &RangeInclusive<u32>| {
+        let mut command = Command::new(rasterizer);
+        match format {
+            RasterFormat::Png => {
+                command.arg("-png");
+            }
+            RasterFormat::Jpeg { quality } => {
+                command
+                    .args(["-jpeg", "-jpegopt"])
+                    .arg(format!("quality={quality}"));
+            }
         }
-        RasterFormat::Jpeg { quality } => {
-            command
-                .args(["-jpeg", "-jpegopt"])
-                .arg(format!("quality={quality}"));
+        if range.start() == range.end() {
+            command.arg("-singlefile");
         }
+        command
+            .arg("-f")
+            .arg(range.start().to_string())
+            .arg("-l")
+            .arg(range.end().to_string())
+            .arg("-scale-to")
+            .arg(max_side.to_string())
+            .arg(pdf)
+            .arg(prefix);
+        run_process(command, "pdftoppm", scratch, deadline, Stdio::null())
+    };
+
+    let (first, last) = (*pages.start(), *pages.end());
+    if POPPLER_PNG_WORKERS > 1
+        && matches!(format, RasterFormat::Png)
+        && last - first >= 3
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1)
+    {
+        // Each range has at least two pages, so Poppler uses disjoint numbered
+        // filenames in the same staging directory. The original batch budget
+        // and the deadline cover both halves.
+        let middle = first + (last - first) / 2;
+        return std::thread::scope(|scope| {
+            let left =
+                std::thread::Builder::new().spawn_scoped(scope, || render(&(first..=middle)));
+            let Ok(left) = left else {
+                return render(pages);
+            };
+            let right = render(&(middle + 1..=last));
+            left.join().map_err(|_| {
+                error("render_process_failed", "Poppler render worker panicked", 1)
+            })??;
+            right
+        });
     }
-    if pages.start() == pages.end() {
-        command.arg("-singlefile");
-    }
-    command
-        .arg("-f")
-        .arg(pages.start().to_string())
-        .arg("-l")
-        .arg(pages.end().to_string())
-        .arg("-scale-to")
-        .arg(max_side.to_string())
-        .arg(pdf)
-        .arg(prefix);
-    run_process(command, "pdftoppm", scratch, deadline, Stdio::null())
+    render(pages)
 }
 
 fn raster_outputs(
@@ -1428,10 +1538,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let scratch = dir.path().join("中文 & fonts");
         fs::create_dir(&scratch).unwrap();
-        let config = macos_fontconfig(&scratch).unwrap();
+        let cache = scratch.join("font-cache");
+        let config = macos_fontconfig(&scratch, &cache, true).unwrap();
         let xml = fs::read_to_string(config).unwrap();
         assert!(xml.contains("<dir>/System/Library/Fonts</dir>"));
         assert!(xml.contains("中文 &amp; fonts/font-cache</cachedir>"));
+        assert!(xml.contains("<family>Microsoft YaHei</family><accept><family>Hiragino Sans GB</family><family>PingFang SC</family>"));
+        assert!(xml.contains("<family>微软雅黑</family><accept>"));
+        let config = macos_fontconfig(&scratch, &cache, false).unwrap();
+        assert!(!fs::read_to_string(config).unwrap().contains("<alias"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_font_cache_reuses_private_directory_and_rejects_unsafe_paths() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let cache = private_font_cache(root.path()).unwrap();
+        assert_eq!(private_font_cache(root.path()), Some(cache.clone()));
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_font_cache(root.path()).is_none());
+        fs::remove_dir(&cache).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        symlink(other.path(), &cache).unwrap();
+        assert!(private_font_cache(root.path()).is_none());
+        fs::remove_file(&cache).unwrap();
+        assert_eq!(private_font_cache(root.path()), Some(cache));
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_font_cache(root.path()).is_none());
     }
 
     #[test]

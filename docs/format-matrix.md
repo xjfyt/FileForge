@@ -78,6 +78,8 @@
 
 LibreOffice 页图默认经过 Poppler，带 `pdf-render-native` 的构建支持显式 `--rasterizer hayro`。输入和页码仍按 LibreOffice 的排版 PDF。
 
+macOS 上的 LibreOffice 演示渲染默认给微软雅黑增加本机黑体回退。多核 macOS 的 Poppler 多页 PNG 可并行处理并按源页序交付。Hayro 在同一文档内有限复用渲染缓存。字体选择与调度策略见[视觉导出合同](integration-contract.md#二页图与-pdf-渲染)。
+
 XLS、XLSX、ODS 的 LibreOffice 路线可用 `--whole-sheet` 把每张表排成单页，再输出 PDF 或页图。该模式包括隐藏表，且忽略原打印区域。
 
 页图可调最长边、JPEG 质量、单份文档累计像素和产物字节。Office 整篇 PDF 支持产物字节限制。批量 PDF 页图逐份应用相同的设置，默认用 Poppler，`pdf-render-native` 构建可选 `batch-render --backend hayro`。

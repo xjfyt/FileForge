@@ -285,6 +285,7 @@ fn pdf_tables_recover_a_single_row_of_adjacent_painted_cells() {
         assert!(rejected["text"].as_str().unwrap().contains("Item"));
     }
     extract(row, run_text);
+    let output_root = dir.path().canonicalize().unwrap();
     let output = run(
         dir.path(),
         &[
@@ -293,7 +294,7 @@ fn pdf_tables_recover_a_single_row_of_adjacent_painted_cells() {
             "--pages",
             "2",
             "--output-root",
-            dir.path().to_str().unwrap(),
+            output_root.to_str().unwrap(),
             "--output",
             "painted.xlsx",
         ],
@@ -323,6 +324,7 @@ fn pdf_tables_recover_a_single_row_of_adjacent_painted_cells() {
 #[test]
 fn pdf_tables_xlsx_preserves_selected_page_and_merged_geometry() {
     let dir = tempfile::tempdir().unwrap();
+    let output_root = dir.path().canonicalize().unwrap();
     let input = dir.path().join("grid.pdf");
     let fixture = grid_fixture();
     std::fs::write(&input, &fixture).unwrap();
@@ -335,7 +337,7 @@ fn pdf_tables_xlsx_preserves_selected_page_and_merged_geometry() {
                 "--pages",
                 pages,
                 "--output-root",
-                dir.path().to_str().unwrap(),
+                output_root.to_str().unwrap(),
                 "--output",
                 "grid.xlsx",
             ],

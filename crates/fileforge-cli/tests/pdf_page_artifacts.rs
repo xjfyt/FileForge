@@ -82,8 +82,27 @@ fn page_artifact_limits_and_slice_are_discoverable() {
     assert_eq!(value["rendering"]["timeout_secs_defaults"]["poppler"], 90);
     assert_eq!(value["rendering"]["timeout_secs_defaults"]["office"], 120);
     assert_eq!(value["rendering"]["timeout_secs_defaults"]["hayro"], 90);
+    assert_eq!(
+        value["rendering"]["poppler_max_png_workers_per_document"],
+        if cfg!(target_os = "macos") { 2 } else { 1 }
+    );
+    assert_eq!(
+        value["rendering"]["libreoffice_macos_yahei_fallbacks"],
+        if cfg!(target_os = "macos") {
+            serde_json::json!({
+                "from": ["ppt", "pptx", "odp"],
+                "families": ["Hiragino Sans GB", "PingFang SC"]
+            })
+        } else {
+            Value::Null
+        }
+    );
     let native = &value["rendering"]["native_pdf"];
     assert_eq!(native["available"], cfg!(feature = "pdf-render-native"));
+    assert_eq!(
+        native["max_pages_per_render_cache"],
+        serde_json::json!(cfg!(feature = "pdf-render-native").then_some(8))
+    );
     assert_eq!(native["backend_version"], "0.8.0");
     assert_eq!(native["external_processes"], false);
     let office = &native["office_exports"];
@@ -448,7 +467,7 @@ fn render_quality_and_cumulative_budgets_are_enforced() {
     let root = tempfile::tempdir().unwrap();
     let output_dir = root.path().join("output");
     fs::create_dir(&output_dir).unwrap();
-    fs::write(root.path().join("input.pdf"), fixture(2)).unwrap();
+    fs::write(root.path().join("input.pdf"), fixture(4)).unwrap();
     let poppler = std::env::var_os("FILEFORGE_TEST_POPPLER_BIN").expect("Poppler path");
     let render = |output_options: &[&str]| {
         cli(root.path())
@@ -473,10 +492,17 @@ fn render_quality_and_cumulative_budgets_are_enforced() {
     let png = report(&png);
     assert_eq!(png["timeout_secs"], 90);
     let controls = &png["output_controls"];
-    let first_size = png["outputs"][0]["size_bytes"].as_u64().unwrap();
-    let second_size = png["outputs"][1]["size_bytes"].as_u64().unwrap();
-    assert_eq!(controls["total_pixels"], 2 * 64 * 64);
-    assert_eq!(controls["total_output_bytes"], first_size + second_size);
+    let pages = png["outputs"].as_array().unwrap();
+    let first_size = pages[0]["size_bytes"].as_u64().unwrap();
+    assert_eq!(png["pages_selected"], serde_json::json!([1, 2, 3, 4]));
+    assert_eq!(controls["total_pixels"], 4 * 64 * 64);
+    assert_eq!(
+        controls["total_output_bytes"],
+        pages
+            .iter()
+            .map(|page| page["size_bytes"].as_u64().unwrap())
+            .sum::<u64>()
+    );
     assert!(controls["jpeg_quality"].is_null());
 
     for options in [
@@ -492,6 +518,12 @@ fn render_quality_and_cumulative_budgets_are_enforced() {
         assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 1);
     }
     assert_eq!(render(&["--jpeg-quality", "80"]).status.code(), Some(2));
+
+    let single_png = render(&["--pages", "4"]);
+    assert!(single_png.status.success(), "{}", report(&single_png));
+    let single_png = report(&single_png);
+    assert_eq!(single_png["outputs"][0]["source_page"], 4);
+    assert_eq!(single_png["outputs"][0]["sha256"], pages[3]["sha256"]);
 
     let jpeg_default = render(&["--to", "jpg"]);
     let jpeg_low = render(&["--to", "jpg", "--jpeg-quality", "30"]);

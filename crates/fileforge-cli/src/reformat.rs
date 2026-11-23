@@ -311,7 +311,7 @@ fn configure(
             input_filter,
             output_filter,
         } => {
-            super::render::setup_libreoffice(command, scratch)?;
+            super::render::setup_libreoffice(command, scratch, false)?;
             command
                 .arg(format!("--infilter={input_filter}"))
                 .args(["--convert-to", output_filter, "--outdir"])

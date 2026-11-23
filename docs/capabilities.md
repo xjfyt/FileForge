@@ -125,7 +125,7 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 
 每次任务生成独立目录及 `manifest.json`，回执含 `page_count`、`pages_selected`、`outputs[].source_page/path/width/height/sha256/size_bytes`。原生 CLI 不自动 ZIP 打包；Demo 的整包下载属于界面适配。
 
-字体、隐藏页及复杂图形取决于引擎。DeckCraft 可能跳过隐藏页；LibreOffice Impress 请求包含隐藏页。macOS LibreOffice 未指定 `FONTCONFIG_FILE` 时使用本机字体配置。外部进程需要 `--trusted-input`，并不获得 OS 沙箱、断网或与原 Office 逐像素一致的保证。详见[渲染合同](integration-contract.md#二页图与-pdf-渲染)。
+字体、隐藏页及复杂图形取决于引擎。DeckCraft 可能跳过隐藏页；LibreOffice Impress 请求包含隐藏页。macOS LibreOffice 未指定 `FONTCONFIG_FILE` 时使用本机字体配置，并复用系统用户缓存目录中的私有字体索引，缓存不可用时使用任务内缓存。演示渲染的默认配置为微软雅黑增加 Hiragino Sans GB、PingFang SC 两个回退字体。Poppler 在多核 macOS 上可以把至少四页的连续 PNG 批次分给两个进程。外部进程需要 `--trusted-input`，并不获得 OS 沙箱、断网或与原 Office 逐像素一致的保证。详见[渲染合同](integration-contract.md#二页图与-pdf-渲染)。
 
 ## 可编辑文档转换
 

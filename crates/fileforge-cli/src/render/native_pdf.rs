@@ -3,7 +3,7 @@ use super::{
     bad_artifact, error, io_error, keep_manifest, limit, native_pdf_deadline_notice, output_root,
     publish, read_bounded, selected_pages, RenderArgs, Rendered, Target, DEFAULT_JPEG_QUALITY,
     DEFAULT_OUTPUT_BYTES, DEFAULT_PDF_TIMEOUT_SECS, DEFAULT_SIDE, DEFAULT_TOTAL_PIXELS,
-    MAX_INPUT_BYTES, MAX_SOURCE_PDF_PAGES,
+    MAX_INPUT_BYTES, MAX_SOURCE_PDF_PAGES, NATIVE_CACHE_PAGES,
 };
 use fileforge_core::{check_expected_sha256, sha256_bytes, Error, Policy};
 use hayro::{
@@ -150,8 +150,14 @@ pub(super) fn render_pdf(
     let mut budgeted_pixels = 0;
     let mut total_pixels = 0;
     let mut total_output_bytes = 0;
-    for &page in &pages {
+    let mut cache = RenderCache::new();
+    for (index, &page) in pages.iter().enumerate() {
         check_deadline(deadline)?;
+        // Adjacent renders often use the same fonts and glyph outlines. Reset
+        // periodically so unique resources do not accumulate across a job.
+        if index != 0 && index.is_multiple_of(NATIVE_CACHE_PAGES) {
+            cache = RenderCache::new();
+        }
         let source_page = &pdf.pages()[(page - 1) as usize];
         let (width, height) = source_page.render_dimensions();
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
@@ -182,7 +188,7 @@ pub(super) fn render_pdf(
         }
         let pixmap = hayro::render(
             source_page,
-            &RenderCache::new(),
+            &cache,
             &InterpreterSettings::default(),
             &RenderSettings::default(),
             &PixmapSettings {
