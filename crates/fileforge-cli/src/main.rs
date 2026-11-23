@@ -549,7 +549,7 @@ enum WorkflowCommand {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Render selected pages from multiple explicit PDFs using local Poppler.
+    /// Render selected pages from an explicit list of PDFs using Poppler or Hayro.
     BatchRender(render::batch::BatchArgs),
     /// Copy explicitly selected PDF pages to a new PDF using local qpdf and pdfinfo.
     PdfSlice(pdf_slice::SliceArgs),

@@ -1,6 +1,6 @@
 # FileForge 能力总览与调用指南
 
-这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-13。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
+这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-23。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
 
 **PPTX 可以整篇或选页导出 PNG/JPG，也可整篇导出 PDF；旧 PPT 也可以通过 LibreOffice 导出。入口是 `render`。** `convert --to png` 不受支持，不代表 FileForge 不能导图；`extract-image` 则导出文档内原有的图片，不能替代整页导图。
 
@@ -26,7 +26,7 @@
 | UTF-8 局部读取、字面量定位 | `read-text` / `search-text` | 字节窗口或匹配偏移、续读信息；直接面向普通文本文件，不搜索 Office 压缩包正文 |
 | 已存储内容转换 | `convert` | 下表 19 个源/目标组合，不启动 Office 或浏览器引擎 |
 | 文档页图、Office PDF | `render` | 明确配置的本地引擎；整篇或选页 PNG/JPG，Office 整篇 PDF |
-| 批量 PDF 选页图 | `batch-render` | 最多 8 个 PDF，共用显式页范围，逐文件输出与清单 |
+| 批量 PDF 选页图 | `batch-render` | 最多 8 个 PDF，共用显式页范围，最多 2 个并行任务。默认 Poppler，`pdf-render-native` 构建可选 `--backend hayro` |
 | 可编辑 PPTX 选页 | `pptx-slice` | 按原幻灯片顺序发布新的 PPTX，保留所选页的版式部件，返回原页到产物的映射 |
 | 选页 PDF 产物 | `pdf-slice` | 用显式配置的 qpdf 和 `pdfinfo` 输出选页 PDF 及源页映射 |
 | 本机引擎预检 | `engine-preflight` | 返回路线、所需引擎、发现路径和可用状态，可显式探测可执行文件版本 |
@@ -86,12 +86,12 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 | --- | --- | --- | --- |
 | wordcraft | doc, docx | png, jpg, pdf | WordCraft；另需 Poppler |
 | deckcraft | pptx | png, jpg, pdf | DeckCraft；另需 Poppler |
-| libreoffice | doc, docx, ppt, pptx, xls, xlsx, odt, ods, odp, rtf | png, jpg, pdf | LibreOffice；另需 Poppler |
+| libreoffice | doc, docx, ppt, pptx, xls, xlsx, odt, ods, odp, rtf | png, jpg, pdf | LibreOffice；默认用 Poppler，页图可选 Hayro |
 | poppler | pdf | png, jpg | Poppler |
 
-`render` 在默认构建中已经存在；没有打开 `image-processing` 也能导出文档页图。`available=true` 表示该构建有接口，不表示本机已有引擎。本实现对所有渲染目标均调用 `pdfinfo` 检查 PDF；PNG/JPG 另调用 `pdftoppm`，所以 Office → PDF 也需配置 Poppler 目录。FileForge 不自动安装、选择或回退外部引擎。
+`render` 在默认构建中已有上表的外部路线。`capabilities.rendering.available=true` 表示构建有接口，外部引擎需另外配置。外部路线默认调用 `pdfinfo` 检查 PDF，PNG/JPG 另调用 `pdftoppm`，所以 Office → PDF 也需配置 Poppler 目录。启用 `pdf-render-native` 后，LibreOffice 的 PNG/JPG 可传 `--rasterizer hayro`，使用同一任务的排版 PDF 直接出图，只需配置 LibreOffice。调用方显式选择后端。
 
-启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
+启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。批量入口 `batch-render --backend hayro` 由 `capabilities.batch_render.native_pdf.available` 发现。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
 
 运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
 
@@ -116,6 +116,8 @@ fileforge --root /absolute/input --json render book.pdf \
 ```
 
 PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务可含多页产物；PDF 目标只导出整篇，不支持 `--pages`。XLSX 的 LibreOffice 路线支持 `--sheet '精确名称' --range B2:D8` 打印可见表/区域，区域必须带表名。Excel 仍按打印设置分页，不能将“页”等同于“工作表”。
+
+生成整表预览时，XLS、XLSX、ODS 可显式使用 LibreOffice 的 `--whole-sheet`。Calc 为每张表输出一页，包括隐藏表，并忽略原纸张和打印区域。该模式与 `--sheet`、`--range` 互斥。能力字段为 `rendering.spreadsheet_whole_sheet`。
 
 长 PDF 支持在最多 5000 个源页中选择不超过 256 页出图。整篇渲染仍受 256 页限制。已有 PDF 如需交付选页 PDF，改用 `pdf-slice`，按 `page_map` 查源页与产物页的对应关系。 [渲染及裁页合同](integration-contract.md)
 

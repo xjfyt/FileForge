@@ -86,6 +86,12 @@ fn page_artifact_limits_and_slice_are_discoverable() {
     assert_eq!(native["available"], cfg!(feature = "pdf-render-native"));
     assert_eq!(native["backend_version"], "0.8.0");
     assert_eq!(native["external_processes"], false);
+    let office = &native["office_exports"];
+    assert_eq!(office["available"], cfg!(feature = "pdf-render-native"));
+    assert_eq!(office["rasterizer_flag"], "--rasterizer");
+    assert_eq!(office["backend"], "libreoffice");
+    assert_eq!(office["rasterizer"], "hayro");
+    assert_eq!(office["requires_poppler"], false);
     let controls = &value["rendering"]["output_controls"];
     assert_eq!(controls["max_side"]["default"], 1600);
     assert_eq!(controls["jpeg_quality"]["default"], 90);
@@ -94,6 +100,15 @@ fn page_artifact_limits_and_slice_are_discoverable() {
     assert_eq!(value["pdf_slice"]["backend"], "qpdf");
     assert_eq!(value["pdf_slice"]["automatic_fallback"], false);
     assert_eq!(value["batch_render"]["backend"], "poppler");
+    assert_eq!(
+        value["batch_render"]["native_pdf"]["available"],
+        cfg!(feature = "pdf-render-native")
+    );
+    assert_eq!(value["batch_render"]["native_pdf"]["backend"], "hayro");
+    assert_eq!(
+        value["batch_render"]["native_pdf"]["external_processes"],
+        false
+    );
     assert_eq!(value["batch_render"]["max_jobs"], 2);
     assert_eq!(value["batch_render"]["timeout_secs_default"], 90);
     assert_eq!(
@@ -139,6 +154,168 @@ fn native_render_requires_no_external_tools_and_checks_route_options() {
         );
         assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn office_hayro_requires_an_image_target_and_no_poppler() {
+    let root = tempfile::tempdir().unwrap();
+    let render = |options: &[&str]| {
+        cli(root.path())
+            .args([
+                "render",
+                "input.rtf",
+                "--backend",
+                "libreoffice",
+                "--rasterizer",
+                "hayro",
+                "--trusted-input",
+                "--output-dir",
+            ])
+            .arg(root.path())
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for options in [["--to", "pdf"], ["--poppler-bin", "ignored"]] {
+        let output = render(&options);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "invalid_arguments"
+        );
+    }
+    if !cfg!(feature = "pdf-render-native") {
+        let output = render(&[]);
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "render_backend_unavailable"
+        );
+    }
+}
+
+#[test]
+#[cfg(all(unix, feature = "pdf-render-native"))]
+fn libreoffice_pdf_uses_hayro_and_keeps_the_original_input_receipt() {
+    use fileforge_core::sha256_bytes;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let document = br"{\rtf1\ansi FileForge layout}";
+    fs::write(root.path().join("input.rtf"), document).unwrap();
+    let pdf = fixture(2);
+    fs::write(root.path().join("pdf"), &pdf).unwrap();
+    fs::write(root.path().join("input.pdf"), &pdf).unwrap();
+
+    let engine = root.path().join("office");
+    fs::write(
+        &engine,
+        r#"#!/bin/sh
+set -eu
+case " $* " in
+  *" --infilter=Rich Text Format --convert-to pdf:writer_pdf_Export --outdir "*) ;;
+  *) exit 2 ;;
+esac
+for source do :; done
+cp "${0%/*}/pdf" "${source%.rtf}.pdf"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let digest = sha256_bytes(document);
+    let output = cli(root.path())
+        .args([
+            "render",
+            "input.rtf",
+            "--backend",
+            "libreoffice",
+            "--rasterizer",
+            "hayro",
+            "--office-exe",
+        ])
+        .arg(&engine)
+        .args([
+            "--trusted-input",
+            "--pages",
+            "2",
+            "--expect-sha256",
+            &digest,
+            "--output-dir",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", report(&output));
+    let office = report(&output);
+    assert_eq!(office["engine"], "libreoffice");
+    assert_eq!(office["rasterizer"], "hayro");
+    assert_eq!(office["input"]["format"], "rtf");
+    assert_eq!(office["input"]["sha256"], digest);
+    assert_eq!(office["page_count"], 2);
+    assert_eq!(office["pages_selected"], serde_json::json!([2]));
+    assert_eq!(office["outputs"][0]["source_page"], 2);
+
+    let output = cli(root.path())
+        .args([
+            "render",
+            "input.pdf",
+            "--backend",
+            "hayro",
+            "--pages",
+            "2",
+            "--output-dir",
+        ])
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", report(&output));
+    assert_eq!(
+        office["outputs"][0]["sha256"],
+        report(&output)["outputs"][0]["sha256"]
+    );
+    let manifest = Path::new(office["output_dir"].as_str().unwrap()).join("manifest.json");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(manifest).unwrap()).unwrap(),
+        office
+    );
+}
+
+#[test]
+#[cfg(feature = "pdf-render-native")]
+fn native_render_accounts_for_physical_user_units_inside_bounds() {
+    let root = tempfile::tempdir().unwrap();
+    let output_dir = root.path().join("out");
+    fs::create_dir(&output_dir).unwrap();
+    fs::write(
+        root.path().join("input.pdf"),
+        fixture_with_page_entries(1, "/UserUnit 2 "),
+    )
+    .unwrap();
+    let render = |options: &[&str]| {
+        cli(root.path())
+            .args(["render", "input.pdf", "--backend", "hayro", "--output-dir"])
+            .arg(&output_dir)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    for (options, size) in [(&[][..], 400), (&["--max-side", "350"][..], 350)] {
+        let output = render(options);
+        assert!(output.status.success(), "{}", report(&output));
+        let value = report(&output);
+        assert_eq!(value["outputs"][0]["width"], size);
+        assert_eq!(value["outputs"][0]["height"], size);
+    }
+    let output = render(&["--max-total-pixels", "159999"]);
+    assert_eq!(output.status.code(), Some(4));
+    assert_eq!(
+        report(&output)["diagnostics"][0]["code"],
+        "security_rejected"
+    );
+    assert_eq!(fs::read_dir(output_dir).unwrap().count(), 2);
 }
 
 #[test]
@@ -214,6 +391,17 @@ fn native_render_matches_hayro_pixels_and_publishes_source_bound_receipts() {
     assert_eq!(jpeg["output_controls"]["jpeg_quality"], 90);
     let artifact = &jpeg["outputs"][0];
     let published = fs::read(artifact["path"].as_str().unwrap()).unwrap();
+    let reference_png = render(&["--pages", "2", "--max-side", "64", "--to", "png"]);
+    assert!(reference_png.status.success());
+    let reference = report(&reference_png);
+    let rgb = image::open(reference["outputs"][0]["path"].as_str().unwrap())
+        .unwrap()
+        .to_rgb8();
+    let mut reencoded = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut reencoded, 90)
+        .encode_image(&rgb)
+        .unwrap();
+    assert_eq!(published, reencoded);
     assert_eq!(artifact["sha256"], sha256_bytes(&published));
     assert_eq!(artifact["source_page"], 2);
     let decoded = image::load_from_memory_with_format(&published, image::ImageFormat::Jpeg)
@@ -235,7 +423,7 @@ fn native_render_matches_hayro_pixels_and_publishes_source_bound_receipts() {
         let rejected = render(&options);
         assert_eq!(rejected.status.code(), Some(exit_code));
         assert_eq!(report(&rejected)["diagnostics"][0]["code"], code);
-        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 3);
     }
     assert_eq!(fs::read(&source).unwrap(), bytes);
     fs::write(&source, b"not a PDF").unwrap();
@@ -251,7 +439,7 @@ fn native_render_matches_hayro_pixels_and_publishes_source_bound_receipts() {
         report(&wrong_format)["diagnostics"][0]["code"],
         "unsupported_pdf_input"
     );
-    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(&output_dir).unwrap().count(), 3);
 }
 
 #[test]
@@ -321,6 +509,47 @@ fn render_quality_and_cumulative_budgets_are_enforced() {
 #[test]
 #[ignore = "set FILEFORGE_TEST_POPPLER_BIN to a directory containing pdfinfo and pdftoppm"]
 fn batch_render_reports_mixed_results_and_only_publishes_selected_pages() {
+    let poppler = std::env::var_os("FILEFORGE_TEST_POPPLER_BIN").expect("Poppler path");
+    assert_batch_render_reports_mixed_results(Some(&poppler));
+}
+
+#[test]
+fn native_batch_render_obeys_feature_gate() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("first.pdf"), fixture(1)).unwrap();
+    let output = cli(root.path())
+        .args([
+            "batch-render",
+            "first.pdf",
+            "--backend",
+            "hayro",
+            "--pages",
+            "1",
+            "--output-dir",
+        ])
+        .arg(root.path())
+        .output()
+        .unwrap();
+    if cfg!(feature = "pdf-render-native") {
+        assert!(output.status.success(), "{}", report(&output));
+        assert_eq!(report(&output)["reports"][0]["report"]["engine"], "hayro");
+    } else {
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "render_backend_unavailable"
+        );
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+#[cfg(feature = "pdf-render-native")]
+fn native_batch_render_keeps_order_and_isolates_each_pdf() {
+    assert_batch_render_reports_mixed_results(None);
+}
+
+fn assert_batch_render_reports_mixed_results(poppler: Option<&std::ffi::OsStr>) {
     let root = tempfile::tempdir().unwrap();
     let output_dir = root.path().join("output");
     fs::create_dir(&output_dir).unwrap();
@@ -328,23 +557,21 @@ fn batch_render_reports_mixed_results_and_only_publishes_selected_pages() {
     fs::write(root.path().join("first.pdf"), &input).unwrap();
     fs::write(root.path().join("too-short.pdf"), fixture(1)).unwrap();
     fs::write(root.path().join("second.pdf"), &input).unwrap();
-    let poppler = std::env::var_os("FILEFORGE_TEST_POPPLER_BIN").expect("Poppler path");
     let render = |pages: &str| {
-        cli(root.path())
-            .args([
-                "batch-render",
-                "first.pdf",
-                "too-short.pdf",
-                "second.pdf",
-                "--trusted-input",
-            ])
+        let mut command = cli(root.path());
+        command
+            .args(["batch-render", "first.pdf", "too-short.pdf", "second.pdf"])
             .arg("--output-dir")
             .arg(&output_dir)
-            .arg("--poppler-bin")
-            .arg(&poppler)
-            .args(["--pages", pages, "--max-side", "64", "--jobs", "2"])
-            .output()
-            .unwrap()
+            .args(["--pages", pages, "--max-side", "64", "--jobs", "2"]);
+        if let Some(poppler) = poppler {
+            command
+                .args(["--trusted-input", "--poppler-bin"])
+                .arg(poppler);
+        } else {
+            command.args(["--backend", "hayro"]);
+        }
+        command.output().unwrap()
     };
     assert_eq!(render("all").status.code(), Some(2));
     assert_eq!(render("2,2").status.code(), Some(2));
@@ -353,6 +580,7 @@ fn batch_render_reports_mixed_results_and_only_publishes_selected_pages() {
     assert_eq!(output.status.code(), Some(5));
     let value = report(&output);
     assert_eq!(value["status"], "partial");
+    assert_eq!(value["jobs"], 2);
     let reports = value["reports"].as_array().unwrap();
     assert_eq!(reports.len(), 3);
     for (index, item) in reports.iter().enumerate() {
@@ -363,6 +591,14 @@ fn batch_render_reports_mixed_results_and_only_publishes_selected_pages() {
     assert_eq!(reports[1]["report"]["outputs"], serde_json::json!([]));
     assert_eq!(reports[2]["report"]["input"]["path"], "second.pdf");
     for index in [0, 2] {
+        assert_eq!(
+            reports[index]["report"]["engine"],
+            if poppler.is_some() {
+                "poppler"
+            } else {
+                "hayro"
+            }
+        );
         assert_eq!(
             reports[index]["report"]["pages_selected"],
             serde_json::json!([2])

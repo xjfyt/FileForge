@@ -82,6 +82,20 @@ fn task_guide_has_exact_render_and_reformat_backend_routes() {
         "render"
     );
     assert_eq!(caps["rendering"]["page_selection"]["default"], "all");
+    let office_hayro = &caps["rendering"]["native_pdf"]["office_exports"];
+    assert_eq!(
+        office_hayro["available"],
+        cfg!(feature = "pdf-render-native")
+    );
+    assert_eq!(office_hayro["rasterizer_flag"], "--rasterizer");
+    assert_eq!(office_hayro["rasterizer"], "hayro");
+    assert_eq!(office_hayro["requires_poppler"], false);
+    assert!(GUIDE.contains("--rasterizer hayro"));
+    let sheets = &caps["rendering"]["spreadsheet_whole_sheet"];
+    assert_eq!(sheets["flag"], "--whole-sheet");
+    assert_eq!(list(&sheets["from"]), ["xls", "xlsx", "ods"]);
+    assert_eq!(sheets["includes_hidden_sheets"], true);
+    assert!(GUIDE.contains("--whole-sheet"));
     assert_eq!(
         caps["workflow_routing"]["original_embedded_image"],
         "extract-image"
@@ -142,6 +156,10 @@ fn pdf_markdown_and_ruled_tables_have_separate_discovered_routes() {
     );
     assert_eq!(caps["pdf_extraction"]["tables"]["flag"], "--pdf-tables");
     assert_eq!(caps["pdf_extraction"]["tables"]["requires_json"], true);
+    assert_eq!(
+        caps["pdf_extraction"]["tables"]["single_row_painted_cells"],
+        true
+    );
     assert_eq!(caps["pdf_extraction"]["tables"]["external_engine"], false);
     assert_eq!(
         caps["workflow_routing"]["pdf_markdown"],
@@ -156,15 +174,12 @@ fn agent_document_routes_have_capability_and_help_entries() {
     let caps = run(&["--json", "capabilities"]);
     for (key, command) in [
         ("document_metadata", "document-info"),
-    assert_eq!(
-        caps["pdf_extraction"]["tables"]["single_row_painted_cells"],
-        true
-    );
         ("docx_outline", "document-outline"),
         ("docx_body_blocks", "document-blocks"),
         ("batch_stored_document_text", "batch-document"),
         ("batch_pdf_page_images", "batch-render"),
         ("pdf_selected_pages_artifact", "pdf-slice"),
+        ("pptx_selected_slides_artifact", "pptx-slice"),
         ("pdf_ruled_tables_workbook", "pdf-tables-xlsx"),
         ("xls_builtin_dates", "xls-dates"),
         ("pptx_speaker_notes", "pptx-notes"),
@@ -179,9 +194,16 @@ fn agent_document_routes_have_capability_and_help_entries() {
             .args([command, "--help"])
             .output()
             .unwrap();
-        ("pptx_selected_slides_artifact", "pptx-slice"),
         assert!(help.status.success(), "{command}: {:?}", help.stderr);
     }
+    let native_batch = &caps["batch_render"]["native_pdf"];
+    assert_eq!(
+        native_batch["available"],
+        cfg!(feature = "pdf-render-native")
+    );
+    assert_eq!(native_batch["backend_flag"], "--backend");
+    assert_eq!(list(&native_batch["requires"]), ["--pages", "--output-dir"]);
+    assert!(GUIDE.contains("batch-render --backend hayro"));
     let subset = &caps["pptx_slice"];
     assert_eq!(subset["command"], "pptx-slice");
     assert_eq!(subset["external_processes"], false);

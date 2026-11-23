@@ -15,7 +15,7 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 | MiWork 入口或路线 | 实际实现 | FileForge 覆盖与接入边界 | MiWork 证据 |
 | --- | --- | --- | --- |
 | `file_convert` Office → PDF | Word、演示和 Excel 家族优先 Office 自动化，其次探测到的 LibreOffice；可按市场走云 `toPdf`。Windows 隐藏独立 Microsoft Office 实例；macOS PDF 导出另有 AppleScript 路线 | **可承接显式本地导出**。LibreOffice 后端支持 DOC/DOCX/PPT/PPTX/XLS/XLSX/RTF/ODF 家族，另可选择 WordCraft 或 DeckCraft 的指定格式。Microsoft Office 实例管理和云回退由宿主处理，引擎、字体、分页和版式须独立验收 | M1、M2 |
-| `file_convert` Office → 页图 | Windows 隐藏 Office 导 PDF 后用 Hayro；可按市场走云 `toImg`。WPS 安装探测不代表可隔离的 Microsoft Office 实例。非 Windows 没有相同的本机 Office 页图链 | **可承接显式本地导出**。上述文档由匹配后端导出 PDF，再由 Poppler 生成 PNG 或 JPG。Calc 按其整工作簿打印设置分页 | M1、M2 |
+| `file_convert` Office → 页图 | Windows 隐藏 Office 导 PDF 后用 Hayro；可按市场走云 `toImg`。WPS 安装探测不代表可隔离的 Microsoft Office 实例。非 Windows 没有相同的本机 Office 页图链 | **可承接显式本地导出**。上述文档由匹配后端导出 PDF，再由 Poppler 生成 PNG 或 JPG。直接调用 FileForge 时，支持 `pdf-render-native` 的构建还可显式选择 LibreOffice 排版加 Hayro 出图。Calc 按其整工作簿打印设置分页 | M1、M2 |
 | `file_convert` PDF → 页图 | 默认本机路线直接通过 Hayro 输出 PNG/JPG。显式 `engine=fileforge` 可读整份，或用一基 `indexes` 或成对的 `beginPage`/`endPage` 选页。可传 `expectedSha256`，成功返回 `renderedPageMap` | **已接入显式本地 worker**。FileForge 需带 `pdf-render-native`，用 `render --backend hayro` 在 worker 进程内处理 PDF。宿主核验清单、页序、格式、尺寸和产物摘要，之后发布并登记产物。[原生 PDF 页图契约](integration-contract.md#原生-pdf-页图) | M1、M2、M14 |
 | `file_convert` XLSX 指定表或区域 → PDF | `sheet` 按精确表名选择，`range` 可限定 A1 打印区域。只走本机 Excel，回执明确输出该表全部打印页 | **可承接显式本地导出**。`render --backend libreoffice --sheet NAME [--range A1:B8]` 打印可见表，支持 PDF、PNG 和 JPG。分页由 Calc 决定，接入时需对照 Microsoft Excel 的效果 | M1、M2 |
 | `file_convert` MD/TXT、HTML → PDF/页图 | HTML 无头浏览器打印。MD/TXT 的页图先用托管 Pandoc 转 HTML，再以源目录为基址打印；MD/TXT → PDF 的矩阵另走 Pandoc 生成 DOCX 后交给 Office | **部分**。MD/TXT/HTML 可先通过 `reformat` 生成 DOCX，再走 `render`。此组合采用文档布局。浏览器 CSS、相对资源和原始 HTML 打印仍由专门后端处理 | M1、M2 |
@@ -26,7 +26,7 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 
 咪鼠转换端口向 `/api/v3/fileConvert/{toWord,toExcel,toPpt,toPdf,toImg}` 发送 multipart，包含文件、每次重算的 `sign` 和可选选页字段。客户端以业务状态 `10010` 及返回路径为成功依据，再下载二进制并登记。页图服务响应只带 URL，宿主将请求页序与返回文件数核对后生成页码映射。该链路的可用性、服务端引擎版本和版式质量需要另外验收。 [FileForge 渲染与回执](integration-contract.md#二页图与-pdf-渲染)
 
-MiWork 的显式 PDF 页图在本机按 Hayro 0.8.0、白底、最长边 1600 像素、最多放大两倍、JPEG 质量 90 处理。源输入最多 64 MiB、5000 个原页、一次最多 256 个选中页。总预算为 2.56 亿像素和 128 MiB 产物，宿主另核验每页最多 16 MiB，清单最多 1 MiB。宿主可按取消信号或 90 秒时限结束 worker。直接运行 FileForge CLI 时，可按原生命令合同调节出图预算。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
+MiWork 的显式 PDF 页图在本机按 Hayro 0.8.0、白底、最长边 1600 像素、最多放大两倍、JPEG 质量 90 处理。源输入最多 64 MiB、5000 个原页、一次最多 256 个选中页。总预算为 2.56 亿像素和 128 MiB 产物，宿主另核验每页最多 16 MiB，清单最多 1 MiB。宿主可按取消信号或 90 秒时限结束 worker。FileForge CLI 还提供独立的 `batch-render --backend hayro`，逐文件返回结果和预算用量。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图) · [批量页图契约](integration-contract.md#批量正文和页图)
 
 ## 文档、表格和 OCR 读取
 

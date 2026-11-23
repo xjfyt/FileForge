@@ -1,20 +1,20 @@
 //! Optional in-process PDF renderer. It consumes the same bytes it hashes.
 use super::{
-    bad_artifact, error, io_error, keep_manifest, limit, output_root, publish, read_bounded,
-    selected_pages, RenderArgs, Target, DEFAULT_JPEG_QUALITY, DEFAULT_OUTPUT_BYTES,
-    DEFAULT_PDF_TIMEOUT_SECS, DEFAULT_SIDE, DEFAULT_TOTAL_PIXELS, MAX_INPUT_BYTES,
-    MAX_SOURCE_PDF_PAGES,
+    bad_artifact, error, io_error, keep_manifest, limit, native_pdf_deadline_notice, output_root,
+    publish, read_bounded, selected_pages, RenderArgs, Rendered, Target, DEFAULT_JPEG_QUALITY,
+    DEFAULT_OUTPUT_BYTES, DEFAULT_PDF_TIMEOUT_SECS, DEFAULT_SIDE, DEFAULT_TOTAL_PIXELS,
+    MAX_INPUT_BYTES, MAX_SOURCE_PDF_PAGES,
 };
 use fileforge_core::{check_expected_sha256, sha256_bytes, Error, Policy};
 use hayro::{
     hayro_interpret::InterpreterSettings,
     hayro_syntax::{object::dict::keys::USER_UNIT, Pdf},
-    vello_cpu::color::palette::css::WHITE,
+    vello_cpu::{color::palette::css::WHITE, peniko::ImageAlphaType, Pixels, Pixmap},
     PixmapSettings, RenderCache, RenderSettings,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{path::Path, sync::Arc};
 
 fn check_deadline(deadline: Instant) -> Result<(), Error> {
     if Instant::now() >= deadline {
@@ -27,16 +27,24 @@ fn check_deadline(deadline: Instant) -> Result<(), Error> {
     Ok(())
 }
 
-fn encode_page(png: Vec<u8>, target: Target, quality: u8) -> Result<Vec<u8>, Error> {
+fn encode_page(pixmap: Pixmap, target: Target, quality: u8) -> Result<Vec<u8>, Error> {
     if target == Target::Png {
-        return Ok(png);
+        return pixmap
+            .into_png()
+            .map_err(|_| bad_artifact("Native PDF raster could not be encoded as PNG"));
     }
-    let rgb = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
-        .map_err(|_| bad_artifact("Native PDF raster could not be decoded"))?
-        .to_rgb8();
+    let (width, height) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+    // Use the same straight-alpha RGB values as the PNG encoder.
+    let rgb = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
+        Pixels::Rgb8(rgb) => rgb,
+        Pixels::Rgba8(rgba) => rgba
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect(),
+    };
     let mut jpg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, quality)
-        .encode_image(&rgb)
+        .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
         .map_err(|_| bad_artifact("Native PDF raster could not be encoded as JPEG"))?;
     Ok(jpg)
 }
@@ -54,8 +62,68 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     if !bytes.starts_with(b"%PDF-") {
         return Err(error("unsupported_pdf_input", "Expected a PDF input", 3));
     }
-    check_deadline(deadline)?;
     let size_bytes = bytes.len();
+    let output = tempfile::Builder::new()
+        .prefix("fileforge-render-")
+        .tempdir_in(root)
+        .map_err(io_error)?;
+    let Rendered {
+        count,
+        pages,
+        artifacts,
+        total_pixels,
+        total_output_bytes,
+    } = render_pdf(bytes, &args, output.path(), deadline)?;
+    let max_side = args.limits.max_side.unwrap_or(DEFAULT_SIDE);
+    let quality = args.limits.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
+    let max_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
+    let max_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
+    let suffix = args.to.extension();
+    let report = json!({
+        "schema_version": fileforge_core::SCHEMA_VERSION,
+        "job_id": fileforge_core::new_job_id(),
+        "status": "success",
+        "engine": "hayro",
+        "rasterizer": "hayro",
+        "wordcraft_strict": null,
+        "input": {"path": args.input, "format": "pdf", "sha256": input_sha256, "size_bytes": size_bytes},
+        "xlsx_print_selection": null,
+        "output_format": suffix,
+        "output_controls": {
+            "max_side": max_side,
+            "jpeg_quality": (args.to == Target::Jpg).then_some(quality),
+            "max_total_pixels": max_pixels,
+            "max_output_bytes": max_bytes,
+            "total_pixels": total_pixels,
+            "total_output_bytes": total_output_bytes
+        },
+        "output_dir": output.path(),
+        "page_count": count,
+        "page_numbering": "one_based_exported_pdf",
+        "timeout_secs": timeout_secs,
+        "outputs": artifacts,
+        "fidelity": "backend_rendered_unverified_against_source",
+        "notices": [
+            {"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the native PDF backend. Page numbers refer to the original PDF."},
+            native_pdf_deadline_notice()
+        ],
+        "warnings": [],
+        "pages_selected": pages,
+        "diagnostics": [],
+        "duration_ms": started.elapsed().as_millis(),
+        "exit_code": 0
+    });
+    keep_manifest(output, &report)?;
+    Ok(report)
+}
+
+pub(super) fn render_pdf(
+    bytes: Vec<u8>,
+    args: &RenderArgs,
+    output: &Path,
+    deadline: Instant,
+) -> Result<Rendered, Error> {
+    check_deadline(deadline)?;
     let pdf = Pdf::new(Arc::new(bytes)).map_err(|_| {
         error(
             "native_pdf_parse_failed",
@@ -78,10 +146,6 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     let max_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
     let max_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
     let suffix = args.to.extension();
-    let output = tempfile::Builder::new()
-        .prefix("fileforge-render-")
-        .tempdir_in(root)
-        .map_err(io_error)?;
     let mut artifacts = Vec::with_capacity(pages.len());
     let mut budgeted_pixels = 0;
     let mut total_pixels = 0;
@@ -129,10 +193,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         );
         check_deadline(deadline)?;
         let dimensions = (u32::from(pixmap.width()), u32::from(pixmap.height()));
-        let png = pixmap
-            .into_png()
-            .map_err(|_| bad_artifact("Native PDF raster could not be encoded as PNG"))?;
-        let encoded = encode_page(png, args.to, quality)?;
+        let encoded = encode_page(pixmap, args.to, quality)?;
         check_deadline(deadline)?;
         total_output_bytes += encoded.len() as u64;
         if total_output_bytes > max_bytes {
@@ -140,7 +201,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         }
         total_pixels += u64::from(dimensions.0) * u64::from(dimensions.1);
         artifacts.push(publish(
-            output.path(),
+            output,
             &format!("page-{page:04}.{suffix}"),
             &encoded,
             Some(page),
@@ -148,40 +209,11 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         )?);
     }
     check_deadline(deadline)?;
-    let report = json!({
-        "schema_version": fileforge_core::SCHEMA_VERSION,
-        "job_id": fileforge_core::new_job_id(),
-        "status": "success",
-        "engine": "hayro",
-        "rasterizer": "hayro",
-        "wordcraft_strict": null,
-        "input": {"path": args.input, "format": "pdf", "sha256": input_sha256, "size_bytes": size_bytes},
-        "xlsx_print_selection": null,
-        "output_format": suffix,
-        "output_controls": {
-            "max_side": max_side,
-            "jpeg_quality": (args.to == Target::Jpg).then_some(quality),
-            "max_total_pixels": max_pixels,
-            "max_output_bytes": max_bytes,
-            "total_pixels": total_pixels,
-            "total_output_bytes": total_output_bytes
-        },
-        "output_dir": output.path(),
-        "page_count": count,
-        "page_numbering": "one_based_exported_pdf",
-        "timeout_secs": timeout_secs,
-        "outputs": artifacts,
-        "fidelity": "backend_rendered_unverified_against_source",
-        "notices": [
-            {"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the native PDF backend. Page numbers refer to the original PDF."},
-            {"code": "render_synchronous_deadline", "message": "A synchronous parse or render call can only be checked before and after it runs."}
-        ],
-        "warnings": [],
-        "pages_selected": pages,
-        "diagnostics": [],
-        "duration_ms": started.elapsed().as_millis(),
-        "exit_code": 0
-    });
-    keep_manifest(output, &report)?;
-    Ok(report)
+    Ok(Rendered {
+        count,
+        pages,
+        artifacts,
+        total_pixels,
+        total_output_bytes,
+    })
 }

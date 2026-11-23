@@ -76,7 +76,11 @@
 
 文档 → PNG/JPG/PDF 走 render，支持整篇、多页及 PNG/JPG 选页；PDF 目标始终整篇。PPTX 的 `--slides` 仅用于存储内容，render 的 `--pages` 指导出 PDF 页码，不是同一类选择。XLSX 渲染以打印页为单位，不以单元格或表索引替代页码。
 
-页图可调最长边、JPEG 质量、单份文档累计像素和产物字节。Office 整篇 PDF 支持产物字节限制；批量 PDF 页图逐份应用相同的设置。
+LibreOffice 页图默认经过 Poppler，带 `pdf-render-native` 的构建支持显式 `--rasterizer hayro`。输入和页码仍按 LibreOffice 的排版 PDF。
+
+XLS、XLSX、ODS 的 LibreOffice 路线可用 `--whole-sheet` 把每张表排成单页，再输出 PDF 或页图。该模式包括隐藏表，且忽略原打印区域。
+
+页图可调最长边、JPEG 质量、单份文档累计像素和产物字节。Office 整篇 PDF 支持产物字节限制。批量 PDF 页图逐份应用相同的设置，默认用 Poppler，`pdf-render-native` 构建可选 `batch-render --backend hayro`。
 
 [内容转换](xlsx-table-conversion.md) · [视觉导出与依赖](integration-contract.md#二页图与-pdf-渲染) · [可编辑文档转换](integration-contract.md#office-格式转换)
 

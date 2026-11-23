@@ -1,8 +1,8 @@
 //! Batch the existing PDF-to-image renderer over an explicit path list.
 use super::{
-    execute as render, invalid, io_error, poppler_path, render_limit_capabilities, selected_pages,
-    Backend, RenderArgs, RenderLimits, Target, DEFAULT_PDF_TIMEOUT_SECS, MAX_SELECTED_PAGES,
-    MAX_SOURCE_PDF_PAGES,
+    error, execute as render, invalid, io_error, poppler_path, render_limit_capabilities,
+    selected_pages, Backend, RenderArgs, RenderLimits, Target, DEFAULT_PDF_TIMEOUT_SECS,
+    MAX_SELECTED_PAGES, MAX_SOURCE_PDF_PAGES,
 };
 use crate::batch_jobs::{self, BatchReport};
 use clap::{Args, ValueEnum};
@@ -19,6 +19,12 @@ enum ImageTarget {
     Jpg,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum PdfBackend {
+    Poppler,
+    Hayro,
+}
+
 #[derive(Args)]
 pub(crate) struct BatchArgs {
     /// Explicit PDF input paths in report order.
@@ -27,9 +33,12 @@ pub(crate) struct BatchArgs {
     /// Distinct one-based pages or ranges applied to each input, for example 1,3-5.
     #[arg(long)]
     pages: String,
-    /// Absolute directory containing pdfinfo and pdftoppm.
-    #[arg(long)]
-    poppler_bin: PathBuf,
+    /// PDF rasterizer. Hayro requires the pdf-render-native feature.
+    #[arg(long, value_enum, default_value = "poppler")]
+    backend: PdfBackend,
+    /// Absolute directory containing pdfinfo and pdftoppm for Poppler.
+    #[arg(long, required_if_eq("backend", "poppler"))]
+    poppler_bin: Option<PathBuf>,
     /// Existing operator-controlled parent directory for per-file jobs.
     #[arg(long)]
     output_dir: PathBuf,
@@ -56,6 +65,13 @@ pub(crate) fn capabilities() -> Value {
         "to": ["png", "jpg"],
         "backend": "poppler",
         "requires": ["--pages", "--poppler-bin", "--output-dir", "--trusted-input"],
+        "native_pdf": {
+            "available": cfg!(feature = "pdf-render-native"),
+            "backend": "hayro",
+            "backend_flag": "--backend",
+            "requires": ["--pages", "--output-dir"],
+            "external_processes": false
+        },
         "max_files": MAX_FILES,
         "max_jobs": MAX_JOBS,
         "max_source_pdf_pages": MAX_SOURCE_PDF_PAGES,
@@ -81,9 +97,27 @@ pub(crate) fn execute(
             "batch-render accepts at most {MAX_FILES} explicit PDF files"
         )));
     }
-    if !args.trusted_input {
-        return Err(invalid("batch-render requires --trusted-input; external processes run with your OS permissions"));
-    }
+    let backend = match args.backend {
+        PdfBackend::Poppler => {
+            if !args.trusted_input {
+                return Err(invalid("batch-render requires --trusted-input; external processes run with your OS permissions"));
+            }
+            Backend::Poppler
+        }
+        PdfBackend::Hayro => {
+            if args.poppler_bin.is_some() {
+                return Err(invalid("Hayro does not take --poppler-bin"));
+            }
+            if !cfg!(feature = "pdf-render-native") {
+                return Err(error(
+                    "render_backend_unavailable",
+                    "Hayro requires a pdf-render-native build",
+                    3,
+                ));
+            }
+            Backend::Hayro
+        }
+    };
     if args.pages == "all" {
         return Err(invalid(
             "batch-render requires explicit source pages or ranges",
@@ -95,8 +129,14 @@ pub(crate) fn execute(
     };
     args.limits.validate(target)?;
     selected_pages(Some(&args.pages), MAX_SOURCE_PDF_PAGES)?;
-    poppler_path(&args.poppler_bin, "pdfinfo")?;
-    poppler_path(&args.poppler_bin, "pdftoppm")?;
+    if backend == Backend::Poppler {
+        let bin = args
+            .poppler_bin
+            .as_deref()
+            .ok_or_else(|| invalid("Poppler rendering requires --poppler-bin"))?;
+        poppler_path(bin, "pdfinfo")?;
+        poppler_path(bin, "pdftoppm")?;
+    }
     let output_dir = std::path::absolute(&args.output_dir).map_err(io_error)?;
     if output_dir.to_str().is_none() || !output_dir.is_dir() {
         return Err(invalid(
@@ -111,15 +151,17 @@ pub(crate) fn execute(
             let result = render(
                 RenderArgs {
                     input: input.to_path_buf(),
-                    backend: Backend::Poppler,
+                    backend,
                     office_exe: None,
                     wordcraft_strict: false,
-                    poppler_bin: Some(args.poppler_bin.clone()),
+                    poppler_bin: args.poppler_bin.clone(),
+                    rasterizer: None,
                     output_dir: output_dir.clone(),
                     trusted_input: args.trusted_input,
                     to: target,
                     sheet: None,
                     range: None,
+                    whole_sheet: false,
                     pages: Some(args.pages.clone()),
                     expect_sha256: None,
                     limits: args.limits,

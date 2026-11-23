@@ -14,7 +14,7 @@
   - `plan --to <未支持目标>` → `no_conversion_engine`，exit 3，不产出任何文件；
   - `convert --to <未支持目标>` → `invalid_arguments`，exit 2，参数解析阶段即拒绝。
 - `capabilities.rendering` 单独报告 `render` 路线。读取 `available`、`backends` 和 `required_flag` 确认可用的接口，再配置对应的本地可执行文件和受信输入目录。
-- `capabilities.rendering.native_pdf.available` 单独报告进程内 Hayro PDF 页图路线。启用时可按 `native_pdf.required_flags` 调用。
+- `capabilities.rendering.native_pdf.available` 单独报告进程内 Hayro PDF 页图路线。启用时可按 `native_pdf.required_flags` 调用。其 `office_exports.available` 报告 LibreOffice 导出页图是否可显式选用同一栅格器。
 
 目标名称取决于命令。页图和 PDF 导出走 `render`，已有位图的 JPEG 或 WebP 转码走 `image`。
 
@@ -53,6 +53,7 @@ fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \
 - OOXML 输入按容器和主内容类型识别。带宏的 OOXML 包和模板类型不在 DOCX/PPTX 渲染路线内。
 - PDF 导出包含整篇。PNG 和 JPG 默认一次导出全部页面；省略 `--pages` 或传 `--pages all` 均可。指定 `--pages 1,3-5` 时只导出所选页。使用导出后 PDF 的 1 基页码，PDF 输入则使用原文件的页码。`--max-side` 控制最长边的像素数。
 - Calc 按工作簿的打印设置分页。对 XLSX 可用 `--sheet "精确表名"` 只打印该可见工作表，再加 `--range B2:D8` 覆盖原打印区并移除重复打印标题。省略区域会保留该表的原打印设置。回执的 `xlsx_print_selection` 记录选择。该路线支持由普通工作表组成的未签名 XLSX，处理私有副本，保留其他表供公式引用。页眉、页脚及跨越区域边界的对象仍受 Calc 排版规则控制。
+- `--whole-sheet` 适用于 LibreOffice 的 XLS、XLSX、ODS，启用 Calc 的 `SinglePageSheets`。每张表完整排成一页，包括隐藏表，并忽略纸张和打印区域。回执警告为 `whole_sheet_includes_hidden_sheets`。该参数与 `--sheet` 和 `--range` 互斥。输出仍使用排版后的 PDF 页码和既有像素、字节预算。 [LibreOffice PDF 参数](https://help.libreoffice.org/latest/en-US/text/shared/guide/pdf_params.html)
 - `--output-dir` 指向已存在的目录。每次成功渲染生成唯一任务目录，包含产物和最后发布的 `manifest.json`。JSON 的 `page_count` 是整份布局 PDF 的页数，`pages_selected` 列出本次页码，`outputs` 只列本次产物（PDF 目标只生成一个整篇文件）。使用 `output_dir` 和 `outputs[].path` 定位产物。页图条目还提供 `source_page`、`width`、`height`、`sha256` 和 `size_bytes`。调用方以成功回执或完整清单为准，进程异常中止时可能留下未完成目录。
 - `--trusted-input` 声明输入可信并启用外部引擎。调用方应只把经过信任判断的文件交给该入口，并使用可信的引擎路径和输出目录。执行不具备 OS 沙箱或断网保证，也不自动切换后端。
 
@@ -67,7 +68,7 @@ fileforge --root /input --json render original.pdf --backend hayro \
 
 回执的 `engine` 和 `rasterizer` 均为 `hayro`。`input` 含源 SHA-256、格式、长度和输入参数路径。`page_count` 为原 PDF 页数，`pages_selected` 与 `outputs[].source_page` 使用升序的一基原页号。每页输出沿用 `page-0001.png` / `page-0001.jpg` 命名和尺寸、长度、摘要回执。最终 `manifest.json` 与成功 JSON 一致。预算或其他渲染错误清理本次临时目录。
 
-默认白底、最长边 1600 像素、放大最多 2 倍、JPEG 质量 90。每份源最多 64 MiB、5000 页、选中 256 页。默认总预算为 256M 像素和 128 MiB 产物。产物像素预算按配置缩放后向上取整计量。默认 90 秒，读取、解析及各页光栅化前后检查期限。单次同步调用结束前无法从 CLI 内中断，需要严格总期限的宿主应控制整个 worker 进程。
+默认白底、最长边 1600 像素、相对 PDF 物理尺寸放大最多 2 倍、JPEG 质量 90。Hayro 以页面的正 `UserUnit` 把裁切框坐标换算为物理点，再限制最长边和像素预算。JPEG 从光栅像素直接编码。每份源最多 64 MiB、5000 页、选中 256 页。默认总预算为 256M 像素和 128 MiB 产物。产物像素预算按配置缩放后向上取整计量。默认 90 秒，读取、解析及各页光栅化前后检查期限。单次同步调用结束前无法从 CLI 内中断，需要严格总期限的宿主应控制整个 worker 进程。
 - 字体和版式取决于实际引擎、安装版本和本地字库。macOS 的 LibreOffice 路线在未指定 `FONTCONFIG_FILE` 时，自动使用系统、用户及系统字体资产目录，配置和缓存位于本次临时目录；调用方已有的 `FONTCONFIG_FILE` 会保留。部署仍应固定字体并对照实际页图。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - WordCraft 0.17.0 可能在跳过不可解码的嵌图后仍成功导出。若配置的 WordCraft 构建支持 `convert --strict`，可传 `--wordcraft-strict`，让引擎在缺字或图片无法解码时拒绝导出。0.17.0 发布版不识别该参数。PNG 验证能确认产物可解码及尺寸合规，源稿内容仍需独立对照。 [WordCraft 验证记录](upstreams.md)
 - 输入上限 64 MiB（可用 `--max-bytes` 降低），布局 PDF 128 MiB，最多检查 5000 个源页，选中页图与整篇导出最多 256 页。XLSX 打印区域最多 100 万格。子进程共享从任务开始计时的 `--timeout-secs`，PDF 输入默认 90 秒，Office 默认 120 秒，可设 1 至 600 秒。成功清单记录实际时限。
@@ -79,6 +80,24 @@ fileforge --root /input --json render original.pdf --backend hayro \
 fileforge --root /trusted/in --json render costs.xlsx --backend libreoffice \
   --office-exe /tools/soffice --output-dir /trusted/out --trusted-input \
   --sheet '费用 甲' --range B2:D8 --to pdf
+```
+
+### LibreOffice 排版与 Hayro 出图
+
+```sh
+fileforge --root /trusted/in --json render deck.pptx --backend libreoffice \
+  --office-exe /tools/soffice --trusted-input --rasterizer hayro \
+  --output-dir /trusted/out --to png --pages 1,3-5
+```
+
+`--rasterizer hayro` 需要 `pdf-render-native`，适用于 `--backend libreoffice` 的 PNG/JPG 目标。该模式仍启动配置的 LibreOffice，需要 `--trusted-input`。它以 Hayro 读取临时排版 PDF，无需 Poppler，显式传 `--poppler-bin` 会返回参数错误。引擎预检仍报告该后端默认路线的依赖。清单 `engine=libreoffice`、`rasterizer=hayro`，`input.sha256` 来自原稿，页码来自排版 PDF。出图采用上述原生栅格器的缩放和逐页预算。
+
+整表出图可以组合两个选项。大工作表等比缩放到像素预算时，文字和图形也会随之缩小。
+
+```sh
+fileforge --root /trusted/in --json render workbook.xls --backend libreoffice \
+  --office-exe /tools/soffice --trusted-input --whole-sheet --rasterizer hayro \
+  --output-dir /trusted/out --to png
 ```
 
 ### MiWork 和其他智能体接入
@@ -103,25 +122,6 @@ fileforge --root /trusted/in --json reformat old.ppt --backend libreoffice \
   --engine-exe /tools/soffice --from ppt --to pptx --output-dir /trusted/out --trusted-input
 ```
 
-### 模型与线上服务边界
-
-PDF 优先用 `document-info` 取得页树计数，再按 1 基源页读取 `document --json --pages`。未检查的页保持未知。分别消费 `pages_needing_ocr` 与 `pages_undecodable`，选页报告中的全局 `needs_ocr` 只表示文档级事实。框线表工作簿通过 `pdf-tables-xlsx` 单独发布，回执 `conversion.sheets[].source_page` 映射源页，工作表按产物顺序编号。
-
-跨调用引用同一版 PDF 时，用 `document-info --sha256` 获取 `input.sha256`，后续将它传给 `document --json --sections-only`、`render` 或 `pdf-slice` 的 `--expect-sha256`。校验针对本次解码的内存字节或交给引擎的暂存源字节。摘要不匹配返回 `document_source_changed`（退出 2），不读取页正文或启动外部引擎。MiWork `pdf_read(mode=info)` 返回 `sourceSha256`，选页正文与 `file_convert(engine=local)` 的显式 PDF 选页出图均可传 `expectedSha256`。
-
-用 `pdf-slice` 交付选页 PDF。必须传入显式 `--pages`、`--qpdf-exe`、`--poppler-bin`、`--trusted-input` 和 `--output-dir`。输入和产物由 `pdfinfo` 检查页数，输出 `selected.pdf` 与 `manifest.json`。`page_map` 将 1 基的 `source_page` 映射到 `output_page`。裁页会丢失部分文档级结构，选页仍可能带入共享资源或注释信息。跨权限传递前需要独立审查。
-
-### 批量正文和页图
-
-`batch-document INPUT... --jobs 4` 接收最多 32 个显式输入。默认省略重复的分节文字，每项 JSON 上限 128 KiB，可用 `--max-report-bytes` 设为 4 KiB 至 1 MiB。超过单项预算时返回 `batch_document_report_limit`，其他项继续。`batch-render` 用已配置的 Poppler 处理最多 8 份 PDF，可并行 2 份，必须指定适用于每份文档的 `--pages`。无效语法在执行前失败，某份 PDF 页码越界只影响该项。成功项各自保留目录和清单。
-
-单个 PPTX 合读正文和备注使用 `--json document --include-speaker-notes`。调用方可添加 `--slides 1,3-5`，以 `source_slide_count` 核对全篇页数，以 `speaker_notes[].slide_index` 核对返回页序。整包入场校验和源 SHA-256 均覆盖全篇，可用 `--expect-sha256` 在解包正文和备注前拒绝版本变化。 [PPTX 备注合同](pptx-extraction.md#演讲者备注)
-
-两个批量入口按提交顺序返回 `reports[].index`（从 0 开始）和 `reports[].report`。全部成功退出 0，部分成功退出 5，全部资源拒绝退出 4，其余全部失败退出 1。以单项回执确定结果和产物。
-
-### Office 目录与正文定位
-
-`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`--include-defined-names` 显式返回定义名称及惰性表达式、作用域和隐藏标志，见 [XLSX 定义名称目录](xlsx-extraction.md#定义名称目录)。`extract --format xlsx --name` 可解析单一本地静态范围并返回原坐标的稀疏格。回执 `input.sha256` 与 `input.bytes_hashed` 绑定本次解码字节；传入 `--expect-sha256` 可在解析前拒绝原件版本变化。用 `--max-cells` 启用单页回执，续页使用 `workbook.selection.cell_page.next_offset` 和同一 `--expect-sha256`。每页仍验证整本工作簿。见 [名称选区合同](xlsx-extraction.md#按定义名称选取静态区域)。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
 ### 可编辑 PPTX 选页
 
 ```sh
@@ -133,6 +133,32 @@ fileforge --root /input --json pptx-slice deck.pptx --slides 1,3-5 \
 
 选中全部时保留源字节。部分选页复制所选页与可达部件，删除文档整体属性、设置与指向落选页的关系时在 `losses` 中报告。所选页可能继续携带共享媒体、备注、外部引用或嵌入对象，分享前应按宿主流程检查。演示应用可能按新页位置重算动态页码。结构检查、产物相等和实际渲染效果分别验收。
 
+### 模型与线上服务边界
+
+PDF 优先用 `document-info` 取得页树计数，再按 1 基源页读取 `document --json --pages`。未检查的页保持未知。分别消费 `pages_needing_ocr` 与 `pages_undecodable`，选页报告中的全局 `needs_ocr` 只表示文档级事实。框线表工作簿通过 `pdf-tables-xlsx` 单独发布，回执 `conversion.sheets[].source_page` 映射源页，工作表按产物顺序编号。
+
+跨调用引用同一版 PDF 时，用 `document-info --sha256` 获取 `input.sha256`，后续将它传给 `document --json --sections-only`、`render` 或 `pdf-slice` 的 `--expect-sha256`。校验针对本次解码的内存字节或交给引擎的暂存源字节。摘要不匹配返回 `document_source_changed`（退出 2），不读取页正文或启动外部引擎。MiWork `pdf_read(mode=info)` 返回 `sourceSha256`，选页正文与 `file_convert(engine=local)` 的显式 PDF 选页出图均可传 `expectedSha256`。
+
+用 `pdf-slice` 交付选页 PDF。必须传入显式 `--pages`、`--qpdf-exe`、`--poppler-bin`、`--trusted-input` 和 `--output-dir`。输入和产物由 `pdfinfo` 检查页数，输出 `selected.pdf` 与 `manifest.json`。`page_map` 将 1 基的 `source_page` 映射到 `output_page`。裁页会丢失部分文档级结构，选页仍可能带入共享资源或注释信息。跨权限传递前需要独立审查。
+
+### 批量正文和页图
+
+`batch-document INPUT... --jobs 4` 接收最多 32 个显式输入。默认省略重复的分节文字，每项 JSON 上限 128 KiB，可用 `--max-report-bytes` 设为 4 KiB 至 1 MiB。超过单项预算时返回 `batch_document_report_limit`，其他项继续。
+
+`batch-render` 接收最多 8 份 PDF，默认串行，可用 `--jobs 2` 并行。必须显式指定每份文档适用的 `--pages`。默认 Poppler 路线须传 `--poppler-bin` 和 `--trusted-input`。`pdf-render-native` 构建可显式选择 `--backend hayro`。该路线无需外部可执行文件和 `--trusted-input`。能力字段为 `batch_render.native_pdf`。两条路线的时限和像素、字节预算均逐份生效。参数无效时整批在执行前失败，某份 PDF 页码越界只影响该项。成功项各自保留目录和清单。
+
+```sh
+fileforge --root /input --json batch-render first.pdf second.pdf \
+  --backend hayro --pages 1,3 --to jpg --jobs 2 --output-dir /output
+```
+
+单个 PPTX 合读正文和备注使用 `--json document --include-speaker-notes`。调用方可添加 `--slides 1,3-5`，以 `source_slide_count` 核对全篇页数，以 `speaker_notes[].slide_index` 核对返回页序。整包入场校验和源 SHA-256 均覆盖全篇，可用 `--expect-sha256` 在解包正文和备注前拒绝版本变化。 [PPTX 备注合同](pptx-extraction.md#演讲者备注)
+
+两个批量入口按提交顺序返回 `reports[].index`（从 0 开始）和 `reports[].report`。全部成功退出 0，部分成功退出 5，全部资源拒绝退出 4，其余全部失败退出 1。以单项回执确定结果和产物。
+
+### Office 目录与正文定位
+
+`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`--include-defined-names` 显式返回定义名称及惰性表达式、作用域和隐藏标志，见 [XLSX 定义名称目录](xlsx-extraction.md#定义名称目录)。`extract --format xlsx --name` 可解析单一本地静态范围并返回原坐标的稀疏格。回执 `input.sha256` 与 `input.bytes_hashed` 绑定本次解码字节；传入 `--expect-sha256` 可在解析前拒绝原件版本变化。用 `--max-cells` 启用单页回执，续页使用 `workbook.selection.cell_page.next_offset` 和同一 `--expect-sha256`。每页仍验证整本工作簿。见 [名称选区合同](xlsx-extraction.md#按定义名称选取静态区域)。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
 
 FileForge 负责可独立运行的本地探测、解析、转换和渲染。扫描或混合 PDF 的 `document.pages_needing_ocr` 列出缺少可读文本层的页，宿主可以用 `render` 取得这些页的静态图像。
 OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责。 [MiWork 覆盖矩阵](miwork-coverage.md)
