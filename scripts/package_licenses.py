@@ -86,6 +86,8 @@ def collect(target: str, flavor: str, output: Path) -> list[str]:
             '--filter-platform', target]
     if flavor == 'mcp':
         args += ['--features', 'fileforge-cli/mcp']
+    if flavor == 'full':
+        args += ['--all-features']
     metadata = json.loads(run(*args))
     resolved = {node['id'] for node in metadata['resolve']['nodes']}
     packages = sorted((p for p in metadata['packages'] if p['id'] in resolved),
@@ -201,7 +203,7 @@ def collect(target: str, flavor: str, output: Path) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--target', required=True, choices=sorted(TARGETS))
-    parser.add_argument('--flavor', required=True, choices=['default', 'mcp'])
+    parser.add_argument('--flavor', required=True, choices=['default', 'mcp', 'full'])
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     try:

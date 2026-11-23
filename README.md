@@ -103,7 +103,7 @@ cargo build -p fileforge-cli --features mcp --locked
 cargo build -p fileforge-cli --features native-webp,mcp --locked
 ```
 
-`image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。现有六目标流程只定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。当前流程不归档或上传二进制，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
+`image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。GitHub 六目标流程定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。GitHub 当前流程暂停二进制归档和上传，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
 
 也可选择仅用于本地的小体积 `release-small` 构建。它继承默认 release，仅设置 `strip = "symbols"`，不额外启用 LTO，不改变优化级别、目标 CPU、panic 策略或输入/输出预算。它不会自动启用图片或 MCP；需要时在构建命令中添加上文相应的 `--features`。
 
@@ -216,6 +216,8 @@ cargo test --workspace --locked
 ```
 
 [测试指南](docs/testing.md)列出覆盖范围和待补充项。[CI 配置](.github/workflows/ci.yml)在 Linux、macOS、Windows 运行测试，Linux 另做格式和 Clippy 检查。[c31e4d1 CI](https://github.com/xjfyt/FileForge/actions/runs/41779028928) 全部作业通过，包括 Windows 原生 NTFS 输出与 CLI 测试；这不代替后续提交或未覆盖平台的验收。
+
+[GitLab 六平台构建](.gitlab/ci/README.md)由版本标签触发，包含 Runner 接入、签名、分发审查与制品说明。
 
 <a id="文档导航"></a>
 

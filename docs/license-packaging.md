@@ -50,15 +50,17 @@ python scripts/package_licenses.py \
   --target x86_64-unknown-linux-gnu --flavor default --output dist/licenses
 ```
 
-The output directory must not already exist. A nonzero status prohibits archive
-packaging/upload; inspect `dist/licenses/license-audit.json` for blockers.
+The output directory must not already exist. A nonzero status prohibits publishing
+an archive; inspect `dist/licenses/license-audit.json` for blockers. GitLab validates
+a temporary ZIP in the packaging job and retains only reports while review is blocked.
 A setup failure may occur before a report is written and also prohibits upload.
 There is deliberately no `--ignore-errors`, `--force`, or implicit approval mode.
 
 The collector:
 
 1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
-   `fileforge-cli/mcp` for the MCP flavor. It collects the target-filtered
+   `fileforge-cli/mcp` for the MCP flavor or `--all-features` for the GitLab full
+   flavor. It collects the target-filtered
    workspace graph conservatively, including build/test dependencies. Thus the
    default notice bundle also contains MCP notices; this is intentional
    over-inclusion, not a claim that every listed crate is linked into the CLI.

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ca_mount=()
+if [[ -n "${CI_SERVER_TLS_CA_FILE:-}" ]]; then
+  ca_mount=(--mount "type=bind,source=$CI_SERVER_TLS_CA_FILE,target=/run/gitlab-ca.pem,readonly"
+    -e CI_SERVER_TLS_CA_FILE=/run/gitlab-ca.pem)
+fi
+
+# Keep checkouts and Cargo output separate from MiWork's persistent containers.
+docker run --rm --platform "$FILEFORGE_LINUX_PLATFORM" \
+  "${ca_mount[@]}" --user "$(id -u):$(id -g)" --volume "$CI_PROJECT_DIR:/work" --workdir /work \
+  --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
+  -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_JOB_ID -e CI_JOB_TOKEN \
+  -e CI_API_V4_URL -e CI_PROJECT_ID -e CI_COMMIT_REF_PROTECTED \
+  -e CORE_BUILD_TARGET -e CORE_SIGNING -e CORE_WINDOWS_SIGNING -e CORE_CREATE_GITLAB_RELEASE \
+  -e FILEFORGE_RUST_VERSION -e FILEFORGE_PLATFORM -e FILEFORGE_LINUX_IMAGE -e CARGO_BUILD_JOBS \
+  -e CARGO_HOME=/work/target/gitlab-ci/cargo -e RUSTUP_HOME=/work/target/gitlab-ci/rustup \
+  -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
+  "$FILEFORGE_LINUX_IMAGE" bash -euo pipefail -c '
+    test "$(stat -f -c %T "$TMPDIR")" = tmpfs
+    mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"
+    export PATH="$CARGO_HOME/bin:/opt/python/cp312-cp312/bin:$PATH"
+    if [ "$1" != release ] && ! command -v rustup >/dev/null; then
+      curl --proto "=https" --tlsv1.2 -fsS https://sh.rustup.rs -o /tmp/fileforge-rustup.sh
+      sh /tmp/fileforge-rustup.sh -y --no-modify-path --profile minimal --default-toolchain none
+    fi
+    exec python -B scripts/gitlab_build.py "$1"
+  ' bash "${FILEFORGE_TASK:-package}"

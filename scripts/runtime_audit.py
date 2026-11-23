@@ -58,7 +58,7 @@ def validate(report):
     require(type(report['schema']) is int and report['schema'] == 1, 'invalid schema')
     require(report['diagnostic_only'] is True and report['distribution_allowed'] is False, 'not diagnostic-only')
     require(report['target'] in TARGETS and report['format'] == TARGETS[report['target']][0], 'target/format mismatch')
-    require(report['flavor'] in ('default', 'mcp'), 'invalid flavor')
+    require(report['flavor'] in ('default', 'mcp', 'full'), 'invalid flavor')
     for field, length in [('commit', 40), ('binary_sha256', 64)]:
         require(isinstance(report[field], str) and re.fullmatch('[0-9a-f]{' + str(length) + '}', report[field]), 'invalid digest')
     require(report['rust_commit'] == UNKNOWN or (isinstance(report['rust_commit'], str) and re.fullmatch('[0-9a-f]{40}', report['rust_commit'])), 'invalid rust commit')
@@ -251,7 +251,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,required=True)
     parser.add_argument('--target',choices=TARGETS,required=True)
-    parser.add_argument('--flavor',choices=['default','mcp'],required=True)
+    parser.add_argument('--flavor',choices=['default','mcp','full'],required=True)
     parser.add_argument('--commit',required=True)
     parser.add_argument('--inputs',type=Path,default=Path('dist'))
     parser.add_argument('--output',type=Path,default=Path('dist/runtime-audit.json'))
