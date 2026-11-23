@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ca_mount=()
+docker_args=(--rm --platform "$FILEFORGE_LINUX_PLATFORM")
 if [[ -n "${CI_SERVER_TLS_CA_FILE:-}" ]]; then
-  ca_mount=(--mount "type=bind,source=$CI_SERVER_TLS_CA_FILE,target=/run/gitlab-ca.pem,readonly"
+  docker_args+=(--mount "type=bind,source=$CI_SERVER_TLS_CA_FILE,target=/run/gitlab-ca.pem,readonly"
     -e CI_SERVER_TLS_CA_FILE=/run/gitlab-ca.pem)
 fi
 
 # Keep checkouts and Cargo output separate from MiWork's persistent containers.
-docker run --rm --platform "$FILEFORGE_LINUX_PLATFORM" \
-  "${ca_mount[@]}" --user "$(id -u):$(id -g)" --volume "$CI_PROJECT_DIR:/work" --workdir /work \
+docker run "${docker_args[@]}" \
+  --user "$(id -u):$(id -g)" --volume "$CI_PROJECT_DIR:/work" --workdir /work \
   --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
   -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_JOB_ID -e CI_JOB_TOKEN \
   -e CI_API_V4_URL -e CI_PROJECT_ID -e CI_COMMIT_REF_PROTECTED \
