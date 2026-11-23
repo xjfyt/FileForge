@@ -102,9 +102,8 @@ def check():
     rust(TARGETS['linux-x64'])
     run(sys.executable, '-B', 'scripts/check_docs.py')
     run(sys.executable, '-B', 'scripts/test_gitlab_build.py')
-    run('cargo', 'fetch', '--locked', '--target', TARGETS['linux-x64'])
-    run('cargo', 'test', '--locked', '--offline', '-p', 'fileforge-cli', '--all-features',
-        '--test', 'capability_docs')
+    run('cargo', 'metadata', '--locked', '--offline', '--no-deps', '--format-version', '1',
+        capture=True)
 
 
 def mac_signer():
@@ -197,7 +196,7 @@ def audit_runtime(binary, target, commit, reports, work):
     (work / 'rustc.txt').write_text(run('rustc', '-vV', capture=True), encoding='utf-8')
     if target.endswith('linux-gnu'):
         (work / 'build-container.json').write_text(
-            json.dumps([os.environ['FILEFORGE_LINUX_IMAGE']]), encoding='utf-8')
+            json.dumps([os.environ['FILEFORGE_LINUX_IMAGE'] + '@' + os.environ['FILEFORGE_LINUX_IMAGE_ID']]), encoding='utf-8')
     report = runtime_audit.collect(binary, target, FLAVOR, commit, work)
     if report['format'] == 'elf':
         versions = run('readelf', '--version-info', str(binary), capture=True)

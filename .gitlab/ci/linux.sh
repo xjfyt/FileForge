@@ -3,15 +3,16 @@ set -euo pipefail
 
 job_owner=""
 if [[ -n "${CI_JOB_ID:-}" ]]; then
-  [[ "$CI_PROJECT_ID" =~ ^[0-9]+$ && "$CI_JOB_ID" =~ ^[0-9]+$ ]]
+  [[ "${CI_PROJECT_ID:-}" =~ ^[0-9]+$ && "$CI_JOB_ID" =~ ^[0-9]+$ ]] || exit 1
   job_owner="org.fileforge.owner=$CI_PROJECT_ID/$CI_JOB_ID"
 fi
 
 if [[ "${1:-}" == cleanup ]]; then
-  [[ -n "$job_owner" ]]
+  [[ -n "$job_owner" ]] || exit 1
   containers=$(docker ps -aq --no-trunc --filter "label=$job_owner")
   if [[ -n "$containers" ]]; then
     while IFS= read -r container; do
+      [[ "$container" =~ ^[a-f0-9]{64}$ ]] || exit 1
       docker rm -f "$container"
     done <<< "$containers"
   fi
@@ -19,7 +20,9 @@ if [[ "${1:-}" == cleanup ]]; then
   exit
 fi
 
-docker_args=(--rm --platform "$FILEFORGE_LINUX_PLATFORM"
+image_id=$(docker image inspect --format '{{.Id}}' "$FILEFORGE_LINUX_IMAGE")
+[[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
+docker_args=(--rm --pull=never --platform "$FILEFORGE_LINUX_PLATFORM"
   --cpus=4 --memory=8g --memory-swap=8g --pids-limit=512)
 if [[ -n "$job_owner" ]]; then
   docker_args+=(--label "$job_owner")
@@ -37,15 +40,13 @@ docker run "${docker_args[@]}" \
   -e CI_API_V4_URL -e CI_PROJECT_ID -e CI_COMMIT_REF_PROTECTED \
   -e CORE_BUILD_TARGET -e CORE_SIGNING -e CORE_WINDOWS_SIGNING -e CORE_CREATE_GITLAB_RELEASE \
   -e FILEFORGE_RUST_VERSION -e FILEFORGE_PLATFORM -e FILEFORGE_LINUX_IMAGE -e CARGO_BUILD_JOBS -e RUST_TEST_THREADS \
-  -e CARGO_HOME=/work/target/gitlab-ci/cargo -e RUSTUP_HOME=/work/target/gitlab-ci/rustup \
+  -e CARGO_HOME=/work/target/gitlab-ci/cargo -e FILEFORGE_LINUX_IMAGE_ID="$image_id" \
+  -e FILEFORGE_PREPARED_RUST=1 \
   -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
-  "$FILEFORGE_LINUX_IMAGE" bash -euo pipefail -c '
+  "$image_id" bash -eo pipefail -c '
     test "$(stat -f -c %T "$TMPDIR")" = tmpfs
-    mkdir -p "$CARGO_HOME" "$RUSTUP_HOME"
-    export PATH="$CARGO_HOME/bin:/opt/python/cp312-cp312/bin:$PATH"
-    if [ "$1" != release ] && ! command -v rustup >/dev/null; then
-      curl --proto "=https" --tlsv1.2 -fsS https://sh.rustup.rs -o /tmp/fileforge-rustup.sh
-      sh /tmp/fileforge-rustup.sh -y --no-modify-path --profile minimal --default-toolchain none
-    fi
+    test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+    source /opt/miwork-build/environment.sh
+    export PATH="/opt/python/cp312-cp312/bin:$PATH"
     exec python -B scripts/gitlab_build.py "$1"
   ' bash "${FILEFORGE_TASK:-package}"

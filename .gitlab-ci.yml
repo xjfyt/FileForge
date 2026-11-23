@@ -51,7 +51,7 @@ workflow:
     RUNNER_SCRIPT_TIMEOUT: 22m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
     FILEFORGE_LINUX_PLATFORM: linux/amd64
-    FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
+    FILEFORGE_LINUX_IMAGE: "mimouse/miwork-core-builder:20261027.1"
 
 .package:
   stage: package
@@ -84,7 +84,7 @@ workflow:
   variables:
     FILEFORGE_PLATFORM: linux-x64
     FILEFORGE_LINUX_PLATFORM: linux/amd64
-    FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
+    FILEFORGE_LINUX_IMAGE: "mimouse/miwork-core-builder:20261027.1"
   rules:
     - if: '$CORE_BUILD_TARGET == "all" || $CORE_BUILD_TARGET == "linux-x64"'
 
@@ -93,7 +93,7 @@ workflow:
   variables:
     FILEFORGE_PLATFORM: linux-arm64
     FILEFORGE_LINUX_PLATFORM: linux/arm64
-    FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_aarch64@sha256:a3e02308c822fb6ce0d12248b0c941817ba5e1a1bc9e7bb5929f29c50eaa40a9"
+    FILEFORGE_LINUX_IMAGE: "mimouse/miwork-core-builder-arm64:20261028.1"
     CARGO_BUILD_JOBS: "4"
   rules:
     - if: '$CORE_BUILD_TARGET == "all" || $CORE_BUILD_TARGET == "linux-arm64"'
@@ -157,7 +157,7 @@ workflow:
   variables:
     FILEFORGE_TASK: release
     FILEFORGE_LINUX_PLATFORM: linux/amd64
-    FILEFORGE_LINUX_IMAGE: "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
+    FILEFORGE_LINUX_IMAGE: "mimouse/miwork-core-builder:20261027.1"
   script:
     - bash .gitlab/ci/linux.sh
   after_script:
