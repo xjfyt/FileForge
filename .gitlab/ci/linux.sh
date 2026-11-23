@@ -20,6 +20,11 @@ if [[ "${1:-}" == cleanup ]]; then
   exit
 fi
 
+if [[ "$(uname -s)" != Linux ]]; then
+  echo 'FileForge Linux jobs must run on a Linux host' >&2
+  exit 1
+fi
+
 image_id=$(docker image inspect --format '{{.Id}}' "$FILEFORGE_LINUX_IMAGE")
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
 docker_args=(--rm --init --pull=never --platform "$FILEFORGE_LINUX_PLATFORM"
