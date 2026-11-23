@@ -51,7 +51,8 @@ Linux 单个容器的硬上限为 4 CPU、8 GiB 内存、512 个进程，失败�
 
 macOS 和 Windows 缺少 Python 3.11+ 时，在作业目录解压固定版本的
 [Astral 独立 CPython](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110)。
-脚本校验 SHA-256，直接运行目录里的解释器，作业结束后随 checkout 清理。
+优先使用 npmmirror，传输失败时回退到上游仓库。脚本校验上游发布的 SHA-256，
+直接运行目录里的解释器，作业结束后随 checkout 清理。
 
 ## 制品与发布
 

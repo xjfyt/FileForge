@@ -45,11 +45,15 @@ if ($fileforgePython -and $fileforgePython -notmatch '[\\/]WindowsApps[\\/]') {
 if (-not $fileforgePython) {
     $toolDir = Join-Path $env:CI_PROJECT_DIR 'target/gitlab-ci/python'
     New-Item -ItemType Directory -Force $toolDir | Out-Null
-    $url = 'https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only_stripped.tar.gz'
+    $asset = '20261110/cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only_stripped.tar.gz'
+    $mirror = "https://registry.npmmirror.com/-/binary/python-build-standalone/$asset"
+    $upstream = "https://github.com/astral-sh/python-build-standalone/releases/download/$asset"
     $sha = '355ee61b8207b91574491b1c6dc9b0ebb4408fc56bfafe498f3ef439314b52dc'
     $archive = Join-Path $toolDir 'cpython.tar.gz'
-    & curl.exe --proto '=https' --tlsv1.2 --fail --silent --show-error --location `
-        --connect-timeout 10 --max-time 120 --retry 1 --retry-max-time 120 -o $archive $url
+    $download = @('--proto', '=https', '--tlsv1.2', '--fail', '--silent', '--show-error',
+        '--location', '--connect-timeout', '10')
+    & curl.exe @download --max-time 45 -o $archive $mirror
+    if ($LASTEXITCODE -ne 0) { & curl.exe @download --max-time 90 -o $archive $upstream }
     if ($LASTEXITCODE -ne 0) { throw 'FileForge Python download failed' }
     if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha) {
         throw 'FileForge Python checksum mismatch'
