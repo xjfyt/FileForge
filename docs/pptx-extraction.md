@@ -12,6 +12,8 @@ CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `str
 cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract slides.pptx --format pptx
 ```
 
+要发布仍可编辑的 PPTX 选页产物，使用 `pptx-slice`。该命令按演示文稿关系保存所选页，自身只处理文件包。检查选页映射和省略回执，再用实际渲染核对版式。 [PPTX 选页合同](integration-contract.md#可编辑-pptx-选页)
+
 <a id="顺序空白页与可见性"></a>
 
 ## 一、顺序、空白页与可见性

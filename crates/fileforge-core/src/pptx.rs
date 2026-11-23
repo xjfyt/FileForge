@@ -14,6 +14,7 @@ use std::{
 use xlsx::{ContentTypes, Node};
 mod links;
 pub mod notes;
+pub mod slice;
 pub use links::Hyperlink;
 use links::Links;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;

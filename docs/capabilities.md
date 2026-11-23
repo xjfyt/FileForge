@@ -27,6 +27,7 @@
 | 已存储内容转换 | `convert` | 下表 19 个源/目标组合，不启动 Office 或浏览器引擎 |
 | 文档页图、Office PDF | `render` | 明确配置的本地引擎；整篇或选页 PNG/JPG，Office 整篇 PDF |
 | 批量 PDF 选页图 | `batch-render` | 最多 8 个 PDF，共用显式页范围，逐文件输出与清单 |
+| 可编辑 PPTX 选页 | `pptx-slice` | 按原幻灯片顺序发布新的 PPTX，保留所选页的版式部件，返回原页到产物的映射 |
 | 选页 PDF 产物 | `pdf-slice` | 用显式配置的 qpdf 和 `pdfinfo` 输出选页 PDF 及源页映射 |
 | 本机引擎预检 | `engine-preflight` | 返回路线、所需引擎、发现路径和可用状态，可显式探测可执行文件版本 |
 | 可编辑文档格式转换 | `reformat` | 明确配置 LibreOffice/Pandoc；下表 15 条路线 |
@@ -140,7 +141,9 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 
 上表共 15 条路线，使用 `reformat --backend … --engine-exe … --from … --to … --trusted-input --output-dir …`，不支持表外组合或自动回退。LibreOffice 路线不要求 Poppler；Pandoc 路线不要求 LibreOffice。PDF → DOCX 只桥接可完整解码的存储文本，不恢复原版式、表格或图片，遇到扫描页、未知字形或无法写入 Word XML 的文本会拒绝。
 
-[可编辑格式合同](integration-contract.md#office-格式转换)
+PPTX → 可编辑选页是独立命令 `pptx-slice`，可用 `--slides 1,3-5 --output-dir /absolute/output`。它保留所选页及关联的主题、布局、备注和已引用媒体，返回 `slide_map` 并报告省略项。
+
+[可编辑格式合同](integration-contract.md#office-格式转换) · [PPTX 选页合同](integration-contract.md#可编辑-pptx-选页)
 
 ## 图片相关的三种能力
 

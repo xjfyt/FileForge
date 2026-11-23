@@ -5,6 +5,7 @@ mod file_output;
 #[cfg(feature = "image-processing")]
 mod image_cli;
 mod pdf_slice;
+mod pptx_slice;
 mod reformat;
 mod render;
 #[cfg(windows)]
@@ -552,6 +553,8 @@ enum WorkflowCommand {
     BatchRender(render::batch::BatchArgs),
     /// Copy explicitly selected PDF pages to a new PDF using local qpdf and pdfinfo.
     PdfSlice(pdf_slice::SliceArgs),
+    /// Copy selected PPTX slides and their package dependencies to an editable PPTX.
+    PptxSlice(pptx_slice::SliceArgs),
     /// Count pages in a PDF without reading page content. Optionally sample stored-text availability.
     DocumentInfo {
         input: PathBuf,
@@ -773,6 +776,7 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         "document_page_images_or_pdf": "render",
         "batch_pdf_page_images": "batch-render",
         "pdf_selected_pages_artifact": "pdf-slice",
+        "pptx_selected_slides_artifact": "pptx-slice",
         "editable_document_reformat": "reformat",
         "stored_content_conversion": "convert",
         "original_embedded_image": "extract-image",
@@ -832,6 +836,7 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
     });
     value["rendering"] = render::capabilities();
     value["pdf_slice"] = pdf_slice::capabilities();
+    value["pptx_slice"] = pptx_slice::capabilities();
     value["batch_document"] = batch_document::capabilities();
     value["batch_render"] = render::batch::capabilities();
     value["xls_dates"] = json!({
@@ -3183,6 +3188,16 @@ fn run(cli: Cli) -> io::Result<u8> {
             |report| {
                 format!(
                     "Selected PDF saved in {}",
+                    report["output_dir"].as_str().unwrap_or_default()
+                )
+            },
+        ),
+        Command::Workflow(WorkflowCommand::PptxSlice(args)) => emit_local_job(
+            pptx_slice::execute(args, &policy, cli.max_bytes),
+            cli.json,
+            |report| {
+                format!(
+                    "Selected PPTX saved in {}",
                     report["output_dir"].as_str().unwrap_or_default()
                 )
             },

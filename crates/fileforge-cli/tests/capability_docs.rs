@@ -179,8 +179,14 @@ fn agent_document_routes_have_capability_and_help_entries() {
             .args([command, "--help"])
             .output()
             .unwrap();
+        ("pptx_selected_slides_artifact", "pptx-slice"),
         assert!(help.status.success(), "{command}: {:?}", help.stderr);
     }
+    let subset = &caps["pptx_slice"];
+    assert_eq!(subset["command"], "pptx-slice");
+    assert_eq!(subset["external_processes"], false);
+    assert_eq!(subset["order"], "source_slide_order");
+    assert_eq!(list(&subset["requires"]), ["--slides", "--output-dir"]);
     assert_eq!(caps["engine_preflight"]["command"], "engine-preflight");
     assert!(GUIDE.contains("engine-preflight"));
     assert_eq!(caps["office_inventory"]["command"], "office-inventory");
