@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-job_labels=()
+job_owner=""
 if [[ -n "${CI_JOB_ID:-}" ]]; then
   [[ "$CI_PROJECT_ID" =~ ^[0-9]+$ && "$CI_JOB_ID" =~ ^[0-9]+$ ]]
-  job_labels+=("org.fileforge.project=$CI_PROJECT_ID" "org.fileforge.job=$CI_JOB_ID")
+  job_owner="org.fileforge.owner=$CI_PROJECT_ID/$CI_JOB_ID"
 fi
 
 if [[ "${1:-}" == cleanup ]]; then
-  [[ -n "${CI_JOB_ID:-}" ]]
-  containers=$(docker ps -aq --filter "label=${job_labels[0]}" --filter "label=${job_labels[1]}")
+  [[ -n "$job_owner" ]]
+  containers=$(docker ps -aq --no-trunc --filter "label=$job_owner")
   if [[ -n "$containers" ]]; then
     while IFS= read -r container; do
       docker rm -f "$container"
@@ -21,8 +21,8 @@ fi
 
 docker_args=(--rm --platform "$FILEFORGE_LINUX_PLATFORM"
   --cpus=4 --memory=8g --memory-swap=8g --pids-limit=512)
-if [[ -n "${CI_JOB_ID:-}" ]]; then
-  docker_args+=(--label "${job_labels[0]}" --label "${job_labels[1]}")
+if [[ -n "$job_owner" ]]; then
+  docker_args+=(--label "$job_owner")
 fi
 if [[ -n "${CI_SERVER_TLS_CA_FILE:-}" ]]; then
   docker_args+=(--mount "type=bind,source=$CI_SERVER_TLS_CA_FILE,target=/run/gitlab-ca.pem,readonly"
