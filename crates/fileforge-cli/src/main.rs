@@ -297,7 +297,7 @@ struct ExtractArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Optional bitmap geometry, optimization and pixel measurement.
+    /// Bounded PNG/JPEG/WebP info/transcode with resize/crop/rotate/flip; PNG-only editing and pixel measurement.
     ///
     /// Requires image-processing; native WebP encoding additionally requires native-webp.
     #[cfg(feature = "image-processing")]
