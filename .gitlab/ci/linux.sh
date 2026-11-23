@@ -22,7 +22,7 @@ fi
 
 image_id=$(docker image inspect --format '{{.Id}}' "$FILEFORGE_LINUX_IMAGE")
 [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || exit 1
-docker_args=(--rm --pull=never --platform "$FILEFORGE_LINUX_PLATFORM"
+docker_args=(--rm --init --pull=never --platform "$FILEFORGE_LINUX_PLATFORM"
   --cpus=4 --memory=8g --memory-swap=8g --pids-limit=512)
 if [[ -n "$job_owner" ]]; then
   docker_args+=(--label "$job_owner")
@@ -33,6 +33,9 @@ if [[ -n "${CI_SERVER_TLS_CA_FILE:-}" ]]; then
 fi
 
 # Keep checkouts and Cargo output separate from MiWork's persistent containers.
+if [[ -n "$job_owner" ]]; then
+  trap 'bash "$0" cleanup; exit 143' TERM INT
+fi
 docker run "${docker_args[@]}" \
   --user "$(id -u):$(id -g)" --volume "$CI_PROJECT_DIR:/work" --workdir /work \
   --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
@@ -49,4 +52,5 @@ docker run "${docker_args[@]}" \
     source /opt/miwork-build/environment.sh
     export PATH="/opt/python/cp312-cp312/bin:$PATH"
     exec python -B scripts/gitlab_build.py "$1"
-  ' bash "${FILEFORGE_TASK:-package}"
+  ' bash "${FILEFORGE_TASK:-package}" &
+wait "$!"

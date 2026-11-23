@@ -249,7 +249,7 @@ def package():
     reports.mkdir(parents=True, exist_ok=False)
     os.environ['CARGO_TARGET_DIR'] = str(OUTPUT / 'build')
     rust(triple)
-    run('cargo', 'fetch', '--locked', '--target', triple)
+    run('cargo', 'fetch', '--locked', '--target', triple, timeout=180)
     common = ('--workspace', '--all-features', '--release', '--locked', '--offline', '--target', triple)
     run('cargo', 'build', *common)
     run('cargo', 'test', *common, *(['--no-run'] if mode == 'compile-only' else []))
