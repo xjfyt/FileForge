@@ -694,7 +694,7 @@ fn pdf_extraction_capability() -> serde_json::Value {
         "command": "extract --format pdf",
         "output_targets": ["text", "md"],
         "markdown": {"page_headings": true, "literal_text": true, "reconstructs_layout": false},
-        "tables": {"flag": "--pdf-tables", "requires_json": true, "representation": "closed_ruled_grids",
+        "tables": {"flag": "--pdf-tables", "requires_json": true, "representation": "closed_ruled_grids", "single_row_painted_cells": true,
             "merged_spans": true, "original_page_numbers": true, "ocr": false, "external_engine": false}
     })
 }

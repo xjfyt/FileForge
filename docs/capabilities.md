@@ -20,7 +20,7 @@
 | 合读演示正文和备注 | `document --include-speaker-notes` | PPTX 专用 JSON 模式，可用 `--slides 1,3-5` 限定输出、`--expect-sha256` 核对版本。回执含总页数、原页、正文及备注部件、源 SHA-256。详见[备注合同](pptx-extraction.md#演讲者备注) |
 | 旧 Excel 日期 | `xls-dates` | BIFF8 内置日期格式的单元格位置、原始序列号和 ISO 表示 |
 | 批量读取正文 | `batch-document` | 最多 32 个显式输入、有界并发、逐项回执 |
-| PDF 分页 Markdown / 带框线表格 | `extract --format pdf --to md` / `--pdf-tables` | 前者带源页号，后者返回行列、跨行跨列与单元格文本；默认不跑表格分析 |
+| PDF 分页 Markdown / 带框线表格 | `extract --format pdf --to md` / `--pdf-tables` | 前者带源页号，后者返回行列、跨行跨列与单元格文本，并可识别有明确填色边界的单行表；默认不跑表格分析 |
 | PDF 框线表格导 Excel | `pdf-tables-xlsx` | 每表一张表，保留合并区域和原始页号，单元格为文本 |
 | 显式格式结构解析 | `extract` | CSV/TSV 行列、XLSX 稀疏单元格、DOCX 正文块、PPTX 幻灯片、PDF 页级文本等 |
 | UTF-8 局部读取、字面量定位 | `read-text` / `search-text` | 字节窗口或匹配偏移、续读信息；直接面向普通文本文件，不搜索 Office 压缩包正文 |

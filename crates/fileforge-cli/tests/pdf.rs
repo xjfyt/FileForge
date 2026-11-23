@@ -163,6 +163,10 @@ fn grid_fixture() -> Vec<u8> {
         "BT /F1 12 Tf 1 0 0 1 108 13 Tm [(12) (.) (50)] TJ ET Q\n",
         "BT /F1 12 Tf 1 0 0 1 30 120 Tm (\x60\x60\x60\x60 <img src=x> \\000) Tj ET",
     );
+    grid_fixture_with_contents(grid)
+}
+
+fn grid_fixture_with_contents(grid: &str) -> Vec<u8> {
     let stream = format!("<< /Length {} >>\nstream\n{grid}\nendstream", grid.len());
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -219,6 +223,101 @@ fn pdf_tables_are_opt_in_and_keep_source_page_cells_and_spans() {
     );
     selected.extend(["--to", "md"]);
     assert_eq!(run(dir.path(), &selected).status.code(), Some(2));
+}
+
+#[test]
+fn pdf_tables_recover_a_single_row_of_adjacent_painted_cells() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_text = concat!(
+        "BT /F1 12 Tf 10 14 Td (Item) Tj ET\n",
+        "BT /F1 12 Tf 185 14 Td (42) Tj ET\n",
+    );
+    let row = concat!(
+        "0.8 g 0 5 100 24 re f\n",
+        "100 5 60 24.01 re f\n",
+        "159.99 5 80 24 re f\n",
+    );
+    let path = dir.path().join("painted.pdf");
+    let extract = |painting: &str, text: &str| {
+        std::fs::write(
+            &path,
+            grid_fixture_with_contents(&format!("{painting}{text}")),
+        )
+        .unwrap();
+        let output = run(
+            dir.path(),
+            &["extract", "painted.pdf", "--format", "pdf", "--pdf-tables"],
+        );
+        assert!(output.status.success(), "{}", json(&output));
+        json(&output)["document"].clone()
+    };
+
+    let positive = extract(row, run_text);
+    assert_eq!(
+        positive["tables"],
+        serde_json::json!([{
+            "page":2,"rows":1,"columns":3,"cells":[
+                {"row":1,"column":1,"row_span":1,"column_span":1,"text":"Item"},
+                {"row":1,"column":2,"row_span":1,"column_span":1,"text":""},
+                {"row":1,"column":3,"row_span":1,"column_span":1,"text":"42"}
+            ]
+        }])
+    );
+    for (painting, text) in [
+        ("", run_text),
+        (
+            "0 5 80 24 re f 100 5 60 24 re f 170 5 70 24 re f\n",
+            run_text,
+        ),
+        (
+            "0 5 110 24 re f 100 5 60 24 re f 160 5 80 24 re f\n",
+            run_text,
+        ),
+        ("0 5 100 24 re 100 5 60 24 re 160 5 80 24 re f\n", run_text),
+        (&format!("q 0 0 50 50 re W n {row}Q\n"), run_text),
+        (row, "BT /F1 12 Tf 185 14 Td (Item) Tj ET"),
+    ] {
+        let rejected = extract(painting, text);
+        assert!(
+            rejected["tables"].as_array().unwrap().is_empty(),
+            "{painting}"
+        );
+        assert!(rejected["text"].as_str().unwrap().contains("Item"));
+    }
+    extract(row, run_text);
+    let output = run(
+        dir.path(),
+        &[
+            "pdf-tables-xlsx",
+            "painted.pdf",
+            "--pages",
+            "2",
+            "--output-root",
+            dir.path().to_str().unwrap(),
+            "--output",
+            "painted.xlsx",
+        ],
+    );
+    let receipt = json(&output);
+    if !dir.path().join("painted.xlsx").exists() {
+        assert_eq!(receipt["diagnostics"][0]["code"], "output_unsupported");
+        return;
+    }
+    let metadata = &receipt["conversion"]["sheets"][0];
+    assert_eq!(metadata["source_page"], 2);
+    assert_eq!(metadata["rows"], 1);
+    assert_eq!(metadata["columns"], 3);
+    let workbook = json(&run(
+        dir.path(),
+        &["extract", "painted.xlsx", "--format", "xlsx"],
+    ));
+    let cell_values: Vec<_> = workbook["workbook"]["sheets"][0]["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cell| cell["value"]["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(cell_values, ["Item", "", "42"]);
 }
 
 #[test]

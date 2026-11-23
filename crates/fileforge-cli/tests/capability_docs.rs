@@ -156,6 +156,10 @@ fn agent_document_routes_have_capability_and_help_entries() {
     let caps = run(&["--json", "capabilities"]);
     for (key, command) in [
         ("document_metadata", "document-info"),
+    assert_eq!(
+        caps["pdf_extraction"]["tables"]["single_row_painted_cells"],
+        true
+    );
         ("docx_outline", "document-outline"),
         ("docx_body_blocks", "document-blocks"),
         ("batch_stored_document_text", "batch-document"),

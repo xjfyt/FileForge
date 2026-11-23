@@ -4,6 +4,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 const EPS: f64 = 1.1; // Allow sub-point gaps where neighbouring rules meet.
+const FILL_EPS: f64 = 0.05; // Adjacent painted cells must share their edges.
 const BASELINE_EPS: f64 = 1.5;
 const MAX_RULES: usize = 1024;
 const MAX_RUNS: usize = 16_384;
@@ -70,6 +71,7 @@ struct Graphics {
     rise: f64,
     leading: f64,
     render_mode: i64,
+    clipped: bool,
 }
 
 impl Default for Graphics {
@@ -82,6 +84,7 @@ impl Default for Graphics {
             rise: 0.,
             leading: 0.,
             render_mode: 0,
+            clipped: false,
         }
     }
 }
@@ -94,12 +97,42 @@ struct Rule {
     end: f64,
 }
 
+#[derive(Clone, Copy)]
+struct PaintedCell {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl PaintedCell {
+    fn rectangle(ctm: Matrix, Point(x, y): Point, Point(px, py): Point) -> Option<Self> {
+        let [a, b, c, d, _, _] = ctm.0;
+        if !((b == 0. && c == 0.) || (a == 0. && d == 0.))
+            || ![x, y, px, py]
+                .iter()
+                .all(|v| v.is_finite() && v.abs() < 1e6)
+            || (x - px).abs() < 3.
+            || (y - py).abs() < 3.
+        {
+            return None;
+        }
+        Some(Self {
+            left: x.min(px),
+            top: y.min(py),
+            right: x.max(px),
+            bottom: y.max(py),
+        })
+    }
+}
+
 struct Run {
     x: f64,
     y: f64,
     end_x: f64,
     size: f64,
     text: String,
+    clipped: bool,
 }
 
 /// JSON cells are one-based. A merged cell is emitted once, at its anchor.
@@ -130,6 +163,8 @@ pub(super) struct Geometry {
     in_text: bool,
     path: Vec<Rule>,
     filled_path: Vec<Rule>,
+    rectangle: Option<PaintedCell>,
+    painted_cells: Vec<PaintedCell>,
     start: Option<Point>,
     current: Option<Point>,
     rules: Vec<Rule>,
@@ -198,18 +233,28 @@ impl Geometry {
             "Tz" => self.state.horizontal_scale = num(0) / 100.,
             "Ts" => self.state.rise = num(0),
             "Tr" => self.state.render_mode = args.first().and_then(Obj::as_int).unwrap_or(0),
+            "W" | "W*" => self.state.clipped = true,
             "m" => {
+                self.rectangle = None;
                 let p = point(self.state.ctm, num(0), num(1));
                 self.start = Some(p);
                 self.current = Some(p);
             }
-            "l" => self.line_to(point(self.state.ctm, num(0), num(1))),
+            "l" => {
+                self.rectangle = None;
+                self.line_to(point(self.state.ctm, num(0), num(1)));
+            }
             "re" => {
                 let (x, y, w, h) = (num(0), num(1), num(2), num(3));
                 let p = point(self.state.ctm, x, y);
+                let opposite = point(self.state.ctm, x + w, y + h);
+                self.rectangle = if self.current.is_none() {
+                    PaintedCell::rectangle(self.state.ctm, p, opposite)
+                } else {
+                    None
+                };
                 self.start = Some(p);
                 self.current = Some(p);
-                let opposite = point(self.state.ctm, x + w, y + h);
                 self.filled_rule(p, opposite);
                 for (a, b) in [(x + w, y), (x + w, y + h), (x, y + h), (x, y)] {
                     self.line_to(point(self.state.ctm, a, b));
@@ -220,8 +265,11 @@ impl Geometry {
                     self.line_to(start);
                 }
             }
-            "c" => self.current = Some(point(self.state.ctm, num(4), num(5))),
-            "v" | "y" => self.current = Some(point(self.state.ctm, num(2), num(3))),
+            "c" | "v" | "y" => {
+                self.rectangle = None;
+                let offset = if op == "c" { 4 } else { 2 };
+                self.current = Some(point(self.state.ctm, num(offset), num(offset + 1)));
+            }
             "S" | "s" | "B" | "B*" | "b" | "b*" => {
                 if matches!(op, "s" | "b" | "b*") {
                     if let Some(start) = self.start {
@@ -234,6 +282,7 @@ impl Geometry {
                     self.rules.append(&mut self.path);
                 }
                 self.filled_path.clear();
+                self.rectangle = None;
                 self.start = None;
                 self.current = None;
             }
@@ -243,6 +292,14 @@ impl Geometry {
                 } else {
                     self.rules.append(&mut self.filled_path);
                 }
+                let room_for_cell = self.painted_cells.len() <= MAX_RULES;
+                if let Some(rectangle) = self
+                    .rectangle
+                    .take()
+                    .filter(|_| room_for_cell && !self.state.clipped)
+                {
+                    self.painted_cells.push(rectangle);
+                }
                 self.path.clear();
                 self.start = None;
                 self.current = None;
@@ -250,6 +307,7 @@ impl Geometry {
             "n" => {
                 self.path.clear();
                 self.filled_path.clear();
+                self.rectangle = None;
                 self.start = None;
                 self.current = None;
             }
@@ -368,6 +426,7 @@ impl Geometry {
                 end_x,
                 size: (size * m.0[0]).abs(),
                 text: text.into(),
+                clipped: self.state.clipped,
             });
         }
     }
@@ -410,12 +469,87 @@ impl Geometry {
                 Err(()) => return (Vec::new(), true),
             }
         }
+        if tables.is_empty() {
+            if self.painted_cells.len() > MAX_RULES {
+                return (Vec::new(), true);
+            }
+            if self.painted_cells.len() >= 2 {
+                let runs: Vec<_> = self.runs.into_iter().filter(|run| !run.clipped).collect();
+                match painted_rows(page, self.painted_cells, &runs, &mut checks, work_left) {
+                    Ok(items) => tables = items,
+                    Err(()) => return (Vec::new(), true),
+                }
+            }
+        }
         tables.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         (
             tables.into_iter().map(|(_, _, table)| table).collect(),
             false,
         )
     }
+}
+
+// Some producers paint each cell's background separately without stroking a
+// border. Recover isolated rows only when the rectangles themselves meet.
+fn painted_rows(
+    page: u32,
+    mut cells: Vec<PaintedCell>,
+    runs: &[Run],
+    checks: &mut usize,
+    work_left: &mut usize,
+) -> Result<Vec<LocatedTable>, ()> {
+    if !charge(work_left, cells.len()) {
+        return Err(());
+    }
+    cells.sort_by(|a, b| a.top.total_cmp(&b.top));
+    let mut tables = Vec::new();
+    let mut pending = cells.as_mut_slice();
+    while let Some(first) = pending.first().copied() {
+        let n = pending.partition_point(|cell| cell.top - first.top <= FILL_EPS);
+        let (row, next) = pending.split_at_mut(n);
+        pending = next;
+        if row.len() < 2
+            || row
+                .iter()
+                .any(|cell| (cell.bottom - first.bottom).abs() > FILL_EPS)
+        {
+            continue;
+        }
+        row.sort_by(|a, b| a.left.total_cmp(&b.left));
+        if row
+            .windows(2)
+            .any(|pair| pair[0].right - pair[1].left > FILL_EPS)
+        {
+            continue;
+        }
+        let groups = row.chunk_by(|a, b| (a.right - b.left).abs() <= FILL_EPS);
+        for band in groups.filter(|band| band.len() >= 2) {
+            let left = band[0].left;
+            let right = band[band.len() - 1].right;
+            let mut rules = Vec::with_capacity(band.len() + 3);
+            rules.extend([first.top, first.bottom].map(|fixed| Rule {
+                vertical: false,
+                fixed,
+                start: left,
+                end: right,
+            }));
+            rules.extend(
+                band.iter()
+                    .map(|cell| cell.left)
+                    .chain([right])
+                    .map(|fixed| Rule {
+                        vertical: true,
+                        fixed,
+                        start: first.top,
+                        end: first.bottom,
+                    }),
+            );
+            if let Some(table) = grid(page, &rules, runs, checks, work_left)? {
+                tables.push(table);
+            }
+        }
+    }
+    Ok(tables)
 }
 
 fn charge(work_left: &mut usize, amount: usize) -> bool {
@@ -478,13 +612,15 @@ impl Sets {
     }
 }
 
+type LocatedTable = (f64, f64, Table);
+
 fn grid(
     page: u32,
     rules: &[Rule],
     runs: &[Run],
     checks: &mut usize,
     work_left: &mut usize,
-) -> Result<Option<(f64, f64, Table)>, ()> {
+) -> Result<Option<LocatedTable>, ()> {
     let axes = |vertical| {
         let mut coords: Vec<_> = rules
             .iter()
