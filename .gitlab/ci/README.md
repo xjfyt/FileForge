@@ -36,7 +36,8 @@ Linux 单个容器的硬上限为 4 CPU、8 GiB 内存、512 个进程，失败�
 - `miwork-core-linux-x64` 使用 Bash、Docker 和 ARM64 binfmt。
   使用 Runner 上已加载的 MiWork manylinux 2.28 构建镜像启动独立容器，
   运行时锁定并记录实际镜像 ID。构建使用镜像内已安装的 Rust 工具链和
-  FileForge 自己的 Cargo 目录。Runner 容器需能访问 Cargo 源和内部 GitLab HTTPS API。
+  FileForge 自己的 Cargo 目录。Cargo 使用 MiWork 同款 rsproxy 稀疏镜像，
+  按 Cargo.lock 校验依赖。发布时容器还需能访问内部 GitLab HTTPS API。
 - `miwork-core-darwin-arm64` 使用 MiWork ARM64 环境脚本、Xcode 工具、
   Rosetta 和 Python 3.11+。默认选择唯一可用的 Developer ID Application；
   多身份时设置 `FILEFORGE_CODESIGN_IDENTITY`。

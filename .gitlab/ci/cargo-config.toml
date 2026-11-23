@@ -1,0 +1,13 @@
+# Use the same crates.io mirror as the prepared MiWork builders.
+# Cargo still verifies downloaded crate bytes against Cargo.lock.
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[http]
+timeout = 25
+
+[net]
+retry = 1

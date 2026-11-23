@@ -248,6 +248,12 @@ def package():
     reports = OUTPUT / 'reports' / target
     reports.mkdir(parents=True, exist_ok=False)
     os.environ['CARGO_TARGET_DIR'] = str(OUTPUT / 'build')
+    if os.environ.get('FILEFORGE_PREPARED_RUST') == '1':
+        cargo_home = Path(os.environ['CARGO_HOME']).resolve()
+        if cargo_home != OUTPUT / 'cargo':
+            raise ValueError('shared runner Cargo directory must be inside the FileForge checkout')
+        cargo_home.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / '.gitlab/ci/cargo-config.toml', cargo_home / 'config.toml')
     rust(triple)
     run('cargo', 'fetch', '--locked', '--target', triple, timeout=180)
     common = ('--workspace', '--all-features', '--release', '--locked', '--offline', '--target', triple)
