@@ -146,6 +146,58 @@ fn default_policy_is_lossy_and_every_omission_is_declared() {
 }
 
 #[test]
+fn lossy_docx_omits_inert_section_page_numbering_and_records_the_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("word.docx");
+    let paragraph = "<w:p><w:r><w:t>正文</w:t></w:r></w:p>";
+    let write_section = |property: &str| {
+        std::fs::write(
+            &source,
+            docx(&format!("{paragraph}<w:sectPr>{property}</w:sectPr>")),
+        )
+        .unwrap();
+    };
+    write_section(r#"<w:pgNumType w:fmt="decimal" w:start="3"/>"#);
+    let lossy = run(dir.path(), &["--json", "document", "word.docx"]);
+    assert_eq!(lossy.status.code(), Some(0), "{}", json(&lossy));
+    let report = json(&lossy);
+    assert_eq!(report["text"], "正文");
+    assert_eq!(report["fidelity"], "lossy_partial_content");
+    assert_eq!(report["losses"][0]["code"], "ooxml_omitted_markup");
+    assert!(report["losses"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("sectPr/pgNumType"));
+    let strict = run(
+        dir.path(),
+        &[
+            "--ooxml-compatibility",
+            "strict",
+            "--json",
+            "document",
+            "word.docx",
+        ],
+    );
+    assert_eq!(strict.status.code(), Some(3));
+    for markup in [
+        "<w:pgNumType>意外文本</w:pgNumType>",
+        "<w:pgNumType><w:t>意外文本</w:t></w:pgNumType>",
+        "<v:pgNumType/>",
+        r#"<w:pgNumType v:id="unexpected"/>"#,
+    ] {
+        write_section(markup);
+        let rejected = run(dir.path(), &["--json", "document", "word.docx"]);
+        assert_eq!(rejected.status.code(), Some(3), "{}", json(&rejected));
+        assert!(json(&rejected)["text"].as_str().is_none_or(str::is_empty));
+    }
+    let caps = json(&run(dir.path(), &["--json", "capabilities"]));
+    assert_eq!(
+        caps["ooxml_compatibility"]["lossy"]["docx_omits_section_page_numbering"],
+        true
+    );
+}
+
+#[test]
 fn clean_text_and_ooxml_keep_scope_information_without_false_warnings() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("text"), "普通正文\n").unwrap();

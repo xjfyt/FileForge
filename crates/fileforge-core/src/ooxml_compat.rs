@@ -597,6 +597,18 @@ fn non_table_graphic_frame(node: &xlsx::Node) -> bool {
         })
 }
 
+fn word_section_page_numbering(node: &xlsx::Node) -> bool {
+    node.is(NS_W, "pgNumType")
+        && node.children.is_empty()
+        && node
+            .text
+            .bytes()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        && node.attrs.keys().all(|(ns, name)| {
+            ns == NS_W && matches!(name.as_str(), "start" | "fmt" | "chapStyle" | "chapSep")
+        })
+}
+
 fn prune(
     node: &mut xlsx::Node,
     part: &str,
@@ -606,6 +618,8 @@ fn prune(
     preserve_names: &[&str],
 ) {
     let word_part = part.starts_with("word/");
+    let word_section =
+        word_part && node.is(NS_W, "sectPr") && matches!(grandparent, "body" | "pPr");
     node.children.retain_mut(|child| {
         let name = child.name.as_str();
 
@@ -641,7 +655,8 @@ fn prune(
         }
 
         let protected = preserve_names.contains(&name) || PROTECTED_NAMES.contains(&name);
-        let contextual = CONTEXTUAL_OMITTABLE.contains(&(parent, name));
+        let contextual = CONTEXTUAL_OMITTABLE.contains(&(parent, name))
+            || (word_section && word_section_page_numbering(child));
         // `a:hlinkClick` is a stored text hyperlink only as `a:r/a:rPr` direct
         // child; every other position is a formatting hint that `decoration()`
         // rejects. Keep the real links, omit the inert hints.

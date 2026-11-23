@@ -177,7 +177,7 @@ MCP 工具为 `fileforge_capabilities`、`fileforge_inspect`、`fileforge_plan`�
 
 1. 运行当前二进制的 `capabilities` 和相关 `--help`；`workflow_routing` 指出任务入口。`formats.conversion_output` 只属于 `convert`，不能用它否定 `render` / `reformat` / `image`。
 2. 区分“接口存在”“依赖已配置”“当前文件通过准入”“结果视觉通过”。能力报告不代替实际输入测试；构建或历史 CI 成功不代替当前平台引擎验收。
-3. 解析 `exit_code`、`status`、`fidelity`、`notices`、`warnings`、`losses`、`diagnostics`；CLI 默认 OOXML lossy，库 Policy 默认 strict。兼容省略不是无损读取，选择页/格也不是隐私边界。
+3. 解析 `exit_code`、`status`、`fidelity`、`notices`、`warnings`、`losses`、`diagnostics`；CLI 默认 OOXML lossy，库 Policy 默认 strict。DOCX 兼容模式可省略节内的页码编排设置并记录损失，通过 `ooxml_compatibility.lossy.docx_omits_section_page_numbering` 发现。兼容省略不是无损读取，选择页/格也不是隐私边界。
 4. 单文件发布不覆盖已有文件；Windows/macOS 可能已发布但 exit 1，须按 `publication` 与实际哈希对账。文档渲染则核对任务清单和每个产物。[原子发布](atomic-output.md)
 5. OCR、解密、PDF 版式恢复、公式复算、浏览器截图/HTML CSS 排版、Office 任意编辑、知识索引与在线鉴权不由 FileForge 提供。ZIP/GZIP 只有有限探测，没有通用解包；不支持音视频处理。见[已知限制](known-gaps.md)。
 

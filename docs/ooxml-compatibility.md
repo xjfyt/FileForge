@@ -65,6 +65,9 @@ lossy 模式下，`ooxml_compat.rs` 只对**内存中的 XML part** 做三类变
    East-Asian 排版提示、`tblPrEx`、悬挂样式显示元数据、`a:hlinkClick` 惰性提示等）。
    只有当该子树不含任何 `t` / `v` / `f` / `instrText` / `delText` 文本时才剪掉。
    布局坐标（`wp:posOffset` 等）里的数字不算正文文本。
+   DOCX 的 `w:sectPr/w:pgNumType` 仅在兼容模式省略，要求节点为空并且只含页码设置属性
+   `w:start`、`w:fmt`、`w:chapStyle` 或 `w:chapSep`。省略时记录
+   `ooxml_omitted_markup`，严格模式仍按历史子集拒绝该属性。此规则适用于节的页码设置，页码字段遵循原正文合同。
 2. **整体形状省略**：图表 / SmartArt / OLE 的 `p:graphicFrame`，以及未被 `sldIdLst`
    引用的孤立 slide 部件（WPS「expanded」文件）。前提是形状内无正文文本。
 3. **文本框线性化**：`w:pict` / `w:object` / `w:drawing` 中的 VML / DrawingML 文本框，

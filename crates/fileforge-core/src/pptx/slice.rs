@@ -330,8 +330,17 @@ fn rewrite(
     xml: &[u8],
     mut remove: impl FnMut(&NsReader<&[u8]>, &BytesStart<'_>, usize) -> Result<bool, Error>,
 ) -> Result<Vec<u8>, Error> {
-    let mut reader = NsReader::from_reader(xml);
+    const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
     let mut out = Vec::new();
+    // The reader skips the BOM before counting positions. Slice the same
+    // BOM-free input that it counts, then keep the marker in the output.
+    let xml = if let Some(payload) = xml.strip_prefix(UTF8_BOM) {
+        out.extend_from_slice(UTF8_BOM);
+        payload
+    } else {
+        xml
+    };
+    let mut reader = NsReader::from_reader(xml);
     let mut previous = 0;
     let mut depth = 0usize;
     loop {
@@ -420,7 +429,7 @@ mod tests {
         );
         for (name, content) in [
             ("[Content_Types].xml", content_types),
-            ("_rels/.rels", root_relationships),
+            ("_rels/.rels", format!("\u{feff}{root_relationships}")),
             ("ppt/presentation.xml", main),
             (
                 "ppt/_rels/presentation.xml.rels",
@@ -460,6 +469,10 @@ mod tests {
         let parts =
             xlsx::decode_unmodified_parts(&slice.bytes, &OoxmlOptions::lossy(MAX_INPUT_BYTES))
                 .unwrap();
+        assert!(parts["_rels/.rels"].starts_with(b"\xef\xbb\xbf"));
+        let root = xlsx::xml(&parts["_rels/.rels"]).unwrap();
+        assert_eq!(root.children.len(), 1);
+        assert_eq!(root.children[0].attr("Id"), Some("rDeck"));
         let main = str::from_utf8(&parts["ppt/presentation.xml"]).unwrap();
         assert!(main.contains(r#"cx="8000" cy="9000""#));
         assert!(main.find("rA").unwrap() < main.find("rC").unwrap());

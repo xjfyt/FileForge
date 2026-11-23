@@ -65,6 +65,8 @@ PDF Agent 回归覆盖元信息与内容流解码分离、选页及局部错误�
 
 可编辑 PPTX 选页验证幻灯片源序号、主题与布局依赖、输出 CRC、排除未选幻灯片和保留源摘要。真实对照还可用排版引擎分别渲染源页及选页产物。
 
+本轮 macOS 复测包含关系 XML 带 UTF-8 BOM 的真实 PPTX。选取源第 1、3 页后，产物的目录回读确认两页，LibreOffice 和 Poppler 渲染所得两张 PNG 分别与源页字节一致。另一份真实 DOC 经 LibreOffice 重排为 DOCX 后，兼容模式成功返回正文，节内页码设置的省略归入 `ooxml_omitted_markup`。
+
 版本绑定回归覆盖 CLI 和 MCP 从 PDF 元信息取摘要、按页复读成功以及源内容改变后拒绝。外部页产物测试验证旧摘要无法生成新的出图或裁页目录。
 
 Windows 源码测试覆盖：ADS/设备名/模糊路径与 UNC 拒绝、junction 与根目录祖先 junction 拒绝、中间目录被替换为 junction 后仍读取已打开对象、根目录路径替换、非 Unicode UTF-16 文件名。junction 测试必须执行；普通符号链接测试仅在缺少相应 Windows 权限（1314）时跳过，并打印说明。

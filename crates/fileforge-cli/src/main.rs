@@ -786,6 +786,7 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
     });
     value["report_diagnostics"] = json!({"notices":"expected operating scope; informational", "warnings":"input-specific risks or compatibility issues", "losses":"omitted or transformed source content", "diagnostics":"failures", "informational_scope_is_not_a_warning":true});
     value["ooxml_compatibility"] = json!({"command":"--ooxml-compatibility <strict|lossy>","default":"lossy","strict":{"max_input_bytes":xlsx::MAX_INPUT_BYTES,"unknown_markup":"fails_entire_extraction"},"lossy":{"max_input_bytes":MAX_COMPAT_INPUT_BYTES,"max_part_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_PART_BYTES,"max_decoded_bytes":fileforge_core::ooxml_compat::MAX_COMPAT_DECODED_BYTES,"omits_only_declared_non_text_markup":true,"text_bearing_unknown_markup":"still_fails_entire_extraction","external_targets":"inert_never_fetched","loss_codes":["ooxml_omitted_markup","ooxml_omitted_relationship","ooxml_external_target_inert","ooxml_omitted_shape","ooxml_omitted_orphan_part","ooxml_textbox_linearized"],"warning_code":"ooxml_compatibility_policy","fidelity":"lossy_partial_content","security_checks_relaxed":false,"source_and_zip_unmodified":true}});
+    value["ooxml_compatibility"]["lossy"]["docx_omits_section_page_numbering"] = json!(true);
     value["document"] = json!({
         "command": "document <input> [--to text]",
         "detection": "prefix_signature_then_bounded_zip_directory_or_ole2_directory",

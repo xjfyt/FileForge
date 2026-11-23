@@ -100,4 +100,6 @@ XLS、XLSX、ODS 的 LibreOffice 路线可用 `--whole-sheet` 把每张表排成
 
 OOXML CLI 默认 lossy、库 Policy 默认 strict：strict 输入 4 MiB、单部件 8 MiB、总解压 32 MiB；lossy 分别为 64/32/128 MiB，仍受 `--max-bytes` 与 XML/文本/结构预算约束。兼容处理逐项写入 losses，表示转换保留 `lossy_partial_content`。CSV/TSV/普通文本输入仍为 4 MiB。其他模块有各自独立预算，不能把一个命令的上限当成全项目上限。[兼容策略](ooxml-compatibility.md)
 
+DOCX 兼容模式省略已知的节内页码编排属性 `w:pgNumType`，并随正文报告损失。页码字段和含内容的结构仍按各自的正文子集处理。
+
 原始内嵌图片导出与页面渲染分开；图片模式见[图片指南](../skills/fileforge/references/images.md)。加密/DRM、OCR、公式复算、XLS 日期显示、PDF 表格/版式恢复、任意 Office 编辑、完整外部进程隔离等缺口见[已知限制](known-gaps.md)。能力与验收证据也不同：本机 macOS 的通过记录不等于所有平台和引擎通过。[当前实测](quality-validation-20261110.md)
