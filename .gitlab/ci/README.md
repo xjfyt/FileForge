@@ -48,6 +48,10 @@ Linux 单个容器的硬上限为 4 CPU、8 GiB 内存、512 个进程，失败�
   可选 `FILEFORGE_SIGNTOOL` 和 `FILEFORGE_SIGN_TIMESTAMP_URL` 覆盖 SDK
   自动发现和默认时间戳服务。私钥留在 Runner 证书库或钥匙串。
 
+macOS 和 Windows 缺少 Python 3.11+ 时，在作业目录解压固定版本的
+[Astral 独立 CPython](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110)。
+脚本校验 SHA-256，直接运行目录里的解释器，作业结束后随 checkout 清理。
+
 ## 制品与发布
 
 流水线按 check、package、release 执行。默认六个平台相互独立，单目标

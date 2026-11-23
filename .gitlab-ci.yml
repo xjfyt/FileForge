@@ -129,7 +129,7 @@ workflow:
     CARGO_BUILD_JOBS: "4"
   script:
     - . ./.gitlab/ci/windows.ps1
-    - python -B scripts/gitlab_build.py package
+    - '& $fileforgePython -B scripts/gitlab_build.py package'
     - if ($LASTEXITCODE -ne 0) { throw 'FileForge package job failed' }
 
 'fileforge:package:win32-x64':
