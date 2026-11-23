@@ -67,9 +67,10 @@ ICC conversion, alpha-compositing and encoder loss information.
 
 Run the dedicated CLI `transcode_resize` integration test, existing PNG/JPEG/WebP
 integration tests and filtered image core tests. `scripts/bench-transcode-resize.py`
-uses ordinary deterministic Pillow-generated JPEG/WebP samples and the existing
-Linux child-RSS helper. It records three repetitions per algorithm/target,
-wall-clock duration, exact input/output bytes and measured child peak RSS.
+uses ordinary deterministic Pillow-generated JPEG/WebP samples and the Linux/macOS
+child-RSS helper. It records three repetitions per algorithm/target, wall-clock
+duration, exact input/output bytes and child peak RSS in KiB. Each run checks the
+artifact against the platform's publication receipt.
 These synthetic cases are not a quality score or a bound on camera workloads.
 
 ## Historical pre-optimization release measurements

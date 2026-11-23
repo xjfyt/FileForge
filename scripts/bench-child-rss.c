@@ -1,4 +1,4 @@
-/* Linux benchmark helper: launch from a small fresh process so Python fixture
+/* Unix benchmark helper: launch from a small fresh process so Python fixture
  * generation cannot contaminate the child's pre-exec RSS high-water mark. */
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -13,6 +13,10 @@ int main(int argc, char **argv) {
     int status;
     struct rusage usage;
     if (wait4(pid, &status, 0, &usage) < 0) return 2;
-    fprintf(stderr, "peak_rss_kib=%ld\n", usage.ru_maxrss);
+    long peak_rss_kib = usage.ru_maxrss;
+#ifdef __APPLE__
+    peak_rss_kib /= 1024;
+#endif
+    fprintf(stderr, "peak_rss_kib=%ld\n", peak_rss_kib);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }

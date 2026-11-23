@@ -46,7 +46,7 @@ cargo build --locked --profile release-small -p fileforge-cli --features image-p
 python3 scripts/bench-png-resize.py "$PWD/target/release-small/fileforge"
 ```
 
-脚本需 Linux/Python 3/C 编译器；原始 18 条数据见 `docs/evidence/png-resize-linux.json`。
+脚本支持 Linux 和 macOS，使用 Python 3 与 C 编译器。峰值 RSS 统一以 KiB 报告，逐项核对输出文件与发布回执。原始 Linux 数据见 `docs/evidence/png-resize-linux.json`。
 
 ## 已执行验证
 

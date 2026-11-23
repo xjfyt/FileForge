@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Ordinary synthetic JPEG/WebP only; three runs, wall time, child RSS, exact bytes.
-Requires Pillow for fixture generation, cc for the existing Linux RSS helper.
+Requires Pillow for fixture generation and cc for the Linux/macOS RSS helper.
 Usage: python3 scripts/bench-transcode-resize.py /absolute/path/fileforge
 """
 import json, pathlib, platform, subprocess, sys, tempfile, time
 from PIL import Image
+from smoke_image_release import verify_publication
 
 def main():
     exe = str(pathlib.Path(sys.argv[1]).resolve())
     rows = []
-    with tempfile.TemporaryDirectory(prefix='fileforge-cross-resize-') as directory:
-        root = pathlib.Path(directory)
+    with tempfile.TemporaryDirectory(prefix='fileforge-cross-resize-') as temp:
+        root = pathlib.Path(temp).resolve(strict=True)
+        directory = str(root)
         helper = root / 'rss'
         subprocess.run(['cc', '-O2', str(pathlib.Path(__file__).with_name('bench-child-rss.c')), '-o', str(helper)], check=True)
         for label, size, source_format in [('jpeg-12mp', (4096,3072), 'jpeg'), ('webp-alpha-2mp',(1920,1080),'webp')]:
@@ -37,8 +39,7 @@ def main():
                         p=subprocess.run([str(helper),*args],capture_output=True)
                         elapsed=time.perf_counter()-start
                         report=json.loads(p.stdout)
-                        assert p.returncode==0, report
-                        info=report['conversion']['image']
+                        info=verify_publication(p, report, root/out, sys.platform)
                         rows.append(dict(case=label,algorithm=algorithm,target=target,repeat=repeat,wall_ms=round(elapsed*1000,3),peak_rss_kib=int(p.stderr.decode().strip().split('peak_rss_kib=')[-1]),input_bytes=source.stat().st_size,output_bytes=(root/out).stat().st_size,input_size=size,output_size=[info['width'],info['height']]))
     print(json.dumps(dict(platform=platform.platform(),binary_bytes=pathlib.Path(exe).stat().st_size,synthetic_only=True,hard_resource_bound=False,results=rows),indent=2))
 if __name__=='__main__':main()

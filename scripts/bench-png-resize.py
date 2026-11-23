@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Ordinary deterministic PNGs only; Linux child RSS, wall time, exact output bytes.
+"""Ordinary deterministic PNGs only; Linux/macOS child RSS, wall time, exact output bytes.
 Usage: python3 scripts/bench-png-resize.py /absolute/path/fileforge
 """
-import json, math, os, pathlib, platform, struct, subprocess, sys, tempfile, time, zlib
+import json, math, pathlib, platform, struct, subprocess, sys, tempfile, time, zlib
+from smoke_image_release import verify_publication
 
 def chunk(kind, data):
     return struct.pack('>I', len(data))+kind+data+struct.pack('>I', zlib.crc32(kind+data))
@@ -19,8 +20,9 @@ def fixture(path, w, h, rgba):
 def main():
     exe = str(pathlib.Path(sys.argv[1]).resolve())
     results = []
-    with tempfile.TemporaryDirectory(prefix='fileforge-resize-bench-') as directory:
-        root = pathlib.Path(directory)
+    with tempfile.TemporaryDirectory(prefix='fileforge-resize-bench-') as temp:
+        root = pathlib.Path(temp).resolve(strict=True)
+        directory = str(root)
         helper = root / 'measure-child'
         subprocess.run(['cc', '-O2', str(pathlib.Path(__file__).with_name('bench-child-rss.c')), '-o', str(helper)], check=True)
         for label,w,h,rgba,bound,upscale in [('gradient-rgb',1920,1080,False,640,False),('gradient-rgba',2048,2048,True,512,False),('small-alpha',256,256,True,512,True)]:
@@ -36,8 +38,7 @@ def main():
                         elapsed=time.perf_counter()-start
                         stdout.seek(0); report=json.load(stdout)
                         stderr.seek(0); rss=int(stderr.read().decode().strip().split("peak_rss_kib=")[-1])
-                        assert p.returncode == 0, report
-                    image=report['conversion']['image']
+                    image=verify_publication(p, report, root/output, sys.platform)
                     results.append(dict(case=label,algorithm=algorithm,repeat=repeat,wall_ms=round(elapsed*1000,3),peak_rss_kib=rss,input_bytes=source.stat().st_size,output_bytes=(root/output).stat().st_size,input_size=[w,h],output_size=[image['output_width'],image['output_height']],core_duration_ms=report['duration_ms']))
     print(json.dumps(dict(platform=platform.platform(),binary_bytes=pathlib.Path(exe).stat().st_size,synthetic_only=True,results=results),indent=2))
 if __name__=='__main__':main()
