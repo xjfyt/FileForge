@@ -255,7 +255,13 @@ fn load(policy: &Policy, source: Source<'_>) -> Result<(RgbImage, ImageFacts), E
         pixels.bytes
     } else {
         let mut rgb = png::allocate(pixels.width as usize * pixels.height as usize * 3)?;
-        for (source, target) in pixels.bytes.chunks_exact(4).zip(rgb.chunks_exact_mut(3)) {
+        for (source, target) in pixels
+            .bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgb.as_chunks_mut::<3>().0)
+        {
             let alpha = u32::from(source[3]);
             for (dst, &sample) in target.iter_mut().zip(source) {
                 *dst = ((u32::from(sample) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
