@@ -1183,3 +1183,238 @@ fn is_block(tag: &str, css: &ComputedStyles<'_>) -> bool {
             | "address"
     )
 }
+
+#[cfg(test)]
+mod tests {
+    fn convert(html: &str) -> Option<Vec<u8>> {
+        super::convert(html, &pdf_oxide::html_css::html::parse_document(html))
+    }
+
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn preserves_editable_math_and_falls_back_to_formula_source() {
+        let html = r#"<style>.katex-mathml{display:none}</style>
+          <p>Before <span class="katex">
+            <span class="katex-mathml"><math><semantics>
+              <mfrac><mi>x</mi><msup><mi>y</mi><mn>2</mn></msup></mfrac>
+              <annotation encoding="application/x-tex">\frac{x}{y^2}</annotation>
+            </semantics></math></span>
+            <span class="katex-html">DUPLICATE VISUAL FORMULA</span>
+          </span> After</p>
+          <div data-type="formula" tex="\sqrt{x_1}"></div>
+          <div data-type="formula" tex="\unknownMigrate{UNHANDLED_FORMULA}"></div>"#;
+        let mut archive = zip::ZipArchive::new(Cursor::new(convert(html).unwrap())).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        for expected in [
+            "<m:oMath ",
+            "<m:f>",
+            "<m:sSup>",
+            "<m:oMathPara ",
+            "<m:rad>",
+            "<m:sSub>",
+            "\\unknownMigrate{UNHANDLED_FORMULA}",
+        ] {
+            assert!(xml.contains(expected), "missing {expected}: {xml}");
+        }
+        assert!(!xml.contains("DUPLICATE") && !xml.contains("FCMATH"));
+        assert!(xml.find("Before").unwrap() < xml.find("<m:f>").unwrap());
+        assert!(xml.find("<m:f>").unwrap() < xml.find("After").unwrap());
+    }
+
+    #[test]
+    fn embeds_multiple_rendered_and_source_mermaid_diagrams() {
+        let svg = r#"<svg viewBox="0 0 64 32"><rect width="64" height="32" fill="red"/></svg>"#;
+        let encoded = STANDARD.encode(svg);
+        let content = format!(
+            r#"
+          <div class="mw-md-mermaid">{svg}</div>
+          <div class="mw-md-mermaid"><svg viewBox="0 0 64 28"><circle cx="30" cy="12" r="8"/></svg></div>
+          <img alt="Embedded Mermaid" src="data:image/svg+xml;base64,{encoded}">
+          <div data-type="mermaid" content="flowchart LR
+            A[Start] --&gt; B[Done]"></div>
+          <pre><code class="language-mermaid">sequenceDiagram
+            Alice-&gt;&gt;Bob: Hello</code></pre>
+          <div data-type="mermaid" content="unknown custom syntax&#10;VISIBLE-SOURCE"></div>
+          <p>AFTER-GRAPHS</p>"#
+        );
+        let mut archive = zip::ZipArchive::new(Cursor::new(convert(&content).unwrap())).unwrap();
+        assert_eq!(
+            archive
+                .file_names()
+                .filter_map(Result::ok)
+                .filter(|name| name.starts_with("word/media/"))
+                .count(),
+            5
+        );
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("VISIBLE-SOURCE"));
+        assert!(xml.contains("AFTER-GRAPHS"));
+        assert!(!xml.contains(">sequenceDiagram<"), "rendered source leaked");
+    }
+
+    #[test]
+    fn retains_source_table_position_cell_merges_and_inline_styles() {
+        let output = convert(
+            r#"<!doctype html>
+            <style>
+            @page { size: a4; margin: 20mm; }
+            h1 { color: #164e83; text-align: center; }
+            td { border: 1px solid #d4daea; }
+            td p { border: 1px solid #3975ad; }
+            .hidden { display: none }
+            </style>
+            <h1>会议纪要</h1>
+            <p>Before <em>斜体</em> <a href="https://example.com">citation</a></p>
+            <table><thead><tr><th colspan="2">任务</th></tr></thead>
+            <tbody><tr><td rowspan="2" style="background-color: #e6f3ff">甲</td><td>第1项</td></tr>
+            <tr><td><p>第2项</p></td></tr></tbody></table>
+            <p>After</p><p class="hidden">Do not export</p>
+            <ol start="4"><li>执行<ul><li>复核</li></ul></li></ol>"#,
+        )
+        .unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(output)).unwrap();
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.find("Before").unwrap() < xml.find("<w:tbl>").unwrap());
+        assert!(xml.find("</w:tbl>").unwrap() < xml.find("After").unwrap());
+        for expected in [
+            "会议纪要",
+            "164E83",
+            "E6F3FF",
+            "<w:jc w:val=\"center\"",
+            "<w:gridSpan w:val=\"2\"",
+            "<w:vMerge",
+            "<w:tcBorders",
+            "<w:tblHeader",
+            "<w:hyperlink",
+            "<w:i",
+            "<w:ilvl w:val=\"1\"",
+            "第2项",
+            "w:top=\"1134\"",
+        ] {
+            assert!(xml.contains(expected), "missing {expected}: {xml}");
+        }
+        assert_eq!(xml.matches("<w:pBdr>").count(), 1, "{xml}");
+        assert!(!xml.contains("Do not export"));
+    }
+
+    #[test]
+    fn embeds_detected_inline_raster_and_preserves_explicit_print_breaks() {
+        let mut png = Cursor::new(Vec::new());
+        image::RgbImage::new(24, 12)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let source = format!(
+            "<p>Before</p><img src=\"data:application/octet-stream;base64,{}\" alt=\"chart\" style=\"width:12px\"><section style=\"break-before:page\"><p>Next</p></section>",
+            STANDARD.encode(png.into_inner()),
+        );
+        let mut archive = zip::ZipArchive::new(Cursor::new(convert(&source).unwrap())).unwrap();
+        assert!(archive.by_name("word/media/image1.png").is_ok());
+        let mut xml = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains("<w:pageBreakBefore"));
+        assert!(xml.contains("cx=\"114300\" cy=\"57150\""));
+    }
+
+    #[test]
+    fn keeps_vertical_merge_continuations_at_both_table_edges() {
+        let html = r#"<table style="width:100%;table-layout:fixed">
+          <thead><tr><th rowspan="2">First</th><th colspan="2">Middle</th><th rowspan="2">Last</th></tr>
+          <tr><th>One</th><th>Two</th></tr></thead>
+          <tbody><tr><td>A</td><td>B</td><td>C</td><td>D</td></tr></tbody></table>"#;
+        let mut package = zip::ZipArchive::new(Cursor::new(convert(html).unwrap())).unwrap();
+        let mut xml = String::new();
+        package
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        let rows: Vec<_> = xml.split("</w:tr>").collect();
+        assert_eq!(xml.matches(r#"<w:vMerge w:val="restart"/>"#).count(), 2);
+        assert_eq!(rows[1].matches("<w:vMerge/>").count(), 2);
+        assert_eq!(rows[1].matches("<w:tc>").count(), 4);
+        assert_eq!(rows[2].matches("<w:tc>").count(), 4);
+    }
+
+    #[test]
+    fn converts_mixed_font_styles_numbering_and_column_geometry() {
+        let html = r##"<style>body{font:15px/1.6 Arial,'Microsoft YaHei',sans-serif;color:#192e48}
+            ol{list-style-type:upper-roman}li{margin-bottom:7px}td{padding:7px 9px}</style>
+            <body><header style="background:linear-gradient(90deg,#173e64,#376e9c);color:white">
+            <h1>White over a gradient</h1></header>
+            <p>Latino 中文 <font color="#18345A" face="SimSun">传统字体</font>
+            <span style="text-decoration:underline double">双划线</span></p>
+            <div class="prosemirror-flat-list" data-list-level="1" data-list-kind="ordered">
+              <span class="list-marker">1.</span><div class="list-content"><p>默认起始</p></div>
+            </div>
+            <div class="prosemirror-flat-list" data-list-level="2" data-list-kind="ordered">
+              <span class="list-marker">8) </span><div class="list-content"><p>编辑器列表</p></div>
+            </div><ol start="4"><li><p>第一项</p><ul style="list-style-type:square"><li>嵌套项</li></ul></li>
+              <li value="10"><p>重启编号</p></li></ol>
+            <table width="300"><colgroup><col width="100"><col width="200"></colgroup>
+              <tr><td align="right">右侧</td><td>第二列</td></tr></table></body>"##;
+        let mut archive = zip::ZipArchive::new(Cursor::new(convert(html).unwrap())).unwrap();
+        let xml = |archive: &mut zip::ZipArchive<Cursor<Vec<u8>>>, path| {
+            let mut text = String::new();
+            archive
+                .by_name(path)
+                .unwrap()
+                .read_to_string(&mut text)
+                .unwrap();
+            text
+        };
+        let document = xml(&mut archive, "word/document.xml");
+        for marker in [
+            r#"w:ascii="Arial""#,
+            r#"w:eastAsia="Microsoft YaHei""#,
+            r#"w:eastAsia="SimSun""#,
+            r#"<w:color w:val="192E48""#,
+            r#"<w:color w:val="18345A""#,
+            r#"w:fill="173E64""#,
+            r#"<w:u w:val="double""#,
+            r#"w:after="105""#,
+            r#"<w:gridCol w:w="1500""#,
+            r#"<w:gridCol w:w="3000""#,
+            "<w:tcMar>",
+            r#"<w:jc w:val="right""#,
+        ] {
+            assert!(document.contains(marker), "missing {marker}: {document}");
+        }
+        assert!(!document.contains(">8) </w:t>"));
+        let numbering = xml(&mut archive, "word/numbering.xml");
+        for marker in [
+            r#"<w:lvl w:ilvl="0"><w:start w:val="1"/>"#,
+            r#"<w:lvl w:ilvl="1"><w:start w:val="1"/>"#,
+            r#"<w:ind w:left="540" w:hanging="240"/>"#,
+            r#"<w:ind w:left="1080" w:hanging="240"/>"#,
+            r#"w:numFmt w:val="upperRoman""#,
+            r#"w:lvlText w:val="%2)""#,
+            r#"w:startOverride w:val="4""#,
+            r#"w:startOverride w:val="8""#,
+            r#"w:startOverride w:val="10""#,
+        ] {
+            assert!(numbering.contains(marker), "missing {marker}: {numbering}");
+        }
+        assert!(!numbering.contains(r#"w:startOverride w:val="1""#));
+    }
+}
