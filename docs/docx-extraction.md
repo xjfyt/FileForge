@@ -42,7 +42,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 - 使用常规主部件 `word/document.xml`、Transitional WordprocessingML 命名空间和普通 DOCX 主部件 content type；支持受限 ZIP stored/deflated 包。
 - 正文段落按顺序连接 run 中的 `w:t`；XML 实体被解码。保留解析后的空格、空段落、TAB、换行、不换行连字符 U+2011 和软连字符 U+00AD。XML 本身的规范化仍会发生，不承诺原始 XML 字节往返。
 - 段落中的有限 `w:hyperlink` 可以包含普通受支持 run：链接显示文字按原顺序并入段落，目标仅保存为不执行的元数据，不生成可点击链接。
-- 默认表格每行必须有相同数量的单元格，每格至少含一个段落。保留行、格和格内段落顺序，不凭第一行推断表头。合并格仍默认拒绝；仅完整正文报告可显式启用下述[合并单元格子集](#显式合并单元格子集)。
+- 默认表格每行必须有相同数量的单元格，每格至少含一个段落。保留行、格和格内段落顺序，不凭第一行推断表头。合并格可在[完整正文报告](#显式合并单元格子集)及 [DOCX → HTML 转换或核验](#html-显式合并单元格子集)中显式启用。
 - 允许有限的格式声明、书签和校对标记，但不在结果中重现。字体、强调、标题级别、分页、样式继承和视觉阅读顺序均未解析。
 - 辅助 styles、settings、webSettings、fontTable、theme、numbering、customXml、customXmlProps 和 stylesWithEffects 关系可被接受。主 styles/numbering 的选定声明作为独立元数据保留，其余辅助内容不作为正文输出；均不用于计算有效格式。
 
@@ -360,7 +360,7 @@ verify须使用该模式才能接纳带图片的同一来源；只比较**生成
 fileforge --root /path/to/files --json extract sample.docx --format docx --include-merged-cells
 ```
 
-**默认仍拒绝合并单元格。** `--include-merged-cells` 仅扩展 DOCX 完整正文报告；与 `--to`、`--include-pictures`、`--include-headers-footers` 冲突，不能用于其他格式、convert、verify 或 MCP 提取。既有 HTML、选定 text/md 和辅助故事路线不因此接纳合并格。Rust 对应入口为 `docx::extract_with_merged_cells`。
+**默认仍拒绝合并单元格。** 在 `extract` 中，`--include-merged-cells` 仅扩展 DOCX 完整正文报告，与 `--to`、`--include-pictures`、`--include-headers-footers` 冲突。MCP 提取不开放该选项。`convert` 和 `verify` 的 DOCX → HTML 另有[显式模式](#html-显式合并单元格子集)。Rust 提取入口为 `docx::extract_with_merged_cells`。
 
 - 只支持单元格直接 `tcPr/gridSpan` 和 `tcPr/vMerge`：`gridSpan` 为正十进制整数；`vMerge` 接受 `restart`、`continue` 或无值（延续）。不支持旧式 `hMerge`、省略网格位置、嵌套表格或不完整矩形网格。
 - 每行按跨度展开后必须等宽；若有 `tblGrid`，展开宽度必须与其中列数一致。纵向延续必须匹配紧邻上一行、同起始列及同列跨度的活动锚点。延续单元格仍须含段落，且所有解析后段落文字必须为空；有文字时整个提取失败，不静默丢弃。
@@ -369,7 +369,20 @@ fileforge --root /path/to/files --json extract sample.docx --format docx --inclu
 - 超链接、编号等 `paragraph_index` 仍按实际源段落计数，包括纵向延续格中的空段落；为覆盖位置补出的空数组不增加段落索引。不要把展开后的格数当作段落数。
 - 全正文累计表格预算按**展开网格位置**计量，上限仍为 10000；输入、段落、块数、关系及输出等已有预算不放宽。成功报告的 `fidelity=stored_body_text_and_merge_geometry`，附 `docx_merged_cells` 警告。默认 JSON 字段保持省略，但新增公开 Rust 结构字段会影响直接构造 `Document` 字面量的调用方。
 
-这只是源合并几何和存储文字，不恢复 Word 布局、样式继承、可见性、分页或表头语义。复杂 Word/WPS/LibreOffice 文件兼容性未认证。新增普通样本回归已编写但尚未运行 Rust 测试；当前验证状态及有限测试命令见[测试指南](testing.md#docx-合并单元格普通样本回归)。
+合并几何保留源表格的跨度和存储文字。Word 布局、样式继承、可见性、分页及表头语义仍取决于源应用。测试范围见[测试指南](testing.md#docx-合并单元格普通样本回归)。
+
+<a id="html-显式合并单元格子集"></a>
+
+## HTML 显式合并单元格子集
+
+```sh
+fileforge --root ./inputs convert report.docx --format docx --to html --include-merged-cells > ./inputs/report.html
+fileforge --root ./inputs --json verify report.docx --format docx --to html --include-merged-cells --against report.html
+```
+
+显式选项按同一 [合并单元格子集](#显式合并单元格子集) 校验完整源文件。HTML 以 `rowspan`/`colspan` 输出锚点跨度，省略已覆盖位置，并按源顺序输出锚点段落和其他格。正文仍按静态 HTML 规则转义。纵向延续格含文字、跨度不匹配或网格不完整时，转换整份失败。单个 `colspan` 最多为 1000，超出时拒绝转换，防止浏览器缩短跨度。[HTML 表格规范](https://html.spec.whatwg.org/multipage/tables.html#attributes-common-to-td-and-th-elements)
+
+选项仅适用于 DOCX → HTML，不能与 `--include-pictures` 组合。转换沿用展开网格的 10000 格上限、8 MiB 正文文字、16 MiB HTML 和 32 MiB JSON 回执上限。文件发布回执包含 `include_merged_cells=true`，报告中的 `docx_html_table_spans` 说明保留了哪些几何。核对字节时使用与转换相同的选项。Word 样式、尺寸、边框和分页仍在视觉渲染的范围内。
 
 ## 直接 run 拼写提示 noProof
 

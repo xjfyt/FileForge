@@ -116,6 +116,10 @@ For a supported DOCX with body-inline pictures, explicitly use `convert --format
 
 Default DOCX conversion still rejects pictures. This option does not allow floating anchors, VML, external images, unknown content or headers/footers. All existing full-source picture/XML/metadata/output budgets apply before publication. Read losses/warnings and the [contract](../../docs/docx-extraction.md#html-显式缺图兼容模式); exact HTML verify can match despite changes solely to omitted image pixels/metadata. Original-image export remains a separate command.
 
+## DOCX HTML with explicit table spans
+
+Use `convert --format docx --to html --include-merged-cells` for admitted body tables with `gridSpan` or `vMerge`. The HTML carries numeric `rowspan` and `colspan` on anchor cells and omits covered positions. Pass the same flag to `verify`. Picture markers and merge geometry are separate modes. A vertical continuation must match its anchor and contain empty paragraphs. [Table-span contract](../../docs/docx-extraction.md#html-显式合并单元格子集)
+
 ## Optional PNG, JPEG and WebP processing
 
 Use [image workflows](references/images.md) for feature discovery, runnable commands, format-specific limits and privacy/loss decisions. `image-processing` enables bounded decoding and transforms; `native-webp` additionally enables explicit native lossy/lossless WebP encoding. Neither is enabled by the default build. Detection alone never proves decoding support.

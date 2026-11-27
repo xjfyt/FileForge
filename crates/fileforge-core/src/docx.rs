@@ -1112,9 +1112,9 @@ fn parse_body(
     log: &mut OmissionLog,
     mut navigation: Option<&mut navigation::Metadata>,
 ) -> Result<Document, Error> {
-    if include_merges && (include_stories || include_pictures || representation.is_some()) {
+    if include_merges && (include_stories || include_pictures) {
         return Err(unsupported(
-            "Merged cells require a standalone full body report",
+            "Merged cells cannot be combined with pictures or auxiliary stories",
         ));
     }
     if include_stories && include_pictures {
@@ -1521,18 +1521,23 @@ pub(crate) fn extract_opened_for_html(
     policy: &Policy,
     path: &Path,
     include_pictures: bool,
+    include_merges: bool,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
-    // Retain the existing body-text budget; HTML enforces its own output budget.
-    extract_opened_selected(
+    // Keep the body-text budget without building unused Markdown.
+    extract_opened_mode(
         policy,
         path,
-        false,
-        include_pictures,
-        Some(Representation::Text),
+        ExtractionMode {
+            include_pictures,
+            include_merges,
+            representation: Some(Representation::Text),
+            ..ExtractionMode::default()
+        },
         file,
     )
 }
+
 fn extract_opened_selected(
     policy: &Policy,
     path: &Path,
@@ -1644,7 +1649,7 @@ fn extract_opened_mode(
                     message: "Stored hyperlink targets are untrusted inert metadata and may contain private paths or tokens. They are not fetched, safety-checked or emitted as active links; text and HTML representations preserve labels only.".into(),
                 });
             }
-            if include_merges {
+            if include_merges && representation.is_none() {
                 report.warnings.push(Diagnostic {code:"docx_merged_cells".into(),message:"Explicit body gridSpan/vMerge subset. Zero-based merged_cells metadata records anchor geometry; rows, text and Markdown use a rectangular grid with empty covered positions and anchor text only. Markdown does not render merged geometry. Vertical continuation paragraphs must be empty; paragraph indices still count them. Legacy hMerge, omitted grid positions, nested tables and nonempty continuation cells are unsupported. No visual layout, style inheritance or visibility is resolved; default extraction and conversions still reject merges.".into()});
             }
             if include_pictures {

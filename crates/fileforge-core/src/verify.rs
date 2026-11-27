@@ -32,6 +32,7 @@ pub enum Route {
     },
     DocxHtml,
     DocxHtmlPictures,
+    DocxHtmlMergedCells,
     PptxMarkdown {
         selection: pptx::Selection,
     },
@@ -224,9 +225,18 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
                     pptx_html::convert_opened(policy, source, selection, Ok(source_file))
                 }
                 Route::DocxHtml => docx_html::convert_opened(policy, source, Ok(source_file)),
-                Route::DocxHtmlPictures => {
-                    docx_html::convert_opened_options(policy, source, true, Ok(source_file))
-                }
+                Route::DocxHtmlPictures => docx_html::convert_opened_options(
+                    policy,
+                    source,
+                    docx_html::BodyMode::PictureMarkers,
+                    Ok(source_file),
+                ),
+                Route::DocxHtmlMergedCells => docx_html::convert_opened_options(
+                    policy,
+                    source,
+                    docx_html::BodyMode::MergedCells,
+                    Ok(source_file),
+                ),
                 Route::DelimitedMarkdown {
                     format,
                     value_policy,
@@ -298,7 +308,10 @@ pub fn verify(policy: &Policy, source: &Path, against: &Path, route: &Route) -> 
         "fileforge-xlsx-workbook-markdown-verification"
     } else if matches!(route, Route::XlsxAllHtml { .. }) {
         "fileforge-xlsx-workbook-html-verification"
-    } else if matches!(route, Route::DocxHtml | Route::DocxHtmlPictures) {
+    } else if matches!(
+        route,
+        Route::DocxHtml | Route::DocxHtmlPictures | Route::DocxHtmlMergedCells
+    ) {
         "fileforge-docx-html-verification"
     } else if matches!(route, Route::PptxMarkdown { .. }) {
         "fileforge-pptx-markdown-verification"

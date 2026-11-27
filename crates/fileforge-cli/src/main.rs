@@ -411,6 +411,10 @@ enum Command {
         /// Image pixels, alt text, names and URLs are NOT included; no decoding or visual fidelity.
         #[arg(long)]
         include_pictures: bool,
+        /// DOCX -> HTML only: preserve validated gridSpan/vMerge as colspan/rowspan.
+        /// Cannot combine with --include-pictures.
+        #[arg(long)]
+        include_merged_cells: bool,
         /// PPTX only: original 1-based slides (e.g. 1,3-5), after full source admission. Not a privacy boundary.
         #[arg(long)]
         slides: Option<String>,
@@ -454,6 +458,10 @@ enum Command {
         /// Image pixels, alt text, names and URLs are NOT included; no decoding or visual fidelity.
         #[arg(long)]
         include_pictures: bool,
+        /// DOCX -> HTML only: preserve validated gridSpan/vMerge as colspan/rowspan.
+        /// Cannot combine with --include-pictures.
+        #[arg(long)]
+        include_merged_cells: bool,
         /// PPTX only: original 1-based slides (e.g. 1,3-5), after full source admission. Not a privacy boundary.
         #[arg(long)]
         slides: Option<String>,
@@ -989,11 +997,26 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
         .push(json!({"from":["text"],"to":["html","md"]}));
     value["pdf_inspection"] = pdf_header_capability();
     value["pdf_extraction"] = pdf_extraction_capability();
-    value["conversions"].as_array_mut().unwrap().push(json!({"from":["docx"], "to":["html"], "optional_include_pictures":"fixed_missing_image_markers_only", "explicit_format_required":true, "representation":"stored_body_structure_not_visual_fidelity", "rendering_performed":false, "active_links":false, "external_resources":false, "max_output_bytes":docx_html::MAX_HTML_BYTES, "max_json_bytes":docx_html::MAX_JSON_BYTES, "destination":"stdout", "optional_file_destination":"experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"}));
+    value["conversions"].as_array_mut().unwrap().push(json!({
+        "from": ["docx"],
+        "to": ["html"],
+        "optional_include_pictures": "fixed_missing_image_markers_only",
+        "optional_include_merged_cells": "html_rowspan_colspan",
+        "max_html_colspan": docx_html::MAX_HTML_COLSPAN,
+        "explicit_format_required": true,
+        "representation": "stored_body_structure_not_visual_fidelity",
+        "rendering_performed": false,
+        "active_links": false,
+        "external_resources": false,
+        "max_output_bytes": docx_html::MAX_HTML_BYTES,
+        "max_json_bytes": docx_html::MAX_JSON_BYTES,
+        "destination": "stdout",
+        "optional_file_destination": "experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"
+    }));
     value["verification"]["routes"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"from":["docx"], "to":["html"], "include_pictures":"same_as_conversion"}));
+        .push(json!({"from":["docx"], "to":["html"], "include_pictures":"same_as_conversion", "include_merged_cells":"same_as_conversion"}));
     value["conversions"].as_array_mut().unwrap().push(json!({"from":["pptx"], "to":["html"], "explicit_format_required":true, "optional_slides":true, "selection_scope":"after_full_presentation_admission_not_privacy_boundary", "representation":"slide_local_structure_not_visual_fidelity", "source_order_preserved":true, "hidden_and_blank_slides_included":true, "rendering_performed":false, "active_links":false, "external_resources":false, "max_output_bytes":pptx_html::MAX_HTML_BYTES, "max_json_bytes":pptx_html::MAX_JSON_BYTES, "destination":"stdout", "optional_file_destination":"experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"}));
     value["conversions"].as_array_mut().unwrap().push(json!({"from":["pptx"], "to":["md"], "explicit_format_required":true, "optional_slides":true, "source_order_preserved":true, "hidden_and_blank_slides_included":true, "representation":"fenced_paragraphs_and_escaped_gfm_tables", "markdown_dialect":"commonmark_with_gfm_tables", "selection_scope":"after_full_presentation_admission_not_privacy_boundary", "rendering_performed":false, "prompt_injection_sanitized":false, "active_source_links":false, "max_output_bytes":pptx_markdown::MAX_OUTPUT_BYTES, "max_json_bytes":pptx_markdown::MAX_JSON_BYTES, "destination":"stdout", "optional_file_destination":"experimental_linux_windows_ntfs_or_macos_apfs_atomic_no_replace"}));
     value["verification"]["routes"]
@@ -1461,6 +1484,7 @@ fn run(cli: Cli) -> io::Result<u8> {
     }
     if let Command::Convert {
         include_pictures,
+        include_merged_cells,
         format,
         to,
         sheet,
@@ -1473,6 +1497,7 @@ fn run(cli: Cli) -> io::Result<u8> {
     }
     | Command::Verify {
         include_pictures,
+        include_merged_cells,
         format,
         to,
         sheet,
@@ -1484,7 +1509,14 @@ fn run(cli: Cli) -> io::Result<u8> {
         ..
     } = &cli.command
     {
-        let problem = if *include_pictures
+        let problem = if *include_merged_cells
+            && (*include_pictures
+                || !matches!(
+                    (format, to),
+                    (ConversionFormat::Docx, ConversionTarget::Html)
+                )) {
+            Some("--include-merged-cells requires DOCX to HTML conversion/verification without --include-pictures")
+        } else if *include_pictures
             && !(matches!(format, ConversionFormat::Docx) && matches!(to, ConversionTarget::Html))
         {
             Some("--include-pictures requires DOCX to HTML conversion/verification; only missing-image markers are produced")
@@ -1731,6 +1763,7 @@ fn run(cli: Cli) -> io::Result<u8> {
 
         Command::Verify {
             include_pictures,
+            include_merged_cells,
             input,
             format,
             to,
@@ -1762,7 +1795,9 @@ fn run(cli: Cli) -> io::Result<u8> {
                     }
                 }
                 ConversionFormat::Docx => {
-                    if include_pictures {
+                    if include_merged_cells {
+                        verify::Route::DocxHtmlMergedCells
+                    } else if include_pictures {
                         verify::Route::DocxHtmlPictures
                     } else {
                         verify::Route::DocxHtml
@@ -2079,6 +2114,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             input,
             format: ConversionFormat::Xlsx,
             include_pictures: _,
+            include_merged_cells: _,
             slides: _,
             all_sheets: false,
             to,
@@ -2399,12 +2435,16 @@ fn run(cli: Cli) -> io::Result<u8> {
             format,
             to: ConversionTarget::Html,
             include_pictures,
+            include_merged_cells,
             slides,
             output_root,
             output,
             ..
         } => {
             let (report, document) = match format {
+                ConversionFormat::Docx if include_merged_cells => {
+                    docx_html::convert_with_merged_cells(&policy, &input)
+                }
                 ConversionFormat::Docx => {
                     docx_html::convert_with_pictures(&policy, &input, include_pictures)
                 }
@@ -2416,10 +2456,21 @@ fn run(cli: Cli) -> io::Result<u8> {
                 ConversionFormat::Xlsx | ConversionFormat::Text => unreachable!(),
             };
             if let (Some(root), Some(name)) = (&output_root, &output) {
+                let settings = if include_pictures {
+                    json!({
+                        "format": "html",
+                        "include_pictures": true,
+                        "picture_content": "omitted_fixed_text_markers_only"
+                    })
+                } else if include_merged_cells {
+                    json!({"format": "html", "include_merged_cells": true})
+                } else {
+                    json!({"format": "html"})
+                };
                 return file_output::convert_to_file(
                     report,
                     document.as_deref(),
-                    if include_pictures {json!({"format":"html","include_pictures":true,"picture_content":"omitted_fixed_text_markers_only"})} else {json!({"format":"html"})},
+                    settings,
                     root,
                     name,
                     html::MAX_HTML_BYTES,

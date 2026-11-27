@@ -1327,6 +1327,101 @@ fn docx_offline_html_conversion_and_exact_verification() {
 }
 
 #[test]
+fn docx_html_preserves_explicit_table_spans_and_verifies_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = r#"<w:tbl>
+        <w:tr>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>A &lt; B</w:t></w:r></w:p></w:tc>
+            <w:tc><w:p><w:r><w:t>right 1</w:t></w:r></w:p></w:tc>
+        </w:tr>
+        <w:tr>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge/></w:tcPr><w:p/></w:tc>
+            <w:tc><w:p><w:r><w:t>right 2</w:t></w:r></w:p></w:tc>
+        </w:tr>
+        <w:tr>
+            <w:tc><w:p><w:r><w:t>left 3</w:t></w:r></w:p></w:tc>
+            <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>right 3</w:t></w:r></w:p></w:tc>
+        </w:tr>
+    </w:tbl>"#;
+    let source = dir.path().join("doc");
+    std::fs::write(&source, fixture(body)).unwrap();
+    let base = ["convert", "doc", "--format", "docx", "--to", "html"];
+    let default = run(dir.path(), &base);
+    assert!(!default.status.success());
+    assert!(default.stdout.is_empty());
+
+    let mut args = base.to_vec();
+    args.push("--include-merged-cells");
+    let output = run(dir.path(), &args);
+    assert!(output.status.success(), "{:?}", output);
+    let html = std::str::from_utf8(&output.stdout).unwrap();
+    assert!(html.contains(concat!(
+        "<tr><td rowspan=\"2\" colspan=\"2\"><p>A &lt; B</p>\n</td><td><p>right 1</p>\n</td></tr>\n",
+        "<tr><td><p>right 2</p>\n</td></tr>\n",
+        "<tr><td><p>left 3</p>\n</td><td colspan=\"2\"><p>right 3</p>\n</td></tr>\n",
+    )));
+    std::fs::write(dir.path().join("artifact.html"), &output.stdout).unwrap();
+    let matched = run(
+        dir.path(),
+        &[
+            "verify",
+            "doc",
+            "--format",
+            "docx",
+            "--to",
+            "html",
+            "--include-merged-cells",
+            "--against",
+            "artifact.html",
+            "--json",
+        ],
+    );
+    assert_eq!(matched.status.code(), Some(0), "{:?}", matched);
+    assert_eq!(json(&matched)["verification"]["matches"], true);
+
+    let invalid = body.replace(
+        "<w:vMerge/></w:tcPr><w:p/>",
+        "<w:vMerge/></w:tcPr><w:p><w:r><w:t>unexpected continuation text</w:t></w:r></w:p>",
+    );
+    std::fs::write(&source, fixture(&invalid)).unwrap();
+    let rejected = run(dir.path(), &args);
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+}
+
+#[test]
+fn docx_html_rejects_column_spans_a_browser_would_shorten() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("doc");
+    for columns in [1000, 1001] {
+        let body = format!(
+            r#"<w:tbl><w:tr><w:tc><w:tcPr><w:gridSpan w:val="{columns}"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#
+        );
+        std::fs::write(&source, fixture(&body)).unwrap();
+        let result = run(
+            dir.path(),
+            &[
+                "convert",
+                "doc",
+                "--format",
+                "docx",
+                "--to",
+                "html",
+                "--include-merged-cells",
+            ],
+        );
+        if columns == 1000 {
+            assert!(result.status.success(), "{:?}", result);
+            assert!(String::from_utf8_lossy(&result.stdout).contains("colspan=\"1000\""));
+        } else {
+            assert_eq!(result.status.code(), Some(3));
+            assert!(result.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("HTML colspan limit"));
+        }
+    }
+}
+
+#[test]
 fn docx_html_invalid_options_and_content_emit_no_partial_artifact() {
     let dir = tempfile::tempdir().unwrap();
     for extra in [

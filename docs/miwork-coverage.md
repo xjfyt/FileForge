@@ -79,7 +79,7 @@ MiWork 的 `doc_read` 传 `include_notes=false`，知识抽取传 `true`。现�
 
 Windows 实测使用 LibreOffice 25.8.7.2 和 Pandoc 3.2。对两份 DOC、一份 XLS 和一份 PPT 验证了升级产物，对四份 DOCX 分别验证了 MD 和 HTML 输出，另用自制的 RTF、MD、HTML 验证 DOCX 写入。15 次转换均通过产物检查。OOXML 使用独立 ZIP CRC 和主 XML 部件校验，并核对源文件、产物哈希及 `manifest.json`。这些检查证明文件格式和回执一致，版式或全部内容保留仍需逐份验收。
 
-另以中英混排合成样本验证 TXT → DOCX → TXT、TXT → HTML、MD ↔ HTML、HTML → TXT。核对了产物哈希、中文及 TXT 字面标记的保留。
+另以中英混排合成样本验证 TXT → DOCX → TXT、TXT → HTML、MD ↔ HTML、HTML → TXT。核对了产物哈希、中文及 TXT 字面标记的保留。FileForge CLI 的原生 DOCX → HTML 可显式保留[受支持的表格跨度](docx-extraction.md#html-显式合并单元格子集)，MiWork `file_convert` 矩阵仍使用上表所列的宿主路线。
 
 另将 83 份真实 PDF 逐一尝试转换为仅保留文字的 DOCX。79 份通过输出结构和哈希验证，2 份有待 OCR 页，1 份存在无法解码的字形，1 份的 PDF 文本层含 Word XML 无法表示的 NUL 字符。合成 PDF 回归验证了 Markdown 链接、HTML 和反引号按原文进入 DOCX，无新增外部关系。混合页、无文本层和损坏文件均在发布前拒绝。
 

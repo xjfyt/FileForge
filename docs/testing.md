@@ -136,14 +136,15 @@ cargo test --locked -p fileforge-cli --test docx
 
 ### DOCX 合并单元格普通样本回归
 
-现行合同为默认拒绝合并格，只有 `extract --format docx --include-merged-cells` 的完整正文报告显式支持有限 `gridSpan/vMerge`；不与图片、页眉页脚或 `--to` 组合，不扩展 HTML/MCP。覆盖位置为空，锚点几何单独返回，Markdown 不渲染跨度。完整语义见[合并单元格子集](docx-extraction.md#显式合并单元格子集)。
+默认拒绝合并格。`extract --format docx --include-merged-cells` 的完整正文报告单独返回有限 `gridSpan/vMerge` 锚点几何，覆盖位置为空，Markdown 不渲染跨度。DOCX → HTML 的 `convert`、`verify` 可用同一选项输出合并跨度。完整语义见[合并单元格子集](docx-extraction.md#显式合并单元格子集)和 [HTML 合同](docx-extraction.md#html-显式合并单元格子集)。
 
-新增测试代码包含 `docx.rs` 中 5 个 `merged_cells_` 普通常规表格测试，以及 `crates/fileforge-cli/tests/docx_merged_cells_discovery.rs` 中 2 个 CLI 测试：
+提取和 HTML 路线的测试覆盖以下场景。
 
 - 普通未合并表在显式模式下除新增空元数据字段外与默认报告一致，默认报告省略新字段；同一正常合并表默认仍拒绝。
 - 横向、纵向及组合合并的锚点跨度、空覆盖位置、存储文字与转义 Markdown。
 - 非零列锚点和并行纵向合并独立结束；表后超链接与编号声明的段落索引按实际源段落计数，包含延续空段落，不按展开网格计数。
 - CLI 能力声明、帮助及选项冲突在读取输入前检查。
+- HTML 的横纵跨度组合与分离、续行覆盖位置省略、正文转义、同选项逐字节核对，以及非空延续格导致整份失败。
 
 **验证状态（2026-11-06，Linux、Rust 1.99.1）：** 5 项核心合并格测试、2 项 CLI discovery 测试、7 项 CLI 定向检查通过；相关代码 rustfmt 和 core/CLI Clippy 检查通过。完整测试集、其他平台与 Office 兼容性尚未验证。此次没有运行异常/畸形 ZIP、PDF 或发布包安全审查。
 

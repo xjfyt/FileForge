@@ -74,6 +74,7 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 - CSV/TSV → XLSX 是生成单个 `Sheet1` 的显式文本单元格工作簿，必须指定输出文件，不生成公式或猜类型。
 - XLSX → CSV/TSV/HTML/MD 默认必须明确选择单表；`--all-sheets` 仅适用于 HTML/MD，包括隐藏、veryHidden 和空表。可附 `--range`，公式只读已有缓存，缺缓存会拒绝。
 - DOCX/PPTX → HTML/MD 表示已存储内容；图片只可能出现固定缺失占位，不能当成 Office 外观预览。DOCX → Markdown 通过 `extract --to md` 或外部 `reformat`，不是 `convert --to md`。
+- DOCX → HTML 可显式启用 `--include-merged-cells`，将受支持的源表格跨度写成 `rowspan`/`colspan`。逐字节 `verify` 使用相同选项。[合并单元格 HTML 合同](docx-extraction.md#html-显式合并单元格子集)
 - `verify` 比较精确再生成字节；不核对 `render` / `reformat` 的视觉结果，不验证内容真实性。
 - `plan` 仅对 text → HTML/MD、CSV/TSV → CSV/TSV/HTML/MD 校验，默认拒绝公式式文本，无 preserve 选项。
 

@@ -170,6 +170,7 @@ OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责�
 `convert --format docx|pptx --to html` 是把**已提取的存储文本**套进静态 HTML 模板，报告
 `rendering_performed:false`、`fidelity=..._not_visual_fidelity`，没有样式、分页、位置或图片重建。
 PPTX→HTML 中的 `[Picture N: image content not extracted]` 是固定缺失标记，不是图片。
+DOCX→HTML 可显式使用 `--include-merged-cells` 保留受支持的正文表格跨度。调用 `verify` 时传入相同选项以核对生成文件的字节。[合并单元格 HTML 合同](docx-extraction.md#html-显式合并单元格子集)
 
 `extract-image` 容易误读：它把 PPTX/DOCX 包内**已嵌入**的图片原始字节导出为文件，报告
 `fidelity=original_embedded_bytes_structure_only`、`image_decoded=false`、`ocr_performed=false`，
