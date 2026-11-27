@@ -56,6 +56,8 @@ fileforge --root C:\docs --json render demo.pptx --backend deckcraft `
 
 `reformat` 可把旧版 Office 升级成对应 OOXML，或在 DOCX、Markdown、HTML 和 TXT 间走明确的转换路线。文本型 PDF → DOCX 仅重建存储文字。 [格式转换](docs/integration-contract.md#office-格式转换)
 
+按需启用 Rust Word/PPTX 排版和静态 HTML → Word。Linux 可独立安装 ONLYOFFICE x2t 处理旧 Office 升级。 [桌面组件与构建方式](docs/desktop-office-runtime.md)
+
 <a id="架构边界"></a>
 
 ## 二、架构边界

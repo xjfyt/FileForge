@@ -43,6 +43,9 @@ pub(super) struct PreflightArgs {
     /// Absolute path to pandoc.
     #[arg(long)]
     pandoc_exe: Option<PathBuf>,
+    /// Absolute path to an independently installed Linux x2t executable.
+    #[arg(long)]
+    x2t_exe: Option<PathBuf>,
     /// Absolute directory containing pdfinfo and, for page images, pdftoppm.
     #[arg(long)]
     poppler_bin: Option<PathBuf>,
@@ -89,6 +92,12 @@ const PANDOC: Tool = Tool {
     executable: "pandoc",
     version_prefix: "pandoc",
     version_flag: "--version",
+};
+const X2T: Tool = Tool {
+    name: "onlyoffice",
+    executable: "x2t",
+    version_prefix: "",
+    version_flag: "",
 };
 const PDFINFO: Tool = Tool {
     name: "pdfinfo",
@@ -315,6 +324,9 @@ fn check(
     };
     let (version_status, detected_version) = match (scratch, candidate.as_ref()) {
         (None, _) => ("not_requested", None),
+        (Some(_), Some(_)) if path_status == "found" && tool.name == X2T.name => {
+            ("not_supported", None)
+        }
         (Some(scratch), Some(candidate)) if path_status == "found" => {
             match probe_version(tool, &candidate.path, scratch, deadline) {
                 Ok(version) => ("verified", Some(version)),
@@ -334,7 +346,10 @@ fn check(
         version_status,
         detected_version,
         package_version: None,
-        ready: path_status == "found" && (scratch.is_none() || version_status == "verified"),
+        ready: path_status == "found"
+            && (scratch.is_none()
+                || version_status == "verified"
+                || version_status == "not_supported"),
     }
 }
 
@@ -367,8 +382,17 @@ fn route_catalog(engines: &[Engine], from: Option<&str>, to: Option<&str>) -> Ve
     };
     let render = super::render::capabilities();
     let render_supported = render["available"].as_bool().unwrap_or(false);
-    for backend in render["backends"].as_array().into_iter().flatten() {
+    for backend in ["backends", "native_office"]
+        .into_iter()
+        .flat_map(|key| render[key].as_array().into_iter().flatten())
+    {
         let name = backend["name"].as_str().unwrap_or_default();
+        let native = backend["external_processes"] == false;
+        let supported = if native {
+            backend["available"] == true
+        } else {
+            render_supported
+        };
         for source in backend["from"]
             .as_array()
             .into_iter()
@@ -382,19 +406,21 @@ fn route_catalog(engines: &[Engine], from: Option<&str>, to: Option<&str>) -> Ve
                 .filter_map(Value::as_str)
             {
                 let mut required = Vec::new();
-                if name != "poppler" {
-                    required.push(name);
-                }
-                required.push(PDFINFO.name);
-                if target != "pdf" {
-                    required.push(PDFTOPPM.name);
+                if !native {
+                    if name != "poppler" {
+                        required.push(name);
+                    }
+                    required.push(PDFINFO.name);
+                    if target != "pdf" {
+                        required.push(PDFTOPPM.name);
+                    }
                 }
                 add(
                     "render",
                     name,
                     source,
                     target,
-                    render_supported,
+                    supported,
                     target != "pdf",
                     &required,
                 );
@@ -403,20 +429,28 @@ fn route_catalog(engines: &[Engine], from: Option<&str>, to: Option<&str>) -> Ve
     }
     let reformat = super::reformat::capabilities();
     let reformat_supported = reformat["available"].as_bool().unwrap_or(false);
-    for route in reformat["routes"].as_array().into_iter().flatten() {
+    for route in ["routes", "optional_routes"]
+        .into_iter()
+        .flat_map(|key| reformat[key].as_array().into_iter().flatten())
+    {
         if let (Some(backend), Some(source), Some(target)) = (
             route["backend"].as_str(),
             route["from"].as_str(),
             route["to"].as_str(),
         ) {
+            let required = [backend];
             add(
                 "reformat",
                 backend,
                 source,
                 target,
-                reformat_supported,
+                route["available"].as_bool().unwrap_or(reformat_supported),
                 false,
-                &[backend],
+                if route["external_processes"] == false {
+                    &[]
+                } else {
+                    &required
+                },
             );
         }
     }
@@ -526,6 +560,14 @@ pub(super) fn execute(args: &PreflightArgs) -> Result<Value, Error> {
         (
             PANDOC,
             choose(PANDOC, args.pandoc_exe.as_deref(), "FILEFORGE_PANDOC"),
+        ),
+        (
+            X2T,
+            if cfg!(target_os = "linux") {
+                configured(args.x2t_exe.as_deref(), "FILEFORGE_X2T")
+            } else {
+                None
+            },
         ),
         (PDFINFO, poppler_tool(PDFINFO)),
         (PDFTOPPM, poppler_tool(PDFTOPPM)),

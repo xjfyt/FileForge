@@ -1,4 +1,7 @@
 //! Editable-format conversions with explicitly selected local tools.
+#[cfg(feature = "html-word-native")]
+mod html_word;
+
 use clap::{Args, ValueEnum};
 use fileforge_core::{
     detect, pdf_text, plain_text, sha256_bytes, standard_office_package, Error, Format, Policy,
@@ -19,6 +22,9 @@ const MAX_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 enum Backend {
     Libreoffice,
     Pandoc,
+    Onlyoffice,
+    WordcraftNative,
+    HtmlNative,
 }
 
 impl Backend {
@@ -26,6 +32,9 @@ impl Backend {
         match self {
             Self::Libreoffice => "libreoffice",
             Self::Pandoc => "pandoc",
+            Self::Onlyoffice => "onlyoffice",
+            Self::WordcraftNative => "wordcraft-native",
+            Self::HtmlNative => "html-native",
         }
     }
 }
@@ -61,6 +70,7 @@ impl Source {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Target {
+    Doc,
     Docx,
     Xlsx,
     Pptx,
@@ -72,6 +82,7 @@ enum Target {
 impl Target {
     fn extension(self) -> &'static str {
         match self {
+            Self::Doc => "doc",
             Self::Docx => "docx",
             Self::Xlsx => "xlsx",
             Self::Pptx => "pptx",
@@ -88,9 +99,9 @@ pub(super) struct ReformatArgs {
     /// Select a local converter. No automatic fallback.
     #[arg(long, value_enum)]
     backend: Backend,
-    /// Absolute path to pandoc or soffice (soffice.com on Windows).
-    #[arg(long)]
-    engine_exe: PathBuf,
+    /// Absolute path to pandoc, soffice (soffice.com on Windows), or the optional Linux x2t.
+    #[arg(long, required_if_eq_any = [("backend", "pandoc"), ("backend", "libreoffice"), ("backend", "onlyoffice")])]
+    engine_exe: Option<PathBuf>,
     /// Explicit source format.
     #[arg(long, value_enum)]
     from: Source,
@@ -100,15 +111,21 @@ pub(super) struct ReformatArgs {
     /// Existing operator-controlled parent directory for the new job directory.
     #[arg(long)]
     output_dir: PathBuf,
-    /// Acknowledge that the converter runs with your OS permissions.
+    /// Require this SHA-256 for the staged source before conversion.
+    #[arg(long)]
+    expect_sha256: Option<String>,
+    /// Acknowledge that the local engine is not isolated from your OS permissions.
     #[arg(long)]
     trusted_input: bool,
-    /// Deadline in seconds for the external converter.
+    /// Deadline in seconds. A synchronous native stage can only check it on return.
     #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=600))]
     timeout_secs: u64,
 }
 
 enum Conversion {
+    X2t,
+    Wordcraft,
+    Html,
     Libreoffice {
         input_filter: &'static str,
         output_filter: &'static str,
@@ -120,8 +137,16 @@ enum Conversion {
 }
 
 fn conversion(backend: Backend, from: Source, to: Target) -> Option<Conversion> {
-    use Backend::{Libreoffice, Pandoc};
+    use Backend::{HtmlNative, Libreoffice, Onlyoffice, Pandoc, WordcraftNative};
     let (input_filter, output_filter) = match (backend, from, to) {
+        (Onlyoffice, Source::Doc, Target::Docx)
+        | (Onlyoffice, Source::Xls, Target::Xlsx)
+        | (Onlyoffice, Source::Ppt, Target::Pptx) => return Some(Conversion::X2t),
+        (WordcraftNative, Source::Doc, Target::Docx)
+        | (WordcraftNative, Source::Docx, Target::Doc | Target::Html) => {
+            return Some(Conversion::Wordcraft)
+        }
+        (HtmlNative, Source::Html, Target::Docx | Target::Doc) => return Some(Conversion::Html),
         (Libreoffice, Source::Doc, Target::Docx) => ("MS Word 97", "docx:Office Open XML Text"),
         (Libreoffice, Source::Rtf, Target::Docx) => {
             ("Rich Text Format", "docx:Office Open XML Text")
@@ -151,15 +176,36 @@ fn conversion(backend: Backend, from: Source, to: Target) -> Option<Conversion> 
             input_format: input_filter,
             output_format: output_filter,
         },
+        Onlyoffice | WordcraftNative | HtmlNative => unreachable!("Handled without a filter above"),
     })
 }
 
 pub(super) fn capabilities() -> Value {
     let mut routes = Vec::new();
+    let mut optional_routes = Vec::new();
     for &backend in Backend::value_variants() {
         for &from in Source::value_variants() {
             for &to in Target::value_variants() {
-                if conversion(backend, from, to).is_some() {
+                if let Some(conversion) = conversion(backend, from, to) {
+                    if matches!(
+                        conversion,
+                        Conversion::X2t | Conversion::Wordcraft | Conversion::Html
+                    ) {
+                        optional_routes.push(json!({
+                            "backend": backend.name(),
+                            "from": from.extension(),
+                            "to": to.extension(),
+                            "available": match conversion {
+                                Conversion::X2t => cfg!(target_os = "linux"),
+                                Conversion::Wordcraft => cfg!(feature = "word-render-native"),
+                                Conversion::Html => cfg!(feature = "html-word-native"),
+                                _ => unreachable!(),
+                            },
+                            "external_processes": matches!(conversion, Conversion::X2t),
+                            "required_flag": "--trusted-input"
+                        }));
+                        continue;
+                    }
                     routes.push(json!({
                         "backend": backend.name(),
                         "from": from.extension(),
@@ -174,6 +220,8 @@ pub(super) fn capabilities() -> Value {
         "available": cfg!(any(unix, windows)),
         "command": "reformat",
         "routes": routes,
+        "optional_routes": optional_routes,
+        "expected_source_sha256_flag": "--expect-sha256",
         "required_flag": "--trusted-input",
         "external_processes": true,
         "process_lifetime": super::render::process_lifetime(),
@@ -233,6 +281,10 @@ fn validate_input(bytes: &[u8], format: Source) -> Result<(), Error> {
 
 fn validate_output(bytes: &[u8], format: Target) -> Result<(), Error> {
     let matches = match format {
+        Target::Doc => {
+            detect(bytes) == Format::Ole2
+                && super::render::legacy_format(bytes.to_vec())? == Some("doc")
+        }
         Target::Docx | Target::Xlsx | Target::Pptx => {
             detect(bytes) == Format::Zip
                 && standard_office_package(bytes)? == Some(format.extension())
@@ -307,6 +359,12 @@ fn configure(
     scratch: &Path,
 ) -> Result<(), Error> {
     match conversion {
+        Conversion::X2t => {
+            command.arg(input).arg(artifact);
+        }
+        Conversion::Wordcraft | Conversion::Html => {
+            unreachable!("Native export is not a subprocess")
+        }
         Conversion::Libreoffice {
             input_filter,
             output_filter,
@@ -341,6 +399,9 @@ fn configure(
 
 pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
     use super::render::{artifact_file, executable, publish, read_bounded, run_process};
+    if let Some(expected) = args.expect_sha256.as_deref() {
+        fileforge_core::validate_expected_sha256(expected)?;
+    }
     if !args.trusted_input {
         return Err(invalid(
             "reformat requires --trusted-input; converters run with your OS permissions",
@@ -358,7 +419,36 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
             3,
         )
     })?;
-    let program = executable(&args.engine_exe, "--engine-exe")?;
+    if matches!(route, Conversion::X2t) && !cfg!(target_os = "linux") {
+        return Err(failure(
+            "reformat_backend_unavailable",
+            "The optional ONLYOFFICE x2t backend supports Linux",
+            3,
+        ));
+    }
+    let native = matches!(route, Conversion::Wordcraft | Conversion::Html);
+    if matches!(route, Conversion::Wordcraft) && !cfg!(feature = "word-render-native") {
+        return Err(failure(
+            "reformat_backend_unavailable",
+            "WordCraft requires a word-render-native build",
+            3,
+        ));
+    }
+    if matches!(route, Conversion::Html) && !cfg!(feature = "html-word-native") {
+        return Err(failure(
+            "reformat_backend_unavailable",
+            "Native HTML requires a html-word-native build",
+            3,
+        ));
+    }
+    let program = match (native, args.engine_exe.as_deref()) {
+        (true, None) => None,
+        (true, Some(_)) => {
+            return Err(invalid("Native Word conversion does not take --engine-exe"))
+        }
+        (false, Some(path)) => Some(executable(path, "--engine-exe")?),
+        (false, None) => return Err(invalid("External conversion requires --engine-exe")),
+    };
     let root = std::path::absolute(&args.output_dir).map_err(io_error)?;
     if !root.is_dir() || root.to_str().is_none() || args.input.to_str().is_none() {
         return Err(invalid(
@@ -368,46 +458,111 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
 
     let started = Instant::now();
     let deadline = started + Duration::from_secs(args.timeout_secs);
-    let scratch = tempfile::Builder::new()
-        .prefix("fileforge-reformat-work-")
-        .tempdir_in(std::path::absolute(std::env::temp_dir()).map_err(io_error)?)
-        .map_err(io_error)?;
-    let input = scratch
-        .path()
-        .join("input")
-        .with_extension(args.from.extension());
-    let bytes = read_bounded(policy.open(&args.input)?, max_bytes.min(MAX_INPUT_BYTES))?;
-    validate_input(&bytes, args.from)?;
-    let input_sha256 = sha256_bytes(&bytes);
-    let artifact = input.with_extension(args.to.extension());
-    let (engine_input, pdf_page_count) = if args.from == Source::Txt {
-        let text = valid_text(&bytes).expect("source text already validated");
-        (stage_literal_markdown(scratch.path(), text)?, None)
+    #[cfg(feature = "html-word-native")]
+    let max_bytes = if matches!(route, Conversion::Html) {
+        max_bytes.min(html_word::INPUT_LIMIT as u64)
     } else {
-        fs::write(&input, bytes).map_err(io_error)?;
-        if args.from == Source::Pdf {
-            let (bridge, count) = stage_pdf_as_markdown(scratch.path())?;
-            (bridge, Some(count))
-        } else {
-            (input, None)
-        }
+        max_bytes
     };
-    let mut command = Command::new(program);
-    configure(
-        &mut command,
-        route,
-        &engine_input,
-        &artifact,
-        scratch.path(),
-    )?;
-    run_process(
-        command,
-        args.backend.name(),
-        scratch.path(),
-        deadline,
-        Stdio::null(),
-    )?;
-    let bytes = read_bounded(artifact_file(&artifact)?, MAX_OUTPUT_BYTES)?;
+    let bytes = read_bounded(policy.open(&args.input)?, max_bytes.min(MAX_INPUT_BYTES))?;
+    let input_sha256 = sha256_bytes(&bytes);
+    if let Some(expected) = args.expect_sha256.as_deref() {
+        fileforge_core::check_expected_sha256(expected, &input_sha256)?;
+    }
+    validate_input(&bytes, args.from)?;
+    let (bytes, pdf_page_count) = if let Some(program) = program {
+        let scratch = tempfile::Builder::new()
+            .prefix("fileforge-reformat-work-")
+            .tempdir_in(std::path::absolute(std::env::temp_dir()).map_err(io_error)?)
+            .map_err(io_error)?;
+        let input = scratch
+            .path()
+            .join("input")
+            .with_extension(args.from.extension());
+        let artifact = input.with_extension(args.to.extension());
+        let (engine_input, page_count) = if args.from == Source::Txt {
+            let text = valid_text(&bytes).expect("source text already validated");
+            (stage_literal_markdown(scratch.path(), text)?, None)
+        } else {
+            fs::write(&input, bytes).map_err(io_error)?;
+            if args.from == Source::Pdf {
+                let (bridge, count) = stage_pdf_as_markdown(scratch.path())?;
+                (bridge, Some(count))
+            } else {
+                (input, None)
+            }
+        };
+        let mut command = Command::new(&program);
+        if matches!(route, Conversion::X2t) {
+            command
+                .env_clear()
+                .env("HOME", scratch.path())
+                .env("TMPDIR", scratch.path())
+                .env(
+                    "LD_LIBRARY_PATH",
+                    program.parent().expect("validated absolute executable"),
+                );
+        }
+        configure(
+            &mut command,
+            route,
+            &engine_input,
+            &artifact,
+            scratch.path(),
+        )?;
+        run_process(
+            command,
+            args.backend.name(),
+            scratch.path(),
+            deadline,
+            Stdio::null(),
+        )?;
+        (
+            read_bounded(artifact_file(&artifact)?, MAX_OUTPUT_BYTES)?,
+            page_count,
+        )
+    } else {
+        #[cfg(any(feature = "word-render-native", feature = "html-word-native"))]
+        {
+            check_native_deadline(deadline)?;
+            let result = match route {
+                #[cfg(feature = "word-render-native")]
+                Conversion::Wordcraft => super::render::native_office::word_export(
+                    &bytes,
+                    args.from.extension(),
+                    args.to.extension(),
+                )
+                .map_err(|err| failure("native_word_conversion_failed", err.to_string(), 3))?,
+                #[cfg(feature = "html-word-native")]
+                Conversion::Html => {
+                    let docx = html_word::editable_docx(
+                        valid_text(&bytes).expect("source text already validated"),
+                    )
+                    .map_err(|message| failure("native_html_conversion_failed", message, 3))?;
+                    check_native_deadline(deadline)?;
+                    if args.to == Target::Doc {
+                        binary_word(&docx).map_err(|err| {
+                            failure("native_word_conversion_failed", err.to_string(), 3)
+                        })?
+                    } else {
+                        docx
+                    }
+                }
+                _ => unreachable!("disabled native backend accepted above"),
+            };
+            check_native_deadline(deadline)?;
+            if result.len() as u64 > MAX_OUTPUT_BYTES {
+                return Err(failure(
+                    "reformat_output_limit",
+                    "Word output exceeds the artifact byte limit",
+                    2,
+                ));
+            }
+            (result, None)
+        }
+        #[cfg(not(any(feature = "word-render-native", feature = "html-word-native")))]
+        unreachable!("disabled native backend accepted above")
+    };
     validate_output(&bytes, args.to)?;
 
     let output = tempfile::Builder::new()
@@ -421,11 +576,21 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         None,
         None,
     )?;
-    let notices = vec![
+    let mut notices = vec![
         json!({"code": "reformat_fidelity_unverified", "message": "Format was checked. Content, appearance, formulas and embedded resources depend on the converter and are not compared with the source."}),
-        json!({"code": "reformat_trusted_input", "message": "The external converter runs without FileForge filesystem or network isolation."}),
     ];
+    if native {
+        notices.push(json!({"code": "native_reformat_deadline", "message": "Native conversion checks the deadline before and after each synchronous stage."}));
+    } else {
+        notices.push(json!({"code": "reformat_trusted_input", "message": "The external converter runs without FileForge filesystem or network isolation."}));
+    }
     let mut warnings = Vec::new();
+    if native && args.to == Target::Html {
+        warnings.push(json!({
+            "code": "wordcraft_html_untrusted",
+            "message": "Generated HTML may contain links and other source-derived content. Treat it as untrusted when displaying it."
+        }));
+    }
     if args.backend == Backend::Pandoc {
         warnings.push(json!({
             "code": "pandoc_resources_not_staged",
@@ -469,6 +634,20 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
     fs::rename(&pending, output.path().join("manifest.json")).map_err(io_error)?;
     let _ = output.keep();
     Ok(report)
+}
+
+#[cfg(any(feature = "word-render-native", feature = "html-word-native"))]
+fn check_native_deadline(deadline: Instant) -> Result<(), Error> {
+    if Instant::now() >= deadline {
+        return Err(failure("reformat_timeout", "Reformat deadline exceeded", 1));
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "word-render-native", feature = "html-word-native"))]
+pub(super) fn binary_word(docx: &[u8]) -> io::Result<Vec<u8>> {
+    let document = craft_docx::read(docx).map_err(io::Error::other)?;
+    craft_doc_binary::write(&document).map_err(io::Error::other)
 }
 
 #[cfg(test)]

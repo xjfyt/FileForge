@@ -19,3 +19,8 @@ uuid = { version = "1", features = ["v4"] }
 [profile.release-small]
 inherits = "release"
 strip = "symbols"
+
+[patch.crates-io]
+# The same PDF and fallback font implementations used by the FileConvert renderers.
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "63196e66f3033a6623eb629af95a104d26986725" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }

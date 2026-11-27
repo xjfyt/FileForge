@@ -1,0 +1,151 @@
+#![cfg(any(feature = "html-word-native", feature = "pptx-render-native"))]
+
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+fn run(root: &Path, args: &[&str]) -> (bool, Value) {
+    let output = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .args(["--json", "--root"])
+        .arg(root)
+        .args(args)
+        .arg("--output-dir")
+        .arg(root)
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "Missing JSON report: {err}, stderr: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (output.status.success(), report)
+}
+
+fn published(report: &Value, index: usize) -> Vec<u8> {
+    let file = &report["outputs"][index];
+    let bytes = fs::read(file["path"].as_str().unwrap()).unwrap();
+    assert_eq!(file["sha256"], fileforge_core::sha256_bytes(&bytes));
+    bytes
+}
+
+#[cfg(feature = "html-word-native")]
+#[test]
+fn exports_editable_html_and_rejects_active_documents() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = "<p>测试 <span style='font-family:Arial;color:#ff0000;text-decoration:underline'>Styled</span></p><ol><li>List entry</li></ol>";
+    fs::write(root.join("meeting.html"), source).unwrap();
+    let args = [
+        "reformat",
+        "meeting.html",
+        "--backend",
+        "html-native",
+        "--from",
+        "html",
+        "--trusted-input",
+        "--to",
+    ];
+    let mut docx_args = args.to_vec();
+    docx_args.push("docx");
+    let (ok, docx) = run(root, &docx_args);
+    assert!(ok, "{docx}");
+    let bytes = published(&docx, 0);
+    let mut package = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut package.by_name("word/document.xml").unwrap(), &mut xml)
+        .unwrap();
+    for marker in [
+        "测试",
+        "Styled",
+        "List entry",
+        "FF0000",
+        "<w:numPr>",
+        "<w:u",
+    ] {
+        assert!(xml.contains(marker), "missing {marker}");
+    }
+
+    let mut doc_args = args.to_vec();
+    doc_args.push("doc");
+    let (ok, doc) = run(root, &doc_args);
+    assert!(ok, "{doc}");
+    assert!(published(&doc, 0).starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"));
+
+    #[cfg(feature = "word-render-native")]
+    {
+        let (ok, pdf) = run(
+            root,
+            &[
+                "render",
+                docx["outputs"][0]["path"].as_str().unwrap(),
+                "--backend",
+                "wordcraft-native",
+                "--to",
+                "pdf",
+                "--trusted-input",
+            ],
+        );
+        assert!(ok, "{pdf}");
+        assert_eq!(pdf["page_count"], 1);
+        assert!(published(&pdf, 0).starts_with(b"%PDF-"));
+    }
+
+    let hash = fileforge_core::sha256_bytes(source.as_bytes());
+    fs::write(
+        root.join("meeting.html"),
+        "<script>ignored()</script><p>Test</p>",
+    )
+    .unwrap();
+    let mut expected = docx_args.clone();
+    expected.extend(["--expect-sha256", &hash]);
+    let (ok, mismatch) = run(root, &expected);
+    assert!(!ok, "{mismatch}");
+    let (ok, active) = run(root, &docx_args);
+    assert!(!ok, "{active}");
+    assert!(
+        active.to_string().contains("native_html_conversion_failed"),
+        "{active}"
+    );
+}
+
+#[cfg(feature = "pptx-render-native")]
+#[test]
+fn selected_visible_presentation_page_matches_whole_render() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("deck.pptx"),
+        include_bytes!("fixtures/native-office-visible-slides.pptx"),
+    )
+    .unwrap();
+    let all_args = [
+        "render",
+        "deck.pptx",
+        "--backend",
+        "deckcraft-native",
+        "--trusted-input",
+        "--max-side",
+        "128",
+    ];
+    let (ok, all) = run(root, &all_args);
+    assert!(ok, "{all}");
+    assert_eq!(all["pages_selected"], serde_json::json!([1, 2]));
+    assert_eq!(
+        all["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|warning| { warning["code"] == "deckcraft_pdf_hidden_slides_omitted" })
+            .unwrap()["count"],
+        1
+    );
+    let mut selected_args = all_args.to_vec();
+    selected_args.extend(["--pages", "2"]);
+    let (ok, selected) = run(root, &selected_args);
+    assert!(ok, "{selected}");
+    assert_eq!(selected["page_count"], 2);
+    assert_eq!(selected["pages_selected"], serde_json::json!([2]));
+    assert_eq!(selected["outputs"][0]["source_page"], 2);
+    assert_ne!(all["outputs"][0]["sha256"], all["outputs"][1]["sha256"]);
+    assert_eq!(published(&all, 1), published(&selected, 0));
+}

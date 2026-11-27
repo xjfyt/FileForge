@@ -1,5 +1,7 @@
 //! Explicit, operator-managed local rendering. This is not a sandbox.
 pub(super) mod batch;
+#[cfg(any(feature = "word-render-native", feature = "pptx-render-native"))]
+pub(super) mod native_office;
 #[cfg(feature = "pdf-render-native")]
 mod native_pdf;
 
@@ -42,6 +44,8 @@ const DEFAULT_OFFICE_TIMEOUT_SECS: u64 = 120;
 enum Backend {
     Wordcraft,
     Deckcraft,
+    WordcraftNative,
+    DeckcraftNative,
     Libreoffice,
     Poppler,
     Hayro,
@@ -52,10 +56,16 @@ impl Backend {
         match self {
             Self::Wordcraft => "wordcraft",
             Self::Deckcraft => "deckcraft",
+            Self::WordcraftNative => "wordcraft-native",
+            Self::DeckcraftNative => "deckcraft-native",
             Self::Libreoffice => "libreoffice",
             Self::Poppler => "poppler",
             Self::Hayro => "hayro",
         }
+    }
+
+    fn is_native_office(self) -> bool {
+        matches!(self, Self::WordcraftNative | Self::DeckcraftNative)
     }
 }
 
@@ -84,7 +94,7 @@ enum OfficeRasterizer {
 #[derive(Args)]
 pub(super) struct RenderArgs {
     input: PathBuf,
-    /// Select a backend explicitly. Hayro requires a pdf-render-native build.
+    /// Select a backend explicitly. Native backends require their named build features.
     #[arg(long, value_enum)]
     backend: Backend,
     /// Absolute path to wordcraft-cli, deckcraft-cli or soffice (soffice.com on Windows).
@@ -224,6 +234,10 @@ pub(super) fn capabilities() -> Value {
                 "requires_poppler": false
             }
         },
+        "native_office": [
+            {"name": "wordcraft-native", "feature": "word-render-native", "available": cfg!(feature = "word-render-native"), "from": ["doc", "docx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input"},
+            {"name": "deckcraft-native", "feature": "pptx-render-native", "available": cfg!(feature = "pptx-render-native"), "from": ["pptx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input"}
+        ],
         "dependency_probe_performed": false,
         "mcp_available": false,
         "consumer_guidance": "Use render with explicit, trusted local executables. Page numbers refer to the exported PDF.",
@@ -1086,7 +1100,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     }
     if args.backend != Backend::Hayro && !args.trusted_input {
         return Err(invalid(
-            "render requires --trusted-input; external processes run with your OS permissions",
+            "Office and Poppler rendering require --trusted-input",
         ));
     }
     if args.wordcraft_strict && args.backend != Backend::Wordcraft {
@@ -1099,8 +1113,29 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         return Err(invalid("--whole-sheet requires --backend libreoffice"));
     }
     args.limits.validate(args.to)?;
-    let office_hayro = args.rasterizer.is_some();
-    if office_hayro {
+    let native_office = args.backend.is_native_office();
+    let missing_feature = match args.backend {
+        Backend::WordcraftNative if !cfg!(feature = "word-render-native") => {
+            Some("word-render-native")
+        }
+        Backend::DeckcraftNative if !cfg!(feature = "pptx-render-native") => {
+            Some("pptx-render-native")
+        }
+        _ => None,
+    };
+    if let Some(feature) = missing_feature {
+        return Err(error(
+            "render_backend_unavailable",
+            format!("{} requires the {feature} feature", args.backend.name()),
+            3,
+        ));
+    }
+    if native_office && (args.office_exe.is_some() || args.poppler_bin.is_some()) {
+        return Err(invalid(
+            "Native Office rendering does not take external executable options",
+        ));
+    }
+    if args.rasterizer.is_some() {
         if args.backend != Backend::Libreoffice
             || args.to == Target::Pdf
             || args.poppler_bin.is_some()
@@ -1116,6 +1151,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
             3,
         ));
     }
+    let office_hayro = native_office || args.rasterizer.is_some();
     if args.backend == Backend::Hayro {
         if args.to == Target::Pdf || args.office_exe.is_some() || args.poppler_bin.is_some() {
             return Err(invalid(
@@ -1138,6 +1174,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     }
     let office = match (args.backend, args.office_exe.as_deref()) {
         (Backend::Poppler, None) => None,
+        (Backend::WordcraftNative | Backend::DeckcraftNative, None) => None,
         (Backend::Poppler, Some(_)) => return Err(invalid("Poppler does not take --office-exe")),
         (_, Some(path)) => Some(executable(path, "--office-exe")?),
         (_, None) => return Err(invalid("Office rendering requires --office-exe")),
@@ -1206,8 +1243,8 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         return Err(invalid("--whole-sheet requires XLS, XLSX or ODS input"));
     }
     match (args.backend, format) {
-        (Backend::Wordcraft, "doc" | "docx")
-        | (Backend::Deckcraft, "pptx")
+        (Backend::Wordcraft | Backend::WordcraftNative, "doc" | "docx")
+        | (Backend::Deckcraft | Backend::DeckcraftNative, "pptx")
         | (
             Backend::Libreoffice,
             "doc" | "docx" | "ppt" | "pptx" | "xls" | "xlsx" | "odt" | "odp" | "ods" | "rtf",
@@ -1243,8 +1280,11 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
             Backend::Deckcraft => {
                 command.arg("convert").arg(&input).arg(&pdf);
             }
-            Backend::Poppler | Backend::Hayro => {
-                unreachable!("PDF backend has no Office executable")
+            Backend::Poppler
+            | Backend::Hayro
+            | Backend::WordcraftNative
+            | Backend::DeckcraftNative => {
+                unreachable!("This backend has no external Office executable")
             }
         }
         run_process(
@@ -1263,6 +1303,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     let jpeg_quality = args.limits.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
     let max_total_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
     let max_output_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
+    let mut warnings = Vec::new();
     let Rendered {
         count,
         pages,
@@ -1343,20 +1384,43 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     } else {
         #[cfg(feature = "pdf-render-native")]
         {
-            let bytes = read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?;
+            native_pdf::check_deadline(deadline)?;
+            let (bytes, page_selection) = match args.backend {
+                #[cfg(feature = "word-render-native")]
+                Backend::WordcraftNative => (
+                    native_office::word_export(
+                        &read_bounded(artifact_file(&input)?, input_cap)?,
+                        format,
+                        "pdf",
+                    )
+                    .map_err(|err| error("native_office_render_failed", err.to_string(), 3))?,
+                    None,
+                ),
+                #[cfg(feature = "pptx-render-native")]
+                Backend::DeckcraftNative => native_office::presentation_pdf(
+                    &read_bounded(artifact_file(&input)?, input_cap)?,
+                    &args,
+                    &mut warnings,
+                )?,
+                _ => (read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?, None),
+            };
+            if bytes.len() as u64 > MAX_PDF_BYTES {
+                return Err(limit("Generated PDF exceeds the staging byte budget"));
+            }
             if !bytes.starts_with(b"%PDF-") {
                 return Err(bad_artifact("Expected a PDF header"));
             }
-            native_pdf::render_pdf(bytes, &args, output.path(), deadline)?
+            native_pdf::render_pdf(bytes, &args, output.path(), deadline, page_selection)?
         }
         #[cfg(not(feature = "pdf-render-native"))]
         unreachable!("disabled Hayro backend accepted above")
     };
     let mut notices = vec![
         json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts. Page numbers refer to the exported PDF."}),
-        json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}),
     ];
-    let mut warnings = Vec::new();
+    if !native_office {
+        notices.push(json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}));
+    }
     if args.backend == Backend::Deckcraft {
         warnings.push(json!({"code": "deckcraft_pdf_hidden_slides_omitted", "message": "DeckCraft's PDF export can omit hidden slides; exported PDF page numbers may differ from source slide indices."}));
     }

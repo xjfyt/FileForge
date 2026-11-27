@@ -77,6 +77,34 @@ fn task_guide_has_exact_render_and_reformat_backend_routes() {
         documented("reformat", true),
         advertised(&caps["reformat"]["routes"], Some("backend"))
     );
+    let native_office = &caps["rendering"]["native_office"];
+    assert_eq!(
+        documented("native-office", true),
+        advertised(native_office, Some("name"))
+    );
+    assert_eq!(
+        native_office[0]["available"],
+        cfg!(feature = "word-render-native")
+    );
+    assert_eq!(
+        native_office[1]["available"],
+        cfg!(feature = "pptx-render-native")
+    );
+    let optional_reformats = &caps["reformat"]["optional_routes"];
+    assert_eq!(
+        documented("optional-reformat", true),
+        advertised(optional_reformats, Some("backend"))
+    );
+    for route in optional_reformats.as_array().unwrap() {
+        let (available, external) = match route["backend"].as_str().unwrap() {
+            "onlyoffice" => (cfg!(target_os = "linux"), true),
+            "wordcraft-native" => (cfg!(feature = "word-render-native"), false),
+            "html-native" => (cfg!(feature = "html-word-native"), false),
+            backend => panic!("Unexpected backend: {backend}"),
+        };
+        assert_eq!(route["available"], available);
+        assert_eq!(route["external_processes"], external);
+    }
     assert_eq!(
         caps["workflow_routing"]["document_page_images_or_pdf"],
         "render"

@@ -127,6 +127,32 @@ fn explicit_override_does_not_fall_back_to_environment_or_path() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn optional_x2t_reports_path_without_executing_a_version_probe() {
+    let scratch = tempfile::tempdir().unwrap();
+    let x2t = fake_executable(scratch.path(), "x2t");
+    let report = execute(
+        cli()
+            .args([
+                "--from",
+                "xls",
+                "--to",
+                "xlsx",
+                "--probe-versions",
+                "--x2t-exe",
+            ])
+            .arg(&x2t),
+    );
+    let onlyoffice = engine(&report, "onlyoffice");
+    assert_eq!(onlyoffice["source"], "explicit");
+    assert_eq!(onlyoffice["version_status"], "not_supported");
+    assert_eq!(
+        route(&report, "onlyoffice", "xlsx")["dependencies_ready"],
+        true
+    );
+}
+
+#[test]
 fn pdf_slice_requires_qpdf_and_pdfinfo_only() {
     let scratch = tempfile::tempdir().unwrap();
     fake_executable(scratch.path(), "pdfinfo");

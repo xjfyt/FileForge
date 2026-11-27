@@ -8,6 +8,8 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 
 2026-11-20 的本地接入在 MiWork 工作树增加显式 PDF 页图、DOCX 正文和 XLSX 静态命名范围分页。以上入口使用管理员配置的本地 FileForge。省略 `engine` 或 `backend` 时仍使用原有自动转换或默认读取。适配源码见 M14–M16。
 
+FileForge CLI 新增可选的 Rust Word/PPTX 排版、静态 HTML 到 Word、以及 Linux x2t 旧 Office 升级。它们可按能力报告显式选用，当前 MiWork 的 `MIWORK_FILEFORGE_EXE` 调用列表仍以实际宿主代码为准。x2t 应由宿主另行管理安装目录和进程权限。 [桌面 Office 转换组件](desktop-office-runtime.md)
+
 表中的「可承接」指同一类本地操作可用 FileForge 实现，仍需适配宿主的参数与回执。「部分」指仅覆盖明确列出的格式、输出或语义。「宿主」指产品权限、第三方服务或业务状态仍由 MiWork 负责。
 
 ## 转换、渲染与写入

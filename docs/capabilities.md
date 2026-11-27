@@ -1,6 +1,6 @@
 # FileForge 能力总览与调用指南
 
-这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-23。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
+这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-27。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
 
 **PPTX 可以整篇或选页导出 PNG/JPG，也可整篇导出 PDF；旧 PPT 也可以通过 LibreOffice 导出。入口是 `render`。** `convert --to png` 不受支持，不代表 FileForge 不能导图；`extract-image` 则导出文档内原有的图片，不能替代整页导图。
 
@@ -30,7 +30,7 @@
 | 可编辑 PPTX 选页 | `pptx-slice` | 按原幻灯片顺序发布新的 PPTX，保留所选页的版式部件，返回原页到产物的映射 |
 | 选页 PDF 产物 | `pdf-slice` | 用显式配置的 qpdf 和 `pdfinfo` 输出选页 PDF 及源页映射 |
 | 本机引擎预检 | `engine-preflight` | 返回路线、所需引擎、发现路径和可用状态，可显式探测可执行文件版本 |
-| 可编辑文档格式转换 | `reformat` | 明确配置 LibreOffice/Pandoc；下表 15 条路线 |
+| 可编辑文档格式转换 | `reformat` | LibreOffice/Pandoc，以及可选 Rust Word、静态 HTML 和 Linux x2t |
 | 文档内原图导出 | `extract-image` | 一次导出选中的原始 PNG/有限 baseline JPEG；DOCX 仅正文 inline 子集 |
 | 已有图片处理 | `image` | 可选 feature：PNG 操作及 PNG/JPEG/WebP 转码、缩放、裁剪、旋转/翻转等 |
 | 位图像素差、主色与测量裁剪 | `image pixel-diff` / `image dominant-colors` / `image measure-crop` | 可选 `image-processing`。PNG/JPEG/WebP/BMP/GIF 首帧有界像素测量，返回输入摘要，可发布 PNG 热图或裁剪。见[图像测量合同](image-measurement.md) |
@@ -94,6 +94,16 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。批量入口 `batch-render --backend hayro` 由 `capabilities.batch_render.native_pdf.available` 发现。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
 
+以下 Rust Office 排版路线由 `capabilities.rendering.native_office` 列出，按需编译。PNG/JPG 共用进程内 Hayro。
+
+<!-- capability-table: native-office -->
+| 后端 | 输入 | 目标 | Cargo feature |
+| --- | --- | --- | --- |
+| wordcraft-native | doc, docx | png, jpg, pdf | word-render-native |
+| deckcraft-native | pptx | png, jpg, pdf | pptx-render-native |
+
+DeckCraft 页图仅排版选中的可见页，页码与整篇打印 PDF 一致。选择版本、环境和运行时分发见 [桌面 Office 转换组件](desktop-office-runtime.md)。
+
 运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
 
 ```sh
@@ -143,6 +153,20 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 | pandoc | pdf | docx |
 
 上表共 15 条路线，使用 `reformat --backend … --engine-exe … --from … --to … --trusted-input --output-dir …`，不支持表外组合或自动回退。LibreOffice 路线不要求 Poppler；Pandoc 路线不要求 LibreOffice。PDF → DOCX 只桥接可完整解码的存储文本，不恢复原版式、表格或图片，遇到扫描页、未知字形或无法写入 Word XML 的文本会拒绝。
+
+以下可选路线由 `capabilities.reformat.optional_routes` 发现。每项的 `available` 表示当前构建和平台支持。
+
+<!-- capability-table: optional-reformat -->
+| 后端 | 输入 | 目标 | 启用条件 |
+| --- | --- | --- | --- |
+| wordcraft-native | doc | docx | word-render-native |
+| wordcraft-native | docx | doc, html | word-render-native |
+| html-native | html | docx, doc | html-word-native |
+| onlyoffice | doc | docx | Linux，显式 x2t 路径 |
+| onlyoffice | xls | xlsx | Linux，显式 x2t 路径 |
+| onlyoffice | ppt | pptx | Linux，显式 x2t 路径 |
+
+`reformat --expect-sha256` 可在转换前核验源快照。Rust 路线只需 FileForge。x2t 由独立目录提供，是否找到由 `engine-preflight` 单独报告。 [桌面 Office 转换组件](desktop-office-runtime.md)
 
 PPTX → 可编辑选页是独立命令 `pptx-slice`，可用 `--slides 1,3-5 --output-dir /absolute/output`。它保留所选页及关联的主题、布局、备注和已引用媒体，返回 `slide_map` 并报告省略项。
 

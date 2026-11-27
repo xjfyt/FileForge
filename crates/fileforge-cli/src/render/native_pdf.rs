@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use std::{path::Path, sync::Arc};
 
-fn check_deadline(deadline: Instant) -> Result<(), Error> {
+pub(super) fn check_deadline(deadline: Instant) -> Result<(), Error> {
     if Instant::now() >= deadline {
         return Err(error(
             "render_timeout",
@@ -73,7 +73,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         artifacts,
         total_pixels,
         total_output_bytes,
-    } = render_pdf(bytes, &args, output.path(), deadline)?;
+    } = render_pdf(bytes, &args, output.path(), deadline, None)?;
     let max_side = args.limits.max_side.unwrap_or(DEFAULT_SIDE);
     let quality = args.limits.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
     let max_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
@@ -117,14 +117,21 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     Ok(report)
 }
 
+pub(super) struct PageSelection {
+    pub count: u32,
+    pub pages: Vec<u32>,
+}
+
 pub(super) fn render_pdf(
     bytes: Vec<u8>,
     args: &RenderArgs,
     output: &Path,
     deadline: Instant,
+    selection: Option<PageSelection>,
 ) -> Result<Rendered, Error> {
     check_deadline(deadline)?;
-    let pdf = Pdf::new(Arc::new(bytes)).map_err(|_| {
+    let snapshot = Arc::new(bytes);
+    let pdf = Pdf::new(snapshot.clone()).map_err(|_| {
         error(
             "native_pdf_parse_failed",
             "Hayro could not parse the PDF",
@@ -140,7 +147,31 @@ pub(super) fn render_pdf(
         return Err(limit("Source PDF exceeds its page count budget"));
     }
     let count = count as u32;
-    let pages = selected_pages(args.pages.as_deref(), count)?;
+    if args.to == Target::Pdf {
+        drop(pdf);
+        let bytes = snapshot.as_slice();
+        let cap = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
+        if bytes.len() as u64 > cap {
+            return Err(limit("PDF exceeds the output byte budget"));
+        }
+        return Ok(Rendered {
+            count,
+            pages: selected_pages(None, count)?,
+            artifacts: vec![publish(output, "document.pdf", bytes, None, None)?],
+            total_pixels: 0,
+            total_output_bytes: bytes.len() as u64,
+        });
+    }
+    let (count, pages, compact) = if let Some(selection) = selection {
+        if selection.pages.len() != count as usize {
+            return Err(bad_artifact(
+                "DeckCraft PDF page count differs from the selection",
+            ));
+        }
+        (selection.count, selection.pages, true)
+    } else {
+        (count, selected_pages(args.pages.as_deref(), count)?, false)
+    };
     let max_side = args.limits.max_side.unwrap_or(DEFAULT_SIDE);
     let quality = args.limits.jpeg_quality.unwrap_or(DEFAULT_JPEG_QUALITY);
     let max_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
@@ -158,7 +189,7 @@ pub(super) fn render_pdf(
         if index != 0 && index.is_multiple_of(NATIVE_CACHE_PAGES) {
             cache = RenderCache::new();
         }
-        let source_page = &pdf.pages()[(page - 1) as usize];
+        let source_page = &pdf.pages()[if compact { index } else { (page - 1) as usize }];
         let (width, height) = source_page.render_dimensions();
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return Err(bad_artifact("PDF page dimensions are invalid"));

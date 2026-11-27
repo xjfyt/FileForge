@@ -58,7 +58,16 @@
 | GIF / BMP | 可选 `image pixel-diff`、`image dominant-colors`、`image measure-crop`。GIF 用逻辑画布首帧并返回帧回执，`inspect` 可探测 GIF 签名 | 无 | 有界像素测量，热图及裁剪发布 PNG |
 | ZIP / GZIP | 有限容器或签名探测 | 无 | 无通用解包、压缩或格式转换 |
 
-存储内容读取不需要外部进程或网络；只有显式 `render` / `reformat` 调用配置的本地引擎。`document` 自动按内容路由，`extract` 显式指定格式；CSV/TSV 的行列不能由统一 document 自动推断。
+存储内容读取不需要外部进程或网络。`document` 自动按内容路由，`extract` 显式指定格式。CSV/TSV 的行列不能由统一 document 自动推断。
+
+| 可选组件 | 对应格式 |
+| --- | --- |
+| `word-render-native` | DOC/DOCX 打印与页图，DOC → DOCX，DOCX → DOC/HTML |
+| `pptx-render-native` | PPTX 打印、整篇或选页 PNG/JPG |
+| `html-word-native` | 静态 UTF-8 HTML → 可编辑 DOCX 或二进制 DOC |
+| Linux x2t 外部运行时 | DOC/PPT/XLS → 对应 OOXML |
+
+[桌面组件、输入子集和安装边界](desktop-office-runtime.md)
 
 [纯文本](plain-text.md) · [CSV/TSV](delimited-extraction.md) · [DOCX](docx-extraction.md) · [PPTX](pptx-extraction.md) · [XLSX](xlsx-extraction.md) · [PDF/旧 Office/ODF/RTF/EPUB](stored-text-extraction.md)
 

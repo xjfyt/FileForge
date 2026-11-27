@@ -112,7 +112,7 @@ PNG 的 `outputs[].source_page` 可映射到 MiWork 的 `renderedPageMap[].sourc
 
 ### Office 格式转换
 
-`reformat` 要求显式指定 `--backend`、`--engine-exe`、`--from`、`--to`、已有的 `--output-dir` 和 `--trusted-input`。
+`reformat` 要求显式指定 `--backend`、`--from`、`--to`、已有的 `--output-dir` 和 `--trusted-input`。外部后端另需绝对路径 `--engine-exe`。可传 `--expect-sha256` 在解析和转换之前核验实际输入字节。Rust Word、静态 HTML 和 Linux x2t 见 [桌面 Office 转换组件](desktop-office-runtime.md)。
 LibreOffice 执行 DOC/RTF → DOCX、XLS → XLSX 和 PPT → PPTX。
 Pandoc 执行 Markdown/HTML/TXT → DOCX、DOCX → Markdown/HTML/TXT、Markdown ↔ HTML、HTML → TXT、TXT → HTML，以及文本型 PDF → DOCX。
 后者把可完整解码的已存储文本作为惰性文本写入新文档，报告 `fidelity=stored_pdf_text_only_no_layout`。

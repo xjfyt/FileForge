@@ -14,6 +14,9 @@ image-processing = ["fileforge-core/image-processing"]
 native-webp = ["image-processing", "fileforge-core/native-webp"]
 mcp = ["dep:fileforge-mcp"]
 pdf-render-native = ["dep:hayro", "dep:image"]
+word-render-native = ["pdf-render-native", "dep:wordcraft-engine", "dep:craft-docx", "dep:craft-doc-binary"]
+pptx-render-native = ["pdf-render-native", "dep:deckcraft-pptx", "dep:deckcraft-format", "dep:deckcraft-pdf"]
+html-word-native = ["dep:base64", "dep:craft-docx", "dep:craft-doc-binary", "dep:image", "image/bmp", "dep:mermaid-rs-renderer", "dep:office_oxide", "dep:pdf_oxide", "dep:pulldown-latex", "dep:quick-xml", "dep:resvg", "dep:zip"]
 
 [dependencies]
 fileforge-mcp = { path = "../fileforge-mcp", optional = true }
@@ -25,6 +28,20 @@ tempfile = "3.14"
 png = "=0.18.1"
 hayro = { version = "=0.8.0", optional = true }
 image = { version = "=0.25.8", default-features = false, features = ["jpeg", "png"], optional = true }
+wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "5d658dc033f3139926839bffd6ae0eef558c210c", optional = true }
+craft-docx = { git = "https://github.com/storytold/craft-libs", rev = "93dac78c93a7f1fd66e2022edeb089233b1dc45a", optional = true }
+craft-doc-binary = { git = "https://github.com/storytold/craft-libs", rev = "93dac78c93a7f1fd66e2022edeb089233b1dc45a", optional = true }
+deckcraft-pptx = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
+deckcraft-format = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
+deckcraft-pdf = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
+base64 = { version = "=0.23.1", optional = true }
+mermaid-rs-renderer = { version = "=0.3.1", default-features = false, optional = true }
+office_oxide = { version = "=0.1.17", optional = true }
+pdf_oxide = { version = "=0.3.78", default-features = false, optional = true }
+pulldown-latex = { version = "=0.8.0", default-features = false, optional = true }
+quick-xml = { version = "=0.42.0", optional = true }
+resvg = { version = "=0.47.0", default-features = false, features = ["text"], optional = true }
+zip = { version = "9.8", default-features = false, features = ["deflate"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

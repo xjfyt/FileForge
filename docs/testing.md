@@ -23,6 +23,8 @@ python3 scripts/check_docs.py
 
 它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
 
+可选 Office 组件使用 `cargo test --locked -p fileforge-cli --features word-render-native,pptx-render-native,html-word-native --test native_office` 验证。HTML 写入的样式、列表、公式与 SVG 单测随同一 feature 运行。运行目录版 x2t 可用实际旧 DOC/XLS/PPT 对照测试，命令见 [桌面 Office 转换组件](desktop-office-runtime.md)。
+
 双仓适配可使用 [CLI v1 共享夹具与向量](../contracts/cli-consumer-v1/README.md)。`consumer_contract` 运行实际 CLI，检验可稳定消费的字段、退出码和原件/产物约束。Linux 发布专项使用支持原子发布的文件系统。最低系统验收设置 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1`，避免将平台不支持误判为通过。
 
 `cargo test --locked -p fileforge-cli --features image-processing --test image_measurement` 验证位图测量。BMP/GIF 用合成输入校验首帧合成色、来源摘要、尺寸拒绝及裁剪产物像素。默认构建只检查能力发现，图片 feature CI 同时运行启用构建。
