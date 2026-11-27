@@ -11,6 +11,11 @@ from gitlab_registry import GitLab
 
 
 class PipelineTests(unittest.TestCase):
+    def test_full_distribution_keeps_the_desktop_feature_set(self):
+        self.assertEqual(build.package_licenses.feature_args(build.FLAVOR), (
+            '--features', 'fileforge-cli/native-webp,fileforge-cli/mcp,fileforge-cli/pdf-render-native',
+        ))
+
     def test_tags(self):
         for tag in ('v1.2.3', '1.2.3-beta.4', 'v0.0.1-alpha.0'):
             self.assertIsNotNone(build.VERSION_TAG.fullmatch(tag))

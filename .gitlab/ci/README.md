@@ -6,8 +6,10 @@ MiWork 的四段版本及 GE 后缀不进入此流水线。发新版本时先更
 Cargo.toml 和 Cargo.lock，再推送标签。
 
 默认 `CORE_BUILD_TARGET=all` 构建六个目标，每个目标一份
-`fileforge-<版本>-<平台>-<signed|unsigned>.zip`。ZIP 包含全功能 CLI、
-README 和原始许可材料。外部渲染引擎仍按 FileForge 的能力说明单独配置。
+`fileforge-<版本>-<平台>-<signed|unsigned>.zip`。ZIP 包含桌面 CLI、
+README 和原始许可材料。发行构建和许可收集共用 `native-webp`、`mcp`、
+`pdf-render-native` 功能集合。Rust Word、PPTX 和富文本写入组件按需另编译，
+外部渲染引擎单独配置。 [桌面 Office 组件](../../docs/desktop-office-runtime.md)
 
 | 平台 | 构建与验证环境 |
 | --- | --- |

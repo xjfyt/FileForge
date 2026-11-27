@@ -22,6 +22,16 @@ TARGETS = {
     'x86_64-apple-darwin', 'aarch64-apple-darwin',
     'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
 }
+FLAVOR_FEATURES = {
+    'default': (),
+    'mcp': ('fileforge-cli/mcp',),
+    'full': ('fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pdf-render-native'),
+}
+
+
+def feature_args(flavor: str) -> tuple[str, ...]:
+    features = FLAVOR_FEATURES[flavor]
+    return ('--features', ','.join(features)) if features else ()
 
 
 def sha(data: bytes) -> str:
@@ -84,10 +94,7 @@ def collect(target: str, flavor: str, output: Path) -> list[str]:
     reviewed = {(p['name'], p['version']): p for p in inventory['packages']}
     args = ['cargo', 'metadata', '--locked', '--offline', '--format-version', '1',
             '--filter-platform', target]
-    if flavor == 'mcp':
-        args += ['--features', 'fileforge-cli/mcp']
-    if flavor == 'full':
-        args += ['--all-features']
+    args.extend(feature_args(flavor))
     metadata = json.loads(run(*args))
     resolved = {node['id'] for node in metadata['resolve']['nodes']}
     packages = sorted((p for p in metadata['packages'] if p['id'] in resolved),

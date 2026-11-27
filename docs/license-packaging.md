@@ -59,8 +59,9 @@ There is deliberately no `--ignore-errors`, `--force`, or implicit approval mode
 The collector:
 
 1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
-   `fileforge-cli/mcp` for the MCP flavor or `--all-features` for the GitLab full
-   flavor. It collects the target-filtered
+   `fileforge-cli/mcp` for the MCP flavor. The GitLab full flavor uses the same
+   explicit desktop feature list as its build (`native-webp`, `mcp`, and
+   `pdf-render-native`). It collects the target-filtered
    workspace graph conservatively, including build/test dependencies. Thus the
    default notice bundle also contains MCP notices; this is intentional
    over-inclusion, not a claim that every listed crate is linked into the CLI.
