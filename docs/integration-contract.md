@@ -112,7 +112,7 @@ PNG 的 `outputs[].source_page` 可映射到 MiWork 的 `renderedPageMap[].sourc
 
 ### Office 格式转换
 
-`reformat` 要求显式指定 `--backend`、`--from`、`--to`、已有的 `--output-dir` 和 `--trusted-input`。外部后端另需绝对路径 `--engine-exe`。可传 `--expect-sha256` 在解析和转换之前核验实际输入字节。Rust Word、静态 HTML 和 Linux x2t 见 [桌面 Office 转换组件](desktop-office-runtime.md)。
+`reformat` 要求指定 `--from`、`--to` 和已有的 `--output-dir`，默认使用 FileForge 内置的文档转换。可用 `--backend` 选择其他转换器。外部后端另需 `--trusted-input` 和绝对路径 `--engine-exe`。Rust Word、静态 HTML 后端也要求 `--trusted-input`。可传 `--expect-sha256` 在解析和转换之前核验实际输入字节。 [桌面 Office 转换组件](desktop-office-runtime.md)
 LibreOffice 执行 DOC/RTF → DOCX、XLS → XLSX 和 PPT → PPTX。
 Pandoc 执行 Markdown/HTML/TXT → DOCX、DOCX → Markdown/HTML/TXT、Markdown ↔ HTML、HTML → TXT、TXT → HTML，以及文本型 PDF → DOCX。
 后者把可完整解码的已存储文本作为惰性文本写入新文档，报告 `fidelity=stored_pdf_text_only_no_layout`。
@@ -123,6 +123,27 @@ Markdown/HTML/TXT 可先转 DOCX，再交给 `render` 出 PDF 或页图。这条
 fileforge --root /trusted/in --json reformat old.ppt --backend libreoffice \
   --engine-exe /tools/soffice --from ppt --to pptx --output-dir /trusted/out --trusted-input
 ```
+
+### 原生文档转换
+
+```sh
+fileforge --root /input --json reformat report.markdown \
+  --from md --to json --profile miwork-pandoc --output-dir /output
+```
+
+默认内置转换在 `capabilities.reformat.default_backend` 登记为 `native`，属性见 `native_document`，格式路线见 `capabilities.reformat.optional_routes` 中的 `backend: native`。FileForge 用显式 `--from` 解析已准入的字节，因此同类扩展名可直接使用。`fileforge` profile 把 TXT 输入视为字面文本、输出 TXT 为纯文字、输出 HTML 为独立文档。`miwork-pandoc` profile 将 TXT 输入按 Markdown、TXT 输出按旧 Markdown 表示处理，输出 HTML 片段。MD → JSON 的 `document.json` 采用 `[1,23,1,2]` API 版本，含 `meta` 和 `blocks`，用于消费方保留自己的 Word 样式。PDF → DOCX 延续完整存储文字层桥接约定。
+
+旧 RTF 使用转换器无法处理的已知代码页时，FileForge 可按原始字节解码正文，例如 CP936、CP950、CP932、CP949。若正文实际使用该代码页的非 ASCII 字节，输出只携带文字，回执标记 `stored_rtf_text_only_no_layout` 及 `reformat_native_rtf_stored_text_only`，格式及辅助故事没有重建。仅声明代码页而使用 Unicode 转义的正文继续走常规转换。遇未知代码页或不能完整解码的正文会拒绝发布。
+
+`missing_resources` 也使用主文档目录下归一化的相对路径，只记录受约束的文件打开返回不存在的资源。读取错误、权限拒绝及未能嵌入的其他资源不进入该列表。消费方可以用此字段从自己的授权文件系统暂存缺失资源并重新运行。
+
+`miwork-pandoc` 的 HTML 公式使用受管 Pandoc 3.10 默认的普通 HTML 表示，`fileforge` 独立文档使用 MathML。
+
+独立 HTML 指输出包含完整的 HTML 文档结构。DOCX → MD/HTML 可能保留 `media/…` 引用，本转换只交付一个文档产物。需要单独导出内嵌图片时可使用 [图片提取](#已存储内容和嵌入图像)。
+
+DOCX 读入时，普通正文前存在旧 VML 文本框的段落会报告 `reformat_native_vml_textbox_reading_order`。这类段落的文字可保留，原生阅读顺序可能与 Pandoc 3.10 不同。读取检查使用有界的主 XML 和命名空间校验。
+
+回执 `engine=native`，包含 `profile`、`input.sha256`、`output_format`、`outputs` 与作业目录的 `manifest.json`。主文档上限 64 MiB，输出上限 128 MiB。文本换行在解析前归一，摘要始终绑定输入原字节。资源读取使用与主文档同一受约束文件策略，基于主文档目录，最多 128 路径、路径名最多 4096 字节、每个资源 16 MiB、合计 64 MiB。`resource_reads` 列出成功读取的相对资源路径，使用 `/` 分隔，消费方可以根据宿主权限复核。资源超限、越权路径和写入过程中的网络获取请求在输出发布前失败。资源不存在或无法嵌入时可带 `reformat_native_resource_unavailable` 完成，由调用者查看 `warnings` 和 `losses`。HTML 可能包括源文档链接和标记，显示方式由宿主决定。可检查 `diagnostics` 了解转换器发出的其他结构化信息。原生转换检查阶段截止时间，宿主仍可结束整个 worker 进程以执行硬超时或取消。
 
 ### 可编辑 PPTX 选页
 
@@ -160,7 +181,7 @@ fileforge --root /input --json batch-render first.pdf second.pdf \
 
 ### Office 目录与正文定位
 
-`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`--include-defined-names` 显式返回定义名称及惰性表达式、作用域和隐藏标志，见 [XLSX 定义名称目录](xlsx-extraction.md#定义名称目录)。`extract --format xlsx --name` 可解析单一本地静态范围并返回原坐标的稀疏格。回执 `input.sha256` 与 `input.bytes_hashed` 绑定本次解码字节；传入 `--expect-sha256` 可在解析前拒绝原件版本变化。用 `--max-cells` 启用单页回执，续页使用 `workbook.selection.cell_page.next_offset` 和同一 `--expect-sha256`。每页仍验证整本工作簿。见 [名称选区合同](xlsx-extraction.md#按定义名称选取静态区域)。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
+`office-inventory --format xlsx` 从工作簿声明列出工作表名、顺序和可见性，不解码工作表内容。`--include-defined-names` 显式返回定义名称及惰性表达式、作用域和隐藏标志，见 [XLSX 定义名称目录](xlsx-extraction.md#定义名称目录)。`extract --format xlsx --name` 可解析单一本地静态范围并返回原坐标的稀疏格。回执 `input.sha256` 与 `input.bytes_hashed` 绑定本次解码字节；传入 `--expect-sha256` 可在解析前拒绝原件版本变化。用 `--max-cells` 启用单页回执，续页使用 `workbook.selection.cell_page.next_offset` 和同一 `--expect-sha256`。需要连续多页时加 `--cell-pages`，每批校验整本工作簿一次，使用 `workbook.selection.cell_pages` 中最后一项的 `next_offset` 续读。见 [名称选区合同](xlsx-extraction.md#按定义名称选取静态区域)。`office-inventory --format pptx` 读取演示关系顺序和每张幻灯片根节点的隐藏属性，不解析形状或生成正文。PPTX 要解压并核对所检查的幻灯片 XML 流。回执记录检查范围、读取字节和解码负载。用现有 `extract` 选表、选区域或选幻灯片读正文。DOCX 大纲和区块续读见 [DOCX 契约](docx-extraction.md)。
 
 FileForge 负责可独立运行的本地探测、解析、转换和渲染。扫描或混合 PDF 的 `document.pages_needing_ocr` 列出缺少可读文本层的页，宿主可以用 `render` 取得这些页的静态图像。
 OCR、模型推理、在线接口、账号鉴权和上传策略由宿主负责。 [MiWork 覆盖矩阵](miwork-coverage.md)

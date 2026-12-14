@@ -12,23 +12,24 @@ Third-party dependencies retain their own licenses and original notices. Private
 repository visibility does not remove those obligations or authorize binary
 distribution. Build/test success is likewise not distribution approval.
 
+FileForge's native document conversion links [Weavon source](https://github.com/weavon/weavon/tree/a75dcb810c87777066983946a435a89c170ea650) with an MIT or Apache-2.0 workspace license. Its source includes [upstream notices](https://github.com/weavon/weavon/blob/a75dcb810c87777066983946a435a89c170ea650/THIRD_PARTY_NOTICES.md) for imported code and embedded data. The standard FileForge build pins Rust 1.99.0 and the selected Weavon graph is included in the original-notice collector. Exact resolved source and runtime notices inform the pending redistribution review of embedded code, assets and native components. The shared `flate2` pin moves to 1.1.11, with its crate checksum updated and the existing reviewed notices verified byte-for-byte.
+
 ## Current status
 
-Binary archive publication is **blocked pending review**. Compiling and testing
-remain useful and can run before this gate. Do not call the generated notice
-bundle complete or distribution-ready, and do not use a “CI only” label to bypass
-the gate. Artifact access is still access to a copy of a binary.
+Pending review normally blocks binary archive publication. The protected initial
+release has the limited owner deferral below. The generated notice bundle records
+the verification and outstanding reviews. Compiling and testing can run before
+the distribution gate.
 
 `licenses/distribution-review.json` records the outstanding decisions:
 
-- The project mode is `private-no-project-license`. Binary distribution requires
-  separate, recorded owner approval; the committed approval is currently false.
-  This is not an outstanding request to choose an open-source license. Do not
-  invent a license, copyright owner, or permission from the repository name or
-  its private status.
+- The project mode is `private-no-project-license`. The owner has requested
+  distribution of the reviewed binaries within the scope below.
 - Source-embedded notices and other bundled code need a complete review. Named
-  license files alone are not proof of coverage. The inventory preserves 208 full archive notice files, 92 source-inline ranges and one pinned upstream license,
-  including the original queue/regex licenses and source attributions. The
+  license files alone are not proof of coverage. The December 1 inventory
+  records 463 archive notice references, 447 Git notice references, 183 source
+  excerpts and nine references to pinned upstream notices. Multiple packages
+  can refer to the same original notice. The
   [source notice review](third-party-notice-review.md) records verified additions,
   reproducible scanning and outstanding provenance/coverage limits. These
   additions do not complete the review or clear its blocker.
@@ -39,6 +40,49 @@ the gate. Artifact access is still access to a copy of a binary.
 These are review limits, not a claim that a dependency violates its license.
 No MiWork-specific licensing rule has been established. MiWork's platform
 baseline is separate from this notice-coverage work.
+
+### Owner binary distribution scope
+
+On 2026-12-01 the project owner requested a six-platform FileForge build and
+Nexora publication after correcting build and license issues. This records
+permission for the resulting FileForge CLI runtime assets for Windows, macOS
+and Linux, each on x64 and ARM64. The FileForge project's protected GitLab
+package workflow is the build and staging channel for those assets. The owner
+subsequently confirmed publication to Nexora on its own schedule, with the
+MiWork core release deferred. The separate source and native runtime reviews
+record third-party attribution and toolchain redistribution requirements.
+The FileForge source repository and workspace crates remain private.
+
+### Initial release review deferral
+
+On 2026-12-01 the owner instructed us to proceed with the initial Nexora release
+and take up remaining third-party notice issues separately. This defers the two
+recorded source and native runtime review entries for the six existing targets
+on the protected `v0.0.1` tag at its recorded source revision, normalized Cargo.lock
+digest and Rust compiler commit. The generated audit includes the exact deferred
+entries and this decision. Archive contents include the verified notices, and a
+missing or changed notice remains a packaging error. The current FileForge build
+uses a new locked graph and compiler, and its review entries remain pending.
+
+### FileForge 0.0.2 review deferral
+
+On 2026-12-07 the owner authorized publication of FileForge 0.0.2 for Windows,
+macOS and Linux on x64 and ARM64 after build and verification. The authorization
+defers the recorded review of embedded source and data, native runtimes and
+Rust 1.99.0 attribution for this release only. The outstanding items remain in
+the audit. Build, signing, notice integrity, package verification and installed
+runtime checks continue to apply.
+
+The policy binds this decision to the protected stable tag, the approved source
+revision, the normalized lockfile digest and the exact compiler revision.
+The tagged commit must be the immediate child of the approved revision and may
+change only the distribution review record. Candidate tags and later increases
+of the version cannot use this decision.
+
+Each runtime archive carries one executable and the accompanying README and
+notices. Conversion and MCP commands run from the executable. Windows uses a
+statically linked MSVC runtime, macOS targets 12.0, and Linux targets glibc 2.28.
+The CI runtime mode identifies where the executable was actually exercised.
 
 ## Reproducible collector
 
@@ -52,7 +96,8 @@ python scripts/package_licenses.py \
 
 The output directory must not already exist. A nonzero status prohibits publishing
 an archive; inspect `dist/licenses/license-audit.json` for blockers. GitLab validates
-a temporary ZIP in the packaging job and retains only reports while review is blocked.
+a temporary distribution archive in the packaging job and retains only reports while review is blocked.
+The protection status and exact release tag come from GitLab CI.
 A setup failure may occur before a report is written and also prohibits upload.
 There is deliberately no `--ignore-errors`, `--force`, or implicit approval mode.
 
@@ -61,17 +106,22 @@ The collector:
 1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
    `fileforge-cli/mcp` for the MCP flavor. The GitLab full flavor uses the same
    explicit desktop feature list as its build (`native-webp`, `mcp`, and
-   `pdf-render-native`). It collects the target-filtered
+   `pptx-render-native`, which enables native PDF rendering). Native document
+   conversion is compiled into the CLI and its dependencies are included by the
+   locked graph. The audit records the selected features and collects the target-filtered
    workspace graph conservatively, including build/test dependencies. Thus the
    default notice bundle also contains MCP notices; this is intentional
    over-inclusion, not a claim that every listed crate is linked into the CLI.
-2. Matches every resolved registry dependency against the committed inventory,
-   declared license, source, version and lockfile checksum. Unknown packages,
-   absent texts and changed metadata fail closed.
+2. Matches every resolved dependency on its name, version and complete Cargo
+   source. Separate Git revisions of the same crate remain separate records.
+   Unknown packages, absent texts and changed metadata fail closed.
 3. Hash-verifies the original `.crate` archive against Cargo.lock and copies
    reviewed notice bytes from that archive without extracting or executing code.
    It also verifies each notice's separately pinned SHA-256. Inline notices use
    pinned whole-source hashes plus explicitly reviewed line ranges.
+   For Git dependencies, it reads regular blobs from the immutable locked commit
+   through Git with replacement objects disabled, and checks their SHA-256. The
+   working tree is not read for these notices.
 4. Writes `THIRD-PARTY-NOTICES.txt`, retaining original license text, copyright
    lines, package/version, provenance and archive checksum. It preserves both
    Apache/MIT texts when supplied, the Unicode notice, nested spin license, and
@@ -83,7 +133,10 @@ The collector:
    it does not create a FileForge license or clear a review gate.
 5. Copies the installed Rust toolchain's `COPYRIGHT-library.html` and referenced
    `licenses/` directory, recording their hashes and `rustc -vV`. These inputs
-   are from the selected toolchain, not regenerated license approximations.
+   are from the selected toolchain. The collector also verifies the original
+   `compiler_builtins` and `libm` notices in `licenses/rust-runtime-inventory.json`
+   against the selected Rust commit, Git blob IDs and SHA-256, then copies them
+   to `rust/upstream/`. Update those pins together with the CI toolchain.
 6. Verifies that workspace crates carry no project license declaration and
    remain non-publishable. It checks the private-project policy and a separate
    recorded distribution approval, then applies all unresolved third-party and
@@ -93,12 +146,38 @@ The collector:
 All copied bytes are deterministic for the same lockfile, target, feature flavor,
 source archives, policy and toolchain. Archive timestamps/reproducible executable
 builds are outside this script's scope. Include the **whole output directory**,
-including Rust HTML/text files, in any later authorized archive. ZIP packaging
+including Rust HTML/text files, in any later authorized archive. Packaging
 must recurse; copying only top-level files loses Rust's notices.
 
 ## Inventory evidence and maintenance
 
-The initial inventory covers 109 registry archives, all SHA-256 verified against
+On 2026-12-01 the inventory was extended for the full six-target dependency
+graph, including the independently pinned DeckCraft, Craft Libraries, Krilla
+and egui font sources. Registry entries use the locked crate checksum. Git entries
+record the exact commit and retain the upstream license, attribution and bundled
+notice texts found at that revision. For the older `alloc-stdlib`, `zune-core`
+and `zune-jpeg` registry packages, notices missing from the archives were recovered
+from their own `.cargo_vcs_info.json` revisions and checked against the original
+Git blob IDs. The two Zune packages share identical upstream notice files while
+retaining distinct provenance. The registry scanner explicitly lists Git sources
+outside its scope and picks an archive that matches Cargo.lock when two mirrors
+cache the same package. Run the full collector for the combined graph.
+
+The locked upstream font records now include the Ubuntu, Hack, egui-icons and
+emoji-icon-font texts alongside the existing OFL notice. The libwebp records
+include the upstream patent grant as well as the copyright and license.
+The packaged README carries the executable distribution acknowledgment from
+`jpeg-encoder`'s IJG license. The collector also retains the full original
+IJG license in the third-party notices.
+The GitLab full build excludes the optional external `CRAFT_FONTS_DIR` checkout
+from release compilation. FileForge's ordinary use of already installed system
+fonts for rendering is independent of that build input.
+
+Named notice collection and byte verification establish provenance. The embedded
+source and asset audit and the native runtime distribution decisions remain
+separate entries in `licenses/distribution-review.json`.
+
+The initial inventory covered 109 registry archives, all SHA-256 verified against
 the workspace Cargo.lock. Target-filtered checks for both flavors resolved 85
 third-party packages on Linux/macOS and 84 on Windows. These are metadata checks
 on a Linux host, not native compilation or native runtime licensing validation.

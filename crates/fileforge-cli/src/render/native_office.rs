@@ -43,7 +43,11 @@ pub(super) fn presentation_pdf(
     }
     deckcraft_format::repair(&mut deck);
     let hidden_count = deck.slides.iter().filter(|slide| slide.hidden).count();
-    if hidden_count != 0 {
+    if args.original_slides {
+        for slide in &mut deck.slides {
+            std::sync::Arc::make_mut(slide).hidden = false;
+        }
+    } else if hidden_count != 0 {
         warnings.push(serde_json::json!({
             "code": "deckcraft_pdf_hidden_slides_omitted",
             "message": "Hidden slides are omitted from the printed page sequence.",

@@ -86,3 +86,32 @@ active under `python -O`.
 This complements Rust unit/integration tests; it is not fuzzing, a complete
 budget-boundary suite, full OOXML validation, a rendering/visual-quality oracle,
 a performance benchmark, or conversion testing. Conversion is not implemented.
+
+## Private corpus comparison with Pandoc
+
+`pandoc_compat.py` uses Python 3.11+, a pinned Pandoc executable, an explicit
+FileForge executable with built-in document conversion, and an operator-supplied folder.
+With `pdf-render-native` or `pptx-render-native`, it also checks one rasterized
+page per PDF or PPTX. It starts no Office application. Each invocation runs in
+a private temporary directory and the Pandoc oracle uses `--sandbox`.
+
+```sh
+python -B -X utf8 tests/corpus/pandoc_compat.py --corpus <directory> --fileforge <worker> --pandoc <oracle> --report <new-local-json-file>
+```
+
+Select `--baseline-only` to run the oracle and the existing read/render controls
+with an older FileForge. `--baseline-fileforge` compares those controls on the
+same samples against a second worker with the same native render features.
+The report records executable identity hashes, randomized
+case IDs, source integrity, output-package validity, receipt/manifest and digests,
+then compares Pandoc AST, normalized text, selected structure counts, and Word
+media counts. The report omits source names, raw documents, and converter stderr.
+The harness requires the selected binary to advertise every native conversion
+route exercised by the supplied corpus. `assessment.exact_ast_parity` records
+whether all valid oracle outputs had an exact candidate AST match. It is null
+for baseline-only or read/render-only runs. Text/AST differences and converter
+rejections are observations for review. Source mutation, verification failures
+in a conversion or control, and rejected jobs that publish an output directory
+cause a nonzero harness exit. The raster controls validate PNG headers and
+publication. Visual quality and source-asset behavior need separate fixture or
+manual checks. Keep results outside version control.

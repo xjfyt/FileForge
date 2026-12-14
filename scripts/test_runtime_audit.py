@@ -13,7 +13,7 @@ from unittest.mock import patch
 import runtime_audit as audit
 
 
-def pe(machine=0x8664,name='KERNEL32.dll',delay=False):
+def pe(machine=0x8664,name='KERNEL32.dll',delay=False,symbol='GetLastError'):
     data=bytearray(1024)
     data[:2]=b'MZ'
     struct.pack_into('<I',data,0x3c,0x80)
@@ -23,12 +23,17 @@ def pe(machine=0x8664,name='KERNEL32.dll',delay=False):
     struct.pack_into('<H',data,0x94,240)
     opt=0x98
     struct.pack_into('<H',data,opt,0x20b)
+    struct.pack_into('<HH',data,opt+68,3,0x140)
     struct.pack_into('<I',data,opt+108,16)
     struct.pack_into('<I',data,opt+120,0x1000)
     struct.pack_into('<I',data,opt+112+13*8,0x1100 if delay else 0)
     sec=opt+240
     struct.pack_into('<III',data,sec+12,0x1000,512,512)
     struct.pack_into('<I',data,512+12,0x1080)
+    struct.pack_into('<I',data,512,0x10c0)
+    struct.pack_into('<Q',data,704,0x1100)
+    encoded=symbol.encode()+b'\0'
+    data[770:770+len(encoded)]=encoded
     encoded=name.encode()+b'\0'
     data[640:640+len(encoded)]=encoded
     return bytes(data)
@@ -123,6 +128,17 @@ class RuntimeAuditTests(unittest.TestCase):
         for offset,value in [(0x98+120,0xffff),(512+12,0xffff)]:
             data=bytearray(pe());struct.pack_into('<I',data,offset,value)
             with self.subTest(offset=offset),self.assertRaises(ValueError):self.collect(data=bytes(data))
+
+    def test_windows_release_loader_checks(self):
+        target='x86_64-pc-windows-msvc'
+        audit.parse_binary(pe(),target,check_windows_baseline=True)
+        with self.assertRaisesRegex(ValueError,'unavailable on early Windows 10'):
+            audit.parse_binary(pe(symbol='DeriveCapabilitySidsFromName'),target,
+                               check_windows_baseline=True)
+        data=bytearray(pe())
+        struct.pack_into('<H',data,0x98+70,0x40)
+        with self.assertRaisesRegex(ValueError,'ASLR and NX'):
+            audit.parse_binary(data,target,check_windows_baseline=True)
 
     def test_schema_rejects_claims_unknown_fields_and_private_paths(self):
         base=self.collect()

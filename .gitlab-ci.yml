@@ -11,7 +11,6 @@ variables:
   FF_ENABLE_JOB_CLEANUP: "true"
   CARGO_BUILD_JOBS: "4"
   RUST_TEST_THREADS: "2"
-  FILEFORGE_RUST_VERSION: "1.98.1"
   MACOSX_DEPLOYMENT_TARGET: "12.0"
   PYTHONUTF8: "1"
   CORE_BUILD_TARGET:
@@ -39,24 +38,36 @@ workflow:
 
 'fileforge:check':
   stage: check
-  tags: [miwork-core-linux-x64]
+  tags: [miwork-core-darwin-arm64]
   timeout: 25m
-  resource_group: fileforge-linux
+  resource_group: fileforge-macos
   script:
-    - bash .gitlab/ci/linux.sh
-  after_script:
-    - bash .gitlab/ci/linux.sh cleanup
+    - bash .gitlab/ci/macos.sh
   variables:
     FILEFORGE_TASK: check
     RUNNER_SCRIPT_TIMEOUT: 22m
-    RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
-    FILEFORGE_LINUX_PLATFORM: linux/amd64
-    FILEFORGE_LINUX_IMAGE: "mimouse/miwork-core-builder:20261027.1"
+
+'fileforge:prepare-sources':
+  stage: check
+  tags: [miwork-core-darwin-arm64]
+  resource_group: fileforge-macos
+  timeout: 20m
+  allow_failure: true
+  script:
+    - bash .gitlab/ci/macos.sh
+  variables:
+    FILEFORGE_TASK: prepare
+  artifacts:
+    access: developer
+    expire_in: 1 day
+    paths:
+      - target/gitlab-ci/git-cache/
 
 .package:
   stage: package
   needs:
     - {job: 'fileforge:check', artifacts: false}
+    - {job: 'fileforge:prepare-sources', artifacts: true}
   timeout: 6h
   variables:
     RUNNER_SCRIPT_TIMEOUT: 5h45m
@@ -67,6 +78,7 @@ workflow:
     paths:
       - target/gitlab-ci/reports/*/build.json
       - target/gitlab-ci/reports/*/runtime-audit.json
+      - target/gitlab-ci/reports/*/msvc-link.json
       - target/gitlab-ci/reports/*/license-audit.json
       - target/gitlab-ci/reports/*/corpus.json
 

@@ -163,6 +163,7 @@ pub(crate) fn execute(
                     range: None,
                     whole_sheet: false,
                     pages: Some(args.pages.clone()),
+                    original_slides: false,
                     expect_sha256: None,
                     limits: args.limits,
                     timeout_secs: args.timeout_secs,

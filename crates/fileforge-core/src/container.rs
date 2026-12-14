@@ -45,7 +45,7 @@ fn invalid_manifest() -> Error {
     }
 }
 
-fn read_declaration(
+pub(crate) fn read_declaration(
     archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
     name: &str,
     limit: u64,

@@ -3,12 +3,52 @@
   "project": {
     "mode": "private-no-project-license",
     "distribution_approval": {
-      "approved": false,
-      "approval_record": null
+      "approved": true,
+      "approval_record": "docs/license-packaging.md#owner-binary-distribution-scope"
     }
   },
+  "owner_review_deferral": {
+    "tag": "v0.0.1",
+    "flavor": "full",
+    "source_commit": "6c22e0054aee8ddfb1a3af4cb4e5dea5cbe87685",
+    "cargo_lock_sha256": "33d67b490f970c9efd2de11b4bac8350079e3fea399eb98be262f26a9ce940e3",
+    "rust_commit": "48a229ceaefd4985c50990b14116b6d856af0985",
+    "approval_record": "docs/license-packaging.md#initial-release-review-deferral",
+    "common": [
+      "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review."
+    ],
+    "native": [
+      "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+    ]
+  },
+  "release_review_deferrals": [
+    {
+      "tag": "v0.0.2",
+      "flavor": "full",
+      "source_commit": "393c51471c432a79cc6ebbf1c75046a7c90bb17d",
+      "cargo_lock_sha256": "7e1f692b0abe970b05c9a31134c1b6ce04b3c0ac37eda6225ff9625cb363388a",
+      "rust_commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4",
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc"
+      ],
+      "approval_record": "docs/license-packaging.md#fileforge-002-review-deferral",
+      "common": [
+        "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review.",
+        "The current FileForge distribution requires review of newly integrated Weavon embedded code and data and of the Rust 1.99.0 runtime attribution."
+      ],
+      "native": [
+        "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+      ]
+    }
+  ],
   "unresolved_common": [
-    "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review."
+    "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review.",
+    "The current FileForge distribution requires review of newly integrated Weavon embedded code and data and of the Rust 1.99.0 runtime attribution."
   ],
   "unresolved_targets": {
     "x86_64-unknown-linux-gnu": [

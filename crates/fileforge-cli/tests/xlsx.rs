@@ -2947,6 +2947,59 @@ fn named_range_cell_pages_report_exact_sparse_counts_and_revision() {
             assert_eq!(only[0], selected[offset]);
         }
     }
+
+    for (offset, max, pages, end, expected) in [
+        (0, 1, 2, 2, vec![(0, 1, Some(1)), (1, 1, Some(2))]),
+        (1, 1, 3, 3, vec![(1, 1, Some(2)), (2, 1, None)]),
+        (3, 1, 2, 3, vec![(3, 0, None)]),
+    ] {
+        let mut args = base.to_vec();
+        let (offset_arg, max_arg, pages_arg) =
+            (offset.to_string(), max.to_string(), pages.to_string());
+        args.extend([
+            "--cell-offset",
+            &offset_arg,
+            "--max-cells",
+            &max_arg,
+            "--cell-pages",
+            &pages_arg,
+            "--expect-sha256",
+            &digest,
+        ]);
+        let output = run(root.path(), &args);
+        let report = json(&output);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["input"]["sha256"], digest);
+        let workbook = &report["workbook"];
+        assert!(workbook["selection"].get("cell_page").is_none());
+        let summaries: Vec<_> = expected
+            .into_iter()
+            .map(|(offset, count, next)| {
+                serde_json::json!({
+                    "offset": offset, "max_cells": max, "total_cells": 3,
+                    "returned_cells": count, "next_offset": next, "complete": next.is_none(),
+                })
+            })
+            .collect();
+        assert_eq!(
+            workbook["selection"]["cell_pages"],
+            serde_json::json!(summaries)
+        );
+        assert_eq!(workbook["selection"]["returned_cell_count"], end - offset);
+        assert_eq!(
+            workbook["sheets"][0]["cells"].as_array().unwrap(),
+            &selected.as_array().unwrap()[offset..end]
+        );
+    }
+    let mut oversized = base.to_vec();
+    oversized.extend(["--max-cells", "2000", "--cell-pages", "5"]);
+    let error = run(root.path(), &oversized);
+    assert_eq!(error.status.code(), Some(2));
+    assert_eq!(
+        json(&error)["diagnostics"][0]["code"],
+        "invalid_xlsx_selection"
+    );
+
     let mut out_of_range = base.to_vec();
     out_of_range.extend(["--cell-offset", "4", "--max-cells", "1"]);
     let error = run(root.path(), &out_of_range);
@@ -2979,6 +3032,8 @@ fn named_range_cell_pages_report_exact_sparse_counts_and_revision() {
         vec!["--cell-offset", "1"],
         vec!["--max-cells", "0"],
         vec!["--max-cells", "2001"],
+        vec!["--cell-pages", "2"],
+        vec!["--cell-pages", "9", "--max-cells", "1"],
         vec!["--cell-offset", "100001", "--max-cells", "1"],
     ] {
         let mut args = base.to_vec();
@@ -3009,15 +3064,20 @@ fn named_range_cell_pages_report_exact_sparse_counts_and_revision() {
         .unwrap();
     corrupt[position + 3] = b'9';
     std::fs::write(root.path().join("named.xlsx"), &corrupt).unwrap();
-    let mut args = base.to_vec();
-    args.extend(["--max-cells", "1"]);
-    let error = run(root.path(), &args);
-    let report = json(&error);
-    assert!(
-        !error.status.success(),
-        "pagination omitted unselected-sheet validation: {report}"
-    );
-    assert_eq!(report["workbook"], serde_json::Value::Null);
+    for flags in [
+        vec!["--max-cells", "1"],
+        vec!["--max-cells", "1", "--cell-pages", "2"],
+    ] {
+        let mut args = base.to_vec();
+        args.extend(flags);
+        let error = run(root.path(), &args);
+        let report = json(&error);
+        assert!(
+            !error.status.success(),
+            "pagination omitted unselected-sheet validation: {report}"
+        );
+        assert_eq!(report["workbook"], serde_json::Value::Null);
+    }
     assert_eq!(
         std::fs::read(root.path().join("named.xlsx")).unwrap(),
         corrupt
@@ -3089,6 +3149,33 @@ fn named_range_cell_pages_keep_formula_only_context_for_omitted_anchors() {
     assert_eq!(
         json(&first)["workbook"]["selection"]["formula_anchor_count"],
         0
+    );
+    let batch = run(
+        root.path(),
+        &[
+            "--json",
+            "extract",
+            "named.xlsx",
+            "--format",
+            "xlsx",
+            "--name",
+            "Full",
+            "--cell-offset",
+            "1",
+            "--max-cells",
+            "1",
+            "--cell-pages",
+            "3",
+        ],
+    );
+    let report = json(&batch);
+    assert!(batch.status.success(), "{report}");
+    let workbook = &report["workbook"];
+    assert_eq!(workbook["selection"]["returned_cell_count"], 3);
+    assert_eq!(workbook["selection"]["formula_anchor_count"], 1);
+    assert_eq!(
+        workbook["sheets"][0]["formula_anchors"][0]["formula"],
+        "3+2"
     );
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
 }

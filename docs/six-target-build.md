@@ -1,10 +1,10 @@
 # 六目标原生产物与最低系统验证
 
-**当前分发状态：暂停。** 项目当前保持私有且不设置项目许可证；二进制分发尚未获得明确授权，再分发审查也未完成，工作流显式关闭所有二进制归档和上传；12 项默认/MCP 原生编译、测试、静态检查继续执行，仅分别上传许可审计 JSON 和严格白名单的运行库诊断 JSON。构建测试通过不代表允许分发。下文的二进制归档是门禁解除后的设计，当前不会生成；既有历史产物未删除。恢复还须通过[许可门禁](license-packaging.md)，不能仅切换工作流开关。
+**GitHub Actions 仅提供诊断。** 项目当前保持私有且不设置项目许可证。该工作流关闭二进制归档和上传，12 项默认/MCP 原生编译、测试及静态检查继续执行，仅上传许可审计 JSON 和严格白名单的运行库诊断 JSON。下文的 GitHub Actions 二进制归档是[许可门禁](license-packaging.md)解除后的设计。GitLab 的受保护发行见[独立工作流](../.gitlab/ci/README.md)。
 
 ## 一、构建与产物范围
 
-[六目标构建工作流](../.github/workflows/six-target-build.yml)在 Windows、macOS、Linux 的 x86_64 / aarch64 原生 runner 上构建，并实际执行 release workspace 测试和原创 corpus，不把交叉编译当作原生运行。固定 Rust 1.98.1；当前仅保留编译、测试与审计诊断。许可门禁解除后，各目标才会分别打包并上传包含二进制、SHA-256、提交、工具链和测试报告的归档，Linux 归档还将记录实际构建容器 digest。届时也仅提供 Actions 构建产物，不创建 release、签名安装包或部署。
+[六目标构建工作流](../.github/workflows/six-target-build.yml)在 Windows、macOS、Linux 的 x86_64 / aarch64 原生 runner 上构建，并执行 release workspace 测试和原创 corpus。固定 Rust 1.99.0；当前仅保留编译、测试与审计诊断。许可门禁解除后，各目标才会分别打包并上传包含二进制、SHA-256、提交、工具链和测试报告的归档，Linux 归档还将记录实际构建容器 digest。GitLab 单独承担名称登记、签名和发行。
 
 ## 二、平台基线与静态审计
 
@@ -18,11 +18,21 @@ runner 固定为 `windows-2022` / `windows-11-arm`、`macos-15-intel` / `macos-1
 
 正式承诺最低系统支持前，须在最终提交对应的原始产物上补做 Windows 10（两个架构）、macOS 12（两个架构）及目标 glibc 2.28 发行版/内核实机或虚拟机测试，记录 OS/build、架构、产物摘要、CLI corpus 和输出文件系统专项结果。Windows 使用本地 NTFS，macOS 使用满足权限要求的本地 APFS；Linux 按[测试指南](testing.md#实验性-linux-文件输出检查)运行 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1` 强制输出检查。至少验证 `--version`、capabilities、读入探测、CSV/XLSX 转换、DOCX/PPTX 提取及原子不覆盖输出。未执行或跳过的项目应明确标记，不能继承其他提交或其他系统的通过结论。
 
-## 五、默认与可选 MCP 两类产物
+## 五、默认与 MCP 诊断作业
 
-六目标矩阵分别构建默认与 `mcp` 特性两种变体，共 12 个隔离的原生任务，均使用 Rust 1.98.1。门禁解除后，默认变体的归档名称将保持 `fileforge-<target>`，不启用 MCP；特性变体归档将明确命名为 `fileforge-mcp-<target>`。两种产物在独立 runner 工作目录中分别构建，均执行完整 workspace 测试、原创 corpus 和最终二进制架构/平台基线审计，只有许可门禁解除后才分别打包、上传二进制及摘要与变体信息，不能互相覆盖或混用验证结论。MCP 变体还通过 CLI 集成测试执行真实 stdio 子进程协议；默认变体测试明确的不可用行为。
+GitHub Actions 六目标矩阵分别检查默认与 `mcp` 特性，共 12 个隔离的原生诊断作业，均使用 Rust 1.99.0，原生文档转换随标准 CLI 构建与验收。两组任务在独立 runner 工作目录中执行完整 workspace 测试、原创 corpus 和最终二进制架构及平台基线审计。MCP 作业还通过 CLI 集成测试执行真实 stdio 子进程协议。
 
-Linux 两种变体均运行于 glibc 2.28 容器和强制输出检查的 tmpfs 环境，Windows 均保持静态 CRT，macOS 均保持部署目标 12.0。依赖在准备阶段显式获取，构建与测试使用 Cargo `--offline`；这表示 Cargo 不需要联网解析或下载，不是操作系统网络沙箱承诺。原有工作流另增加 Rust 1.98.1 特性 Clippy 检查。每个变体的最低系统实机验证仍须补做，不能从当前 runner 的通过结果推断。
+Linux 作业均运行于 glibc 2.28 容器和强制输出检查的 tmpfs 环境，Windows 均使用静态 CRT，macOS 均保持部署目标 12.0。依赖在准备阶段显式获取，构建与测试使用 Cargo `--offline`。工作流另使用 Rust 1.99.0 运行特性 Clippy 检查。最低系统实机验证仍须补做。
+
+GitLab 六平台发行继续使用标准 FileForge 包名和完整桌面 feature 集，Rust 固定为 `1.99.0`，原生文档转换随普通 CLI 构建。用下列本地入口查看配置以及生成仅用于验证的构建回执。编译依赖须已进入 Cargo 缓存，输出目录须为新目录。`--check-only` 执行 Cargo 检查，省略时生成可执行文件。同架构的本机候选会核对默认原生 Markdown → JSON 能力。GitLab 签名、归档、许可门禁和上传均走独立的受保护流程。
+
+```powershell
+python -B scripts/gitlab_build.py profile
+python -B scripts/gitlab_build.py candidate --target win32-x64 --output target/local-fileforge-check --check-only
+python -B scripts/gitlab_build.py candidate --target win32-x64 --output target/local-fileforge-candidate
+```
+
+Windows 完整组合含本机 C 依赖，使用已准备 MSVC 和 Windows SDK 的开发终端。已有同一源码、工具链与构建参数的 Cargo 缓存时，`candidate --target-dir` 可以复用该目录；仍通过 Cargo 生成或确认产物后再写出回执。
 
 ## 六、非二进制运行库诊断
 

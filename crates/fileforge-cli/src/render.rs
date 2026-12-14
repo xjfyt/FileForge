@@ -129,6 +129,9 @@ pub(super) struct RenderArgs {
     /// One-based pages of the exported PDF, e.g. 1,3-5. Omit or use all for every page. PNG/JPG only.
     #[arg(long)]
     pages: Option<String>,
+    /// DeckCraft native PNG/JPG only. Use original slide numbers, including hidden slides.
+    #[arg(long)]
+    original_slides: bool,
     /// Require this SHA-256 for the staged source bytes before starting a renderer.
     #[arg(long)]
     expect_sha256: Option<String>,
@@ -236,7 +239,7 @@ pub(super) fn capabilities() -> Value {
         },
         "native_office": [
             {"name": "wordcraft-native", "feature": "word-render-native", "available": cfg!(feature = "word-render-native"), "from": ["doc", "docx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input"},
-            {"name": "deckcraft-native", "feature": "pptx-render-native", "available": cfg!(feature = "pptx-render-native"), "from": ["pptx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input"}
+            {"name": "deckcraft-native", "feature": "pptx-render-native", "available": cfg!(feature = "pptx-render-native"), "from": ["pptx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input", "original_slide_flag": "--original-slides"}
         ],
         "dependency_probe_performed": false,
         "mcp_available": false,
@@ -1113,6 +1116,12 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         return Err(invalid("--whole-sheet requires --backend libreoffice"));
     }
     args.limits.validate(args.to)?;
+    if args.original_slides && (args.backend != Backend::DeckcraftNative || args.to == Target::Pdf)
+    {
+        return Err(invalid(
+            "--original-slides requires deckcraft-native PNG/JPG rendering",
+        ));
+    }
     let native_office = args.backend.is_native_office();
     let missing_feature = match args.backend {
         Backend::WordcraftNative if !cfg!(feature = "word-render-native") => {
@@ -1416,7 +1425,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         unreachable!("disabled Hayro backend accepted above")
     };
     let mut notices = vec![
-        json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts. Page numbers refer to the exported PDF."}),
+        json!({"code": "render_fidelity_unverified", "message": "Layout and fonts depend on the selected backend and installed fonts."}),
     ];
     if !native_office {
         notices.push(json!({"code": "render_trusted_input", "message": "External processes run without FileForge filesystem or network isolation."}));
@@ -1458,7 +1467,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         },
         "output_dir": output.path(),
         "page_count": count,
-        "page_numbering": "one_based_exported_pdf",
+        "page_numbering": if args.original_slides { "one_based_original_slide" } else { "one_based_exported_pdf" },
         "timeout_secs": timeout_secs,
         "outputs": artifacts,
         "fidelity": "backend_rendered_unverified_against_source",

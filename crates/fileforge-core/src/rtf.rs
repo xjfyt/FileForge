@@ -164,6 +164,8 @@ struct Parser {
     out: String,
     /// Characters already emitted, so the text budget is checked in O(1).
     chars: usize,
+    text_incomplete: bool,
+    used_non_ascii_code_page_bytes: bool,
 }
 
 impl Parser {
@@ -180,6 +182,8 @@ impl Parser {
             bytes: Vec::new(),
             out: String::new(),
             chars: 0,
+            text_incomplete: false,
+            used_non_ascii_code_page_bytes: false,
         }
     }
 
@@ -192,18 +196,28 @@ impl Parser {
             return;
         }
         let decoded = match self.settings.encoding {
-            Some(encoding) => encoding.decode_without_bom_handling(&self.bytes).0,
+            Some(encoding) => {
+                let (decoded, malformed) = encoding.decode_without_bom_handling(&self.bytes);
+                self.text_incomplete |= malformed;
+                self.used_non_ascii_code_page_bytes |=
+                    !std::ptr::eq(encoding, encoding_rs::WINDOWS_1252) && !self.bytes.is_ascii();
+                decoded
+            }
             None => Cow::Owned(decode_escaped_bytes(&self.bytes)),
         };
-        for c in decoded.chars().take(MAX_TEXT_CHARS - self.chars) {
+        let available = MAX_TEXT_CHARS - self.chars;
+        let mut chars = decoded.chars();
+        for c in chars.by_ref().take(available) {
             self.out.push(c);
             self.chars += 1;
         }
+        self.text_incomplete |= chars.next().is_some();
         self.bytes.clear();
     }
 
     fn emit(&mut self, c: char) {
         if self.chars >= MAX_TEXT_CHARS {
+            self.text_incomplete = true;
             return;
         }
         self.chars += 1;
@@ -281,6 +295,7 @@ impl Parser {
             b"ansicpg" => {
                 self.flush();
                 self.settings.encoding = parameter.and_then(ansi_encoding);
+                self.text_incomplete |= self.settings.encoding.is_none();
             }
             b"uc" => self.settings.uc = parameter.unwrap_or(1).clamp(0, 32) as usize,
             b"u" => {
@@ -330,6 +345,26 @@ impl Parser {
 
 /// Extract the text of `data`, which must start with an `{\rtf` group header.
 fn rtf_text(data: &[u8]) -> Result<String, Error> {
+    read_text(data, false).map(|body| body.text)
+}
+
+pub struct StoredText {
+    pub text: String,
+    /// Whether a declared non-default encoding interpreted non-ASCII body bytes.
+    pub used_non_ascii_code_page_bytes: bool,
+}
+
+/// Decode the complete stored body from previously admitted RTF bytes.
+/// Refuses unknown code pages, malformed characters and truncated text.
+/// Formatting and non-body destinations are outside this representation.
+pub fn decode_stored_text(data: &[u8]) -> Result<StoredText, Error> {
+    if data.len() as u64 > MAX_INPUT_BYTES {
+        return Err(budget());
+    }
+    read_text(data, true)
+}
+
+fn read_text(data: &[u8], complete: bool) -> Result<StoredText, Error> {
     if !data.starts_with(b"{\\rtf") {
         return Err(invalid(
             "Input does not begin with an RTF group header; a filename extension does not determine the format",
@@ -370,12 +405,18 @@ fn rtf_text(data: &[u8]) -> Result<String, Error> {
             "RTF group is not closed; the stream ends inside a brace",
         ));
     }
-    if parser.out.trim().is_empty() {
+    if !complete && parser.out.trim().is_empty() {
         return Err(unsupported(
             "RTF stream contains no stored body text (drawing or object only)",
         ));
     }
-    Ok(normalize_lines(&parser.out, false))
+    if complete && (parser.text_incomplete || parser.out.contains('\u{fffd}')) {
+        return Err(unsupported("Cannot completely decode the RTF body text"));
+    }
+    Ok(StoredText {
+        text: normalize_lines(&parser.out, false),
+        used_non_ascii_code_page_bytes: parser.used_non_ascii_code_page_bytes,
+    })
 }
 
 /// Consume one `\`-introduced token starting at `at`, returning the next index.

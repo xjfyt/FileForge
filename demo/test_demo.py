@@ -3,12 +3,13 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
 
-from fileforge_bridge import convert, find_binary, infer_format, invoke, read_arguments, render_tools, route_catalog, routes, store
+from fileforge_bridge import REPO, convert, find_binary, infer_format, invoke, read_arguments, render_tools, route_catalog, routes, store
 
 
 class BridgeTests(unittest.TestCase):
@@ -109,6 +110,58 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(pdf['available'])
         self.assertFalse(png['available'])
         self.assertIn('pdftoppm', png['reason'])
+        if any(route.get('name') == 'deckcraft-native' and route['available']
+               for route in caps['rendering'].get('native_office', [])):
+            self.assertEqual(catalog[0]['id'], 'render-deckcraft-native-png')
+
+    def test_native_pdf_selected_pages_without_poppler(self):
+        fixture = REPO/'contracts/cli-consumer-v1/fixtures/selected.pdf'
+        source, checksum = store(fixture.name, fixture.read_bytes(), self.folder)
+        caps = invoke(self.binary, source, ['capabilities'])['report']
+        catalog = route_catalog('pdf', caps, {'pdfinfo': False, 'pdftoppm': False})
+        if not caps['rendering'].get('native_pdf', {}).get('available'):
+            self.assertFalse(any(route.get('backend') == 'hayro' for route in catalog))
+            self.skipTest('当前二进制未启用原生 PDF 渲染')
+        self.assertEqual(catalog[0]['id'], 'render-hayro-png')
+        self.assertFalse(next(route for route in catalog if route['id'] == 'render-png')['available'])
+        with patch('fileforge_bridge.render_tools', side_effect=AssertionError('native render must not preflight')):
+            result = convert(self.binary, source, 'pdf', catalog[0], slides='4,1', max_side=800)
+        self.assertEqual(result['exit_code'], 0, result['report'])
+        self.assertEqual(result['report']['pages_selected'], [1, 4])
+        self.assertEqual(result['mime'], 'application/zip')
+        self.assertNotIn('--poppler-bin', result['command'])
+        self.assertNotIn('--trusted-input', result['command'])
+        with zipfile.ZipFile(io.BytesIO(result['artifact'])) as package:
+            self.assertIsNone(package.testzip())
+            for item in result['files']:
+                self.assertEqual(hashlib.sha256(package.read(item['name'])).hexdigest(), item['sha256'])
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), checksum)
+
+    def test_native_pptx_renders_without_external_engines(self):
+        fixture = REPO/'crates/fileforge-cli/tests/fixtures/native-office-visible-slides.pptx'
+        source, checksum = store(fixture.name, fixture.read_bytes(), self.folder)
+        caps = invoke(self.binary, source, ['capabilities'])['report']
+        catalog = route_catalog('pptx', caps, {'office': None, 'deckcraft': None, 'pdfinfo': False, 'pdftoppm': False})
+        if not any(route.get('name') == 'deckcraft-native' and route['available']
+                   for route in caps['rendering'].get('native_office', [])):
+            self.assertFalse(any(route.get('backend') == 'deckcraft-native' for route in catalog))
+            self.skipTest('当前二进制未启用原生 PPTX 渲染')
+        self.assertEqual(catalog[0]['id'], 'render-deckcraft-native-png')
+        jpeg_route = next(route for route in catalog if route['id'] == 'render-deckcraft-native-jpg')
+        pdf_route = next(route for route in catalog if route['id'] == 'render-deckcraft-native-pdf')
+        with patch('fileforge_bridge.render_tools', side_effect=AssertionError('native render must not preflight')):
+            jpeg = convert(self.binary, source, 'pptx', jpeg_route, slides='2', max_side=800)
+            pdf = convert(self.binary, source, 'pptx', pdf_route)
+        for result in (jpeg, pdf):
+            self.assertEqual(result['exit_code'], 0, result['report'])
+            self.assertIn('--trusted-input', result['command'])
+            self.assertNotIn('--office-exe', result['command'])
+            self.assertNotIn('--poppler-bin', result['command'])
+            self.assertEqual(hashlib.sha256(result['artifact']).hexdigest(), result['sha256'])
+        self.assertEqual([item['source_page'] for item in jpeg['files']], [2])
+        self.assertTrue(jpeg['artifact'].startswith(b'\xff\xd8'))
+        self.assertTrue(pdf['artifact'].startswith(b'%PDF-'))
+        self.assertEqual(hashlib.sha256(source.read_bytes()).hexdigest(), checksum)
 
 
 class RenderTests(unittest.TestCase):
@@ -159,6 +212,93 @@ class RenderTests(unittest.TestCase):
 
 
 class StreamlitTests(unittest.TestCase):
+    def test_engine_preflight_is_cached_and_refreshes(self):
+        from streamlit.testing.v1 import AppTest
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'FILEFORGE_SAMPLES': directory}):
+            with patch('fileforge_bridge.render_tools', wraps=render_tools) as preflight:
+                at = AppTest.from_file(str(Path(__file__).with_name('app.py')), default_timeout=20).run()
+                self.assertEqual(len(at.exception), 0)
+                at.run()
+                self.assertEqual(preflight.call_count, 1)
+                next(button for button in at.button if button.label == '刷新渲染引擎').click().run()
+                self.assertEqual(len(at.exception), 0)
+                self.assertEqual(preflight.call_count, 2)
+                with patch.dict(os.environ, {'FILEFORGE_POPPLER_BIN': str(Path(directory)/'new-env')}):
+                    at.run()
+                    self.assertEqual(len(at.exception), 0)
+                    self.assertEqual(preflight.call_count, 3)
+
+    def test_native_pdf_remains_convertible_after_external_preflight_failure(self):
+        from streamlit.testing.v1 import AppTest
+        fixture = REPO/'contracts/cli-consumer-v1/fixtures/selected.pdf'
+        caps = invoke(find_binary(), fixture, ['capabilities'])['report']
+        if not caps['rendering'].get('native_pdf', {}).get('available'):
+            self.skipTest('当前二进制未启用原生 PDF 渲染')
+        with tempfile.TemporaryDirectory() as directory:
+            sample = Path(directory).resolve()/fixture.name
+            sample.write_bytes(fixture.read_bytes())
+            with patch.dict(os.environ, {'FILEFORGE_SAMPLES': str(sample.parent)}):
+                with patch('fileforge_bridge.render_tools', side_effect=RuntimeError('预检超时')) as preflight:
+                    at = AppTest.from_file(str(Path(__file__).with_name('app.py')), default_timeout=20).run()
+                    next(option for option in at.selectbox if option.label == '测试文件').select(sample).run()
+                    route = next(option for option in at.selectbox if option.label == '目标格式')
+                    self.assertEqual(route.value['id'], 'render-hayro-png')
+                    self.assertIn('预检超时', [warning.value for warning in at.warning])
+                    next(button for button in at.button if button.label == '开始转换').click().run()
+                    self.assertEqual(len(at.exception), 0)
+                    self.assertEqual(preflight.call_count, 1)
+                    result = at.session_state['convert-result']
+                    self.assertEqual(result['exit_code'], 0, result['report'])
+                    self.assertEqual(result['report']['pages_selected'], [1, 2, 3, 4])
+                    self.assertEqual(result['mime'], 'application/zip')
+
+    def test_render_submission_does_not_switch_backends_on_environment_change(self):
+        from streamlit.testing.v1 import AppTest
+        fixture = REPO/'contracts/cli-consumer-v1/fixtures/selected.pdf'
+        caps = invoke(find_binary(), fixture, ['capabilities'])['report']
+        if not caps['rendering'].get('native_pdf', {}).get('available'):
+            self.skipTest('当前二进制未启用原生 PDF 渲染')
+        tools_ready = {'poppler': 'poppler', 'pdfinfo': True, 'pdftoppm': True}
+        with tempfile.TemporaryDirectory() as directory:
+            sample = Path(directory).resolve()/fixture.name
+            sample.write_bytes(fixture.read_bytes())
+            with patch.dict(os.environ, {'FILEFORGE_SAMPLES': str(sample.parent)}):
+                with patch('fileforge_bridge.render_tools', side_effect=[tools_ready, {}]):
+                    at = AppTest.from_file(str(Path(__file__).with_name('app.py')), default_timeout=20).run()
+                    next(option for option in at.selectbox if option.label == '测试文件').select(sample).run()
+                    route = next(option for option in at.selectbox if option.label == '目标格式')
+                    self.assertEqual(route.value['backend'], 'poppler')
+                    with patch.dict(os.environ, {'FILEFORGE_POPPLER_BIN': str(sample.parent/'removed')}):
+                        next(button for button in at.button if button.label == '开始转换').click().run()
+                    self.assertEqual(len(at.exception), 0)
+                    self.assertNotIn('convert-result', at.session_state)
+
+    def test_same_path_binary_change_refreshes_inspection_and_clears_results(self):
+        from streamlit.testing.v1 import AppTest
+        executable = find_binary()
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            binary = folder/executable.name
+            shutil.copy2(executable, binary)
+            samples = folder/'samples'
+            samples.mkdir()
+            sample = samples/'table.csv'
+            sample.write_text('name,value\nhello,42\n')
+            with patch.dict(os.environ, {'FILEFORGE_BIN': str(binary), 'FILEFORGE_SAMPLES': str(samples)}):
+                with patch('fileforge_bridge.invoke', wraps=invoke) as cli:
+                    at = AppTest.from_file(str(Path(__file__).with_name('app.py')), default_timeout=20).run()
+                    next(option for option in at.selectbox if option.label == '测试文件').select(sample).run()
+                    next(button for button in at.button if button.label == '开始转换').click().run()
+                    self.assertEqual(at.session_state['convert-result']['exit_code'], 0)
+                    info = binary.stat()
+                    os.utime(binary, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+                    at.run()
+                    self.assertEqual(len(at.exception), 0)
+                    self.assertNotIn('convert-result', at.session_state)
+                    commands = [call.args[2][0] for call in cli.call_args_list]
+                    for command in ('capabilities', 'engine-preflight', 'inspect'):
+                        self.assertEqual(commands.count(command), 2)
+
     def test_select_read_convert_verify_and_skip_office_preview(self):
         from streamlit.testing.v1 import AppTest
         with tempfile.TemporaryDirectory() as directory:

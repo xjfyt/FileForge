@@ -9,11 +9,11 @@ fi
 
 if [[ "${1:-}" == cleanup ]]; then
   [[ -n "$job_owner" ]] || exit 1
-  containers=$(docker ps -aq --no-trunc --filter "label=$job_owner")
+  containers=$(timeout --kill-after=5s 15s docker ps -aq --no-trunc --filter "label=$job_owner")
   if [[ -n "$containers" ]]; then
     while IFS= read -r container; do
       [[ "$container" =~ ^[a-f0-9]{64}$ ]] || exit 1
-      docker rm -f "$container"
+      timeout --kill-after=5s 45s docker rm -f "$container"
     done <<< "$containers"
   fi
   printf 'FileForge job %s container cleanup complete\n' "$CI_JOB_ID"
@@ -39,7 +39,7 @@ fi
 
 # Keep checkouts and Cargo output separate from MiWork's persistent containers.
 if [[ -n "$job_owner" ]]; then
-  trap 'bash "$0" cleanup; exit 143' TERM INT
+  trap 'bash "$0" cleanup || echo "FileForge owned container cleanup did not finish" >&2; exit 143' TERM INT
 fi
 docker run "${docker_args[@]}" \
   --user "$(id -u):$(id -g)" --volume "$CI_PROJECT_DIR:/work" --workdir /work \
@@ -47,7 +47,7 @@ docker run "${docker_args[@]}" \
   -e CI_COMMIT_TAG -e CI_COMMIT_SHA -e CI_JOB_ID -e CI_JOB_TOKEN \
   -e CI_API_V4_URL -e CI_PROJECT_ID -e CI_COMMIT_REF_PROTECTED \
   -e CORE_BUILD_TARGET -e CORE_SIGNING -e CORE_WINDOWS_SIGNING -e CORE_CREATE_GITLAB_RELEASE \
-  -e FILEFORGE_RUST_VERSION -e FILEFORGE_PLATFORM -e FILEFORGE_LINUX_IMAGE -e CARGO_BUILD_JOBS -e RUST_TEST_THREADS \
+  -e FILEFORGE_PLATFORM -e FILEFORGE_LINUX_IMAGE -e CARGO_BUILD_JOBS -e RUST_TEST_THREADS \
   -e CARGO_HOME=/work/target/gitlab-ci/cargo -e FILEFORGE_LINUX_IMAGE_ID="$image_id" \
   -e FILEFORGE_PREPARED_RUST=1 \
   -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \

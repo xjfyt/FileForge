@@ -1,6 +1,7 @@
 """Small, shell-free bridge to FileForge's extraction, conversion and render APIs."""
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -17,6 +18,8 @@ import zipfile
 REPO = Path(__file__).resolve().parent.parent
 DATA = (REPO / 'target/demo-data').resolve()
 FORMATS = ['text', 'csv', 'tsv', 'docx', 'xlsx', 'pptx', 'pdf', 'doc', 'xls', 'ppt', 'odt', 'ods', 'odp', 'rtf', 'epub', 'png', 'jpeg', 'webp']
+RENDER_TARGETS = {'png': 'PNG · 逐页图片', 'jpg': 'JPEG · 逐页图片', 'pdf': 'PDF · 文档'}
+NATIVE_RENDERERS = {'hayro': 'Hayro', 'deckcraft-native': 'DeckCraft', 'wordcraft-native': 'WordCraft'}
 
 
 def render_tools(binary=None, capabilities=None):
@@ -70,6 +73,17 @@ def route_catalog(fmt, capabilities, tools=None):
     tools = render_tools() if tools is None else tools
     native = [{**r, 'available': True, 'engine': 'FileForge', 'reason': ''} for r in routes(fmt, capabilities)]
     rendering = capabilities.get('rendering', {})
+    built_in = []
+    native_pdf = rendering.get('native_pdf', {})
+    for engine in (native_pdf, *rendering.get('native_office', [])):
+        name = engine.get('backend') or engine.get('name')
+        if name not in NATIVE_RENDERERS or not engine.get('available') or fmt not in engine.get('from', []):
+            continue
+        for target, label in RENDER_TARGETS.items():
+            if target in engine.get('to', []):
+                built_in.append({'id': f'render-{name}-{target}', 'target': target, 'backend': name,
+                                 'label': f'{label} · 内置 {NATIVE_RENDERERS[name]}',
+                                 'engine': f'FileForge render / {name}', 'available': True, 'reason': ''})
     backends = [b for b in rendering.get('backends', []) if fmt in b.get('from', [])]
     ready = {'poppler': True, 'deckcraft': bool(tools.get('deckcraft')), 'libreoffice': bool(tools.get('office'))}
     backend = next((b for name in (['poppler'] if fmt == 'pdf' else ['deckcraft', 'libreoffice'])
@@ -77,11 +91,11 @@ def route_catalog(fmt, capabilities, tools=None):
     if backend is None:
         backend = next((b for b in backends if b['name'] in {'deckcraft', 'libreoffice', 'poppler'}), None)
     if not rendering.get('available') or backend is None:
-        return native
+        return built_in + native
     visual = []
     preflight_routes = {route['to']: route for route in tools.get('routes', [])
                         if route['from'] == fmt and route['backend'] == backend['name']}
-    for target in ['png', 'jpg', 'pdf']:
+    for target, label in RENDER_TARGETS.items():
         if target not in backend['to']:
             continue
         preflight = preflight_routes.get(target)
@@ -101,9 +115,13 @@ def route_catalog(fmt, capabilities, tools=None):
             missing = [label for key, label in checks if not tools.get(key)]
             available = not missing
         visual.append({'id': 'render-'+target, 'target': target,
-                       'label': {'png': 'PNG · 逐页图片', 'jpg': 'JPEG · 逐页图片', 'pdf': 'PDF · 文档'}[target],
+                       'label': label,
                        'engine': 'FileForge render / '+backend['name'], 'backend': backend['name'],
                        'available': available, 'reason': '本机尚未配置：'+', '.join(missing) if missing else ''})
+    if built_in:
+        ready_visual = [route for target in RENDER_TARGETS for route in visual + built_in
+                        if route['target'] == target and route['available']]
+        return ready_visual + [route for route in visual if not route['available']] + native
     return visual + native
 
 
@@ -224,14 +242,18 @@ def routes(fmt, capabilities=None):
 def render_document(binary, source, route, folder, compatibility, pages='', sheet='', region='', max_side=1600, tools=None):
     if region.strip() and not sheet.strip():
         raise ValueError('按区域渲染 XLSX 时请填写工作表名称，避免忽略区域而导出整个工作簿。')
-    tools = render_tools(binary) if tools is None else tools
     if not route.get('available', False):
         raise ValueError(route.get('reason') or '当前渲染路线不可用')
     target, backend = route['target'], route['backend']
-    args = ['render', source.name, '--backend', backend, '--poppler-bin', tools['poppler'],
-            '--output-dir', folder, '--trusted-input', '--to', target, '--timeout-secs', '90']
-    if backend != 'poppler':
-        args += ['--office-exe', tools['deckcraft'] if backend == 'deckcraft' else tools['office']]
+    args = ['render', source.name, '--backend', backend,
+            '--output-dir', folder, '--to', target, '--timeout-secs', '90']
+    if backend != 'hayro':
+        args.append('--trusted-input')
+    if backend not in NATIVE_RENDERERS:
+        tools = render_tools(binary) if tools is None else tools
+        args += ['--poppler-bin', tools['poppler']]
+        if backend != 'poppler':
+            args += ['--office-exe', tools['deckcraft'] if backend == 'deckcraft' else tools['office']]
     if target != 'pdf':
         args += ['--max-side', str(max_side)]
         if pages.strip():
@@ -249,35 +271,36 @@ def render_document(binary, source, route, folder, compatibility, pages='', shee
         raise RuntimeError('渲染产物目录越界')
     if json.loads((job/'manifest.json').read_bytes()) != report:
         raise RuntimeError('渲染清单与回执不一致')
-    files = []
-    for item in report['outputs']:
-        reported_path = Path(item['path'])
-        path = reported_path.resolve()
-        if path.parent != job or reported_path.is_symlink():
-            raise RuntimeError('渲染产物路径无效')
-        payload = path.read_bytes()
-        if len(payload) != item['size_bytes'] or hashlib.sha256(payload).hexdigest() != item['sha256']:
-            raise RuntimeError('页图的字节数或 SHA-256 不一致')
-        files.append({**item, 'path': str(path), 'name': path.name})
-    if not files:
+    outputs = report['outputs']
+    if not outputs:
         raise RuntimeError('渲染未生成文件')
-    if len(files) == 1:
-        payload = Path(files[0]['path']).read_bytes()
+    archive = io.BytesIO() if len(outputs) > 1 else None
+    files = []
+    with (zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) if archive is not None else nullcontext()) as package:
+        for item in outputs:
+            reported_path = Path(item['path'])
+            path = reported_path.resolve()
+            if path.parent != job or reported_path.is_symlink():
+                raise RuntimeError('渲染产物路径无效')
+            payload = path.read_bytes()
+            if len(payload) != item['size_bytes'] or hashlib.sha256(payload).hexdigest() != item['sha256']:
+                raise RuntimeError('页图的字节数或 SHA-256 不一致')
+            files.append({**item, 'path': str(path), 'name': path.name})
+            if package is not None:
+                package.writestr(zipfile.ZipInfo.from_file(path, path.name), payload)
+        if package is not None:
+            package.writestr('manifest.json', json.dumps({'source': source.name,
+                              'page_count': report['page_count'], 'outputs': [{k: v for k, v in item.items() if k != 'path'} for item in files]}, ensure_ascii=False, indent=2))
+    if archive is None:
         name = source.stem+('-page-'+str(files[0]['source_page']).zfill(3) if files[0]['source_page'] else '')+'.'+target
         mime = mimetypes.guess_type(name)[0] or 'application/octet-stream'
     else:
-        archive = io.BytesIO()
-        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_STORED) as package:
-            for item in files:
-                package.write(item['path'], item['name'])
-            package.writestr('manifest.json', json.dumps({'source': source.name,
-                              'page_count': report['page_count'], 'outputs': [{k: v for k, v in item.items() if k != 'path'} for item in files]}, ensure_ascii=False, indent=2))
         payload, name, mime = archive.getvalue(), source.stem+'-pages.zip', 'application/zip'
     result.update(artifact=payload, name=name, sha256=hashlib.sha256(payload).hexdigest(), mime=mime, files=files)
     return result
 
 
-def convert(binary, source, fmt, route, compatibility='lossy', sheet='', region='', slides='', preserve=False, max_side=1600):
+def convert(binary, source, fmt, route, compatibility='lossy', sheet='', region='', slides='', preserve=False, max_side=1600, *, tools=None):
     source = Path(source).resolve()
     target = route['target']
     folder = source.parent / 'outputs' / uuid.uuid4().hex
@@ -285,7 +308,7 @@ def convert(binary, source, fmt, route, compatibility='lossy', sheet='', region=
     output = folder / ('result.'+target)
     if route['id'].startswith('render-'):
         return render_document(binary, source, route, folder, compatibility, pages=slides,
-                               sheet=sheet if fmt == 'xlsx' else '', region=region, max_side=max_side)
+                               sheet=sheet if fmt == 'xlsx' else '', region=region, max_side=max_side, tools=tools)
     if route['id'].startswith('extract-'):
         args = ['extract', source.name, '--format', fmt, '--to', 'text' if target == 'txt' else target]
     elif route['id'].startswith('image-'):

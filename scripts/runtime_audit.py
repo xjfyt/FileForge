@@ -26,6 +26,8 @@ WINDOWS_LIBS = {x + '.dll' for x in ('kernel32', 'kernelbase', 'ntdll', 'advapi3
 WINDOWS_LIBS |= {'api-ms-win-crt-' + x + '-l1-1-0.dll' for x in ('runtime', 'stdio', 'string',
     'math', 'heap', 'convert', 'locale', 'time', 'filesystem', 'environment', 'utility',
     'conio', 'multibyte', 'private', 'process')}
+WINDOWS_LIBS.add('api-ms-win-core-synch-l1-2-0.dll')
+WINDOWS_LATE_IMPORTS = {'SetProcessDpiAwarenessContext', 'DeriveCapabilitySidsFromName'}
 MAC_LIBS = {'/usr/lib/libSystem.B.dylib', '/usr/lib/libiconv.2.dylib', '/usr/lib/libc++.1.dylib',
     '/usr/lib/libobjc.A.dylib', '/usr/lib/libresolv.9.dylib'}
 MAC_LIBS |= {'/System/Library/Frameworks/' + x + '.framework/Versions/A/' + x
@@ -34,6 +36,7 @@ KNOWN_LIBS = {'elf': LINUX_LIBS, 'pe': WINDOWS_LIBS, 'macho': MAC_LIBS}
 MAX_BINARY = 128 * 1024 * 1024
 MAX_REPORT = 32 * 1024
 UNKNOWN = 'unknown'
+FLAVORS = ('default', 'mcp', 'full')
 FIELDS = {'schema', 'diagnostic_only', 'distribution_allowed', 'commit', 'target', 'flavor',
           'binary_sha256', 'binary_size', 'format', 'direct_dependencies',
           'unrecognized_dependency_count', 'dependency_evidence', 'delay_imports_present',
@@ -58,7 +61,7 @@ def validate(report):
     require(type(report['schema']) is int and report['schema'] == 1, 'invalid schema')
     require(report['diagnostic_only'] is True and report['distribution_allowed'] is False, 'not diagnostic-only')
     require(report['target'] in TARGETS and report['format'] == TARGETS[report['target']][0], 'target/format mismatch')
-    require(report['flavor'] in ('default', 'mcp', 'full'), 'invalid flavor')
+    require(report['flavor'] in FLAVORS, 'invalid flavor')
     for field, length in [('commit', 40), ('binary_sha256', 64)]:
         require(isinstance(report[field], str) and re.fullmatch('[0-9a-f]{' + str(length) + '}', report[field]), 'invalid digest')
     require(report['rust_commit'] == UNKNOWN or (isinstance(report['rust_commit'], str) and re.fullmatch('[0-9a-f]{40}', report['rust_commit'])), 'invalid rust commit')
@@ -94,7 +97,7 @@ def cstring(data, offset, end):
     return data[offset:stop].decode('ascii')
 
 
-def parse_binary(data, target):
+def parse_binary(data, target, *, check_windows_baseline=False):
     kind, machine = TARGETS[target]
     require(0 < len(data) <= MAX_BINARY, 'binary size limit')
     result = dict(format=kind, dependencies=[], delay_imports_present=False,
@@ -134,6 +137,9 @@ def parse_binary(data, target):
         require(data[pe:pe+4] == b'PE\0\0' and word(data,pe+4,'<H') == machine, 'PE target mismatch')
         opt, opt_size = pe+24, word(data,pe+20,'<H')
         require(opt_size >= 112 and opt+opt_size <= len(data) and word(data,opt,'<H') == 0x20b, 'invalid PE optional header')
+        if check_windows_baseline:
+            require(word(data,opt+68,'<H') == 3, 'PE must use the console subsystem')
+            require(word(data,opt+70,'<H') & 0x140 == 0x140, 'PE must enable ASLR and NX')
         result['linker_version'] = f'{data[opt+2]}.{data[opt+3]}'
         section, count = opt+opt_size, word(data,pe+6,'<H')
         require(0 < count <= 96 and section+40*count <= len(data), 'invalid PE sections')
@@ -157,6 +163,20 @@ def parse_binary(data, target):
                     break
                 start,string_end = rva(word(data,cursor+12))
                 result['dependencies'].append(cstring(data,start,string_end).lower())
+                if check_windows_baseline:
+                    thunk, thunk_end = rva(word(data,cursor) or word(data,cursor+16))
+                    while thunk + 8 <= thunk_end:
+                        value = word(data,thunk,'<Q')
+                        if not value:
+                            break
+                        if value < 1 << 63:  # Ordinal imports have the high bit set.
+                            hint, name_end = rva(value)
+                            name = cstring(data,hint+2,name_end)
+                            require(name not in WINDOWS_LATE_IMPORTS,
+                                    f'PE imports {name}, unavailable on early Windows 10')
+                        thunk += 8
+                    else:
+                        raise ValueError('unterminated PE import thunk table')
                 cursor += 20
             else:
                 raise ValueError('too many imports')
@@ -184,10 +204,10 @@ def extract_version(text, pattern):
     return match[1] if match and version(match[1]) else UNKNOWN
 
 
-def collect(binary, target, flavor, commit, inputs):
+def collect(binary, target, flavor, commit, inputs, *, check_windows_baseline=False):
     require(binary.is_file() and not binary.is_symlink() and binary.stat().st_size <= MAX_BINARY, 'invalid binary')
     data = binary.read_bytes()
-    parsed = parse_binary(data,target)
+    parsed = parse_binary(data,target,check_windows_baseline=check_windows_baseline)
     kind = parsed['format']
     report = dict(schema=1, diagnostic_only=True, distribution_allowed=False,
         commit=commit,target=target,flavor=flavor,binary_sha256=hashlib.sha256(data).hexdigest(),binary_size=len(data),
@@ -251,7 +271,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,required=True)
     parser.add_argument('--target',choices=TARGETS,required=True)
-    parser.add_argument('--flavor',choices=['default','mcp','full'],required=True)
+    parser.add_argument('--flavor',choices=FLAVORS,required=True)
     parser.add_argument('--commit',required=True)
     parser.add_argument('--inputs',type=Path,default=Path('dist'))
     parser.add_argument('--output',type=Path,default=Path('dist/runtime-audit.json'))

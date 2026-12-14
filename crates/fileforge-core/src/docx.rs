@@ -4,7 +4,12 @@ use crate::ooxml_compat::{
 };
 use crate::{xlsx, Diagnostic, Error, Format, Policy, Report};
 use serde::Serialize;
-use std::{collections::BTreeMap, io::Read, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read},
+    path::Path,
+    time::Instant,
+};
 use xlsx::Node;
 pub mod fields;
 pub mod images;
@@ -24,8 +29,45 @@ pub const MAX_LAYOUT_BREAKS: usize = 10_000;
 pub const MAX_LINK_METADATA_BYTES: usize = 1024 * 1024;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const VML: &str = "urn:schemas-microsoft-com:vml";
 pub(crate) const DOC_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+
+/// Check an admitted DOCX's main XML for a legacy VML text box followed by
+/// an ordinary text run in the same paragraph. This checks XML elements only.
+pub fn has_vml_textbox_order_risk(source: &[u8]) -> Result<bool, Error> {
+    fn contains_textbox(node: &Node) -> bool {
+        node.is(VML, "textbox") && node.children.iter().any(|child| child.is(W, "txbxContent"))
+            || node.children.iter().any(contains_textbox)
+    }
+
+    fn paragraph_has_box_before_text(node: &Node) -> bool {
+        if node.is(W, "p") {
+            let mut seen_box = false;
+            for item in node
+                .children
+                .iter()
+                .filter(|child| child.is(W, "r"))
+                .flat_map(|run| &run.children)
+            {
+                if seen_box && item.is(W, "t") {
+                    return true;
+                }
+                seen_box |= item.is(W, "pict") && contains_textbox(item);
+            }
+        }
+        node.children.iter().any(paragraph_has_box_before_text)
+    }
+
+    let mut zip = zip::ZipArchive::new(Cursor::new(source)).map_err(|_| invalid())?;
+    let xml = crate::container::read_declaration(&mut zip, "word/document.xml", MAX_INPUT_BYTES)?;
+    let root = xlsx::xml(&xml).map_err(mapped)?;
+    if !root.is(W, "document") {
+        return Err(invalid());
+    }
+    let body = unique(&root, "body")?.ok_or_else(invalid)?;
+    Ok(paragraph_has_box_before_text(body))
+}
 #[derive(Debug, Serialize)]
 pub struct Document {
     pub format: &'static str,

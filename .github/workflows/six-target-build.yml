@@ -60,7 +60,7 @@ jobs:
             python_arch: arm64
             binary: fileforge.exe
     env:
-      RUST_VERSION: 1.98.1
+      RUST_VERSION: 1.99.0
       # Keep binary distribution paused until explicit owner distribution approval and review are complete.
       DISTRIBUTION_ENABLED: "false"
       BUILD_FLAVOR: ${{ matrix.flavor.name }}
@@ -104,6 +104,7 @@ jobs:
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
               sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain "$RUST_VERSION-$TARGET"
               source "$HOME/.cargo/env"
+              rustup component add rust-docs --toolchain "$RUST_VERSION-$TARGET"
               rustc -vV > dist/rustc.txt
               getconf GNU_LIBC_VERSION > dist/build-libc.txt
               feature_args=()
@@ -128,7 +129,7 @@ jobs:
       - name: Install pinned native Rust (Windows and macOS)
         if: runner.os != 'Linux'
         run: |
-          rustup toolchain install "$RUST_VERSION-$TARGET" --profile minimal
+          rustup toolchain install "$RUST_VERSION-$TARGET" --profile minimal --component rust-docs --no-self-update
           rustup default "$RUST_VERSION-$TARGET"
           rustc -vV > dist/rustc.txt
       - name: Build and test native release (Windows and macOS)

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "rust_commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4",
+  "notices": [
+    {
+      "path": "upstream/rust-1.99.0/compiler-builtins.txt",
+      "sha256": "ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b",
+      "git_blob_sha1": "00ae6140bd54e1b538d833f60438e11ed8be12cf",
+      "source_url": "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/compiler-builtins/LICENSE.txt"
+    },
+    {
+      "path": "upstream/rust-1.99.0/libm.txt",
+      "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7",
+      "git_blob_sha1": "2f8e41f147472510b05e0adeadf350df6f5a6b96",
+      "source_url": "https://github.com/rust-lang/rust/blob/b940084d7eb6a299eb4bfeb8e34901bc051e7ac4/library/compiler-builtins/libm/LICENSE.txt"
+    }
+  ]
+}

@@ -23,6 +23,32 @@
       }
     },
     {
+      "name": "alloc-no-stdlib",
+      "version": "2.0.4",
+      "license": "BSD-3-Clause",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "cc7bb162ec39d46ab1ca8c77bf72e890535becd1751bb45f64c597edb4c8c6b3",
+      "files": {
+        "LICENSE": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
+      }
+    },
+    {
+      "name": "alloc-stdlib",
+      "version": "0.2.4",
+      "license": "BSD-3-Clause",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "0e76a019e91224d279006ff972f1e984179a6e9feb050adba6ce8274aef23195",
+      "files": {},
+      "upstream_notices": [
+        {
+          "path": "upstream/alloc-stdlib-0.2.4/LICENSE",
+          "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
+          "git_blob_sha1": "cd496ba72eb37e83a44958358d1f89a8a28cbc15",
+          "source_url": "https://github.com/dropbox/rust-alloc-no-stdlib/blob/ae42d22078b98549e987d2f03d12df7b984fde47/LICENSE"
+        }
+      ]
+    },
+    {
       "name": "android_system_properties",
       "version": "0.1.6",
       "license": "MIT OR Apache-2.0",
@@ -89,6 +115,27 @@
       }
     },
     {
+      "name": "arrayref",
+      "version": "0.3.9",
+      "license": "BSD-2-Clause",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb",
+      "files": {
+        "LICENSE": "1bc7e6f475b3ec99b7e2643411950ae2368c250dd4c5c325f80f9811362a94a1"
+      }
+    },
+    {
+      "name": "arrayvec",
+      "version": "0.7.8",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "4da95ec4ecb65b738d470b7d762894ad9c97da93e6cbfb18b570fc2c96f4b871"
+      }
+    },
+    {
       "name": "autocfg",
       "version": "1.5.1",
       "license": "Apache-2.0 OR MIT",
@@ -97,6 +144,17 @@
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "27995d58ad5c1145c1a8cd86244ce844886958a35eb2b78c6b772748669999ac"
+      }
+    },
+    {
+      "name": "base64",
+      "version": "0.22.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7"
       }
     },
     {
@@ -128,6 +186,27 @@
       "files": {
         "LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
         "LICENSE-MIT": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+      }
+    },
+    {
+      "name": "brotli",
+      "version": "8.0.4",
+      "license": "BSD-3-Clause AND MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3",
+      "files": {
+        "LICENSE.BSD-3-Clause": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae",
+        "LICENSE.MIT": "3d180008e36922a4e8daec11c34c7af264fed5962d07924aea928c38e8663c94"
+      }
+    },
+    {
+      "name": "brotli-decompressor",
+      "version": "5.0.3",
+      "license": "BSD-3-Clause/MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3a32acac15fe1967bc3986b2a6347dffc965602354ea6f450ad07e8bfd253583",
+      "files": {
+        "LICENSE": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
       }
     },
     {
@@ -193,6 +272,41 @@
       }
     },
     {
+      "name": "bytemuck",
+      "version": "1.25.2",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797",
+      "files": {
+        "LICENSE-APACHE": "e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb",
+        "LICENSE-MIT": "9df9ba60a11af705f2e451b53762686e615d86f76b169cf075c3237730dbd7e2",
+        "LICENSE-ZLIB": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151"
+      }
+    },
+    {
+      "name": "bytemuck_derive",
+      "version": "1.12.1",
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c",
+      "files": {
+        "LICENSE-APACHE": "e3ba223bb1423f0aad8c3dfce0fe3148db48926d41e6fbc3afbbf5ff9e1c89cb",
+        "LICENSE-MIT": "9df9ba60a11af705f2e451b53762686e615d86f76b169cf075c3237730dbd7e2",
+        "LICENSE-ZLIB": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151"
+      }
+    },
+    {
+      "name": "byteorder-lite",
+      "version": "0.1.0",
+      "license": "Unlicense OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495",
+      "files": {
+        "LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+        "UNLICENSE": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+      }
+    },
+    {
       "name": "bytes",
       "version": "1.12.1",
       "license": "MIT",
@@ -200,6 +314,16 @@
       "archive_sha256": "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04",
       "files": {
         "LICENSE": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42"
+      }
+    },
+    {
+      "name": "castaway",
+      "version": "0.2.4",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a",
+      "files": {
+        "LICENSE": "f98e09091d5ae02b2f2ec1ead4f7f28c4c44d1cb98b078739ba67091637e170c"
       }
     },
     {
@@ -222,6 +346,16 @@
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+      }
+    },
+    {
+      "name": "cfg_aliases",
+      "version": "0.2.2",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527",
+      "files": {
+        "LICENSE": "31b94860253d8ec7b4529f51901044d3b459d6292d996504a36b1bae3a36a812"
       }
     },
     {
@@ -392,6 +526,27 @@
       }
     },
     {
+      "name": "color",
+      "version": "0.3.3",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "2ec7c5eb7a16992b1904d76c517d170ab353b0e0b3d5a0c81a8a0cd1037893cf",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+      }
+    },
+    {
+      "name": "color_quant",
+      "version": "1.1.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b",
+      "files": {
+        "LICENSE": "592dc80f1a865d20d61a2006a2d29ce34a2bc28cd7e868ab300fdeed6da154ca"
+      }
+    },
+    {
       "name": "colorchoice",
       "version": "1.0.5",
       "license": "MIT OR Apache-2.0",
@@ -403,6 +558,16 @@
       }
     },
     {
+      "name": "compact_str",
+      "version": "0.10.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "79fcda08c33bb58b97008b2cdada6622500e949e060f5913361763121abd2416",
+      "files": {
+        "LICENSE": "0d52feec79589df30138dad3800323fe5686b764b73347330a2dfef8ac83efe8"
+      }
+    },
+    {
       "name": "const-oid",
       "version": "0.10.2",
       "license": "Apache-2.0 OR MIT",
@@ -411,6 +576,18 @@
       "files": {
         "LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
         "LICENSE-MIT": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+      }
+    },
+    {
+      "name": "constant_time_eq",
+      "version": "0.6.2",
+      "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-CC0": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+        "LICENSE-MIT0": "9a3aeb3f63659c4c6302d315e1d98784d1e8559858a47ff9562e091bb922d28d"
       }
     },
     {
@@ -707,6 +884,16 @@
       }
     },
     {
+      "name": "core_maths",
+      "version": "0.1.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30",
+      "files": {
+        "LICENSE": "9ebf8c4cc0b735ca13a766451f7b8097db3185975ceb2ba94b5abf439156a91f"
+      }
+    },
+    {
       "name": "cpufeatures",
       "version": "0.3.1",
       "license": "MIT OR Apache-2.0",
@@ -715,6 +902,479 @@
       "files": {
         "LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
         "LICENSE-MIT": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+      }
+    },
+    {
+      "name": "craft-cfb",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-codepage",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=d0193d7e94b5ec180ecc2a152ea72047d39ac632#d0193d7e94b5ec180ecc2a152ea72047d39ac632",
+      "commit": "d0193d7e94b5ec180ecc2a152ea72047d39ac632",
+      "files": {
+        "ATTRIBUTION.md": "2fe187f3caacfa1a0dc4446a16ede557811209d7acadd545dd27775df5f8784e",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-deckcraft-format",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=254e9a409b410dc93c0e06ff66cd1e767893ac32#254e9a409b410dc93c0e06ff66cd1e767893ac32",
+      "commit": "254e9a409b410dc93c0e06ff66cd1e767893ac32",
+      "files": {
+        "ATTRIBUTION.md": "ef152370d85f8527ce14108c067a655c87b74fc717288c5d68ca5aff089cf043",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "48e932131011f4699d12351aa7655ab3bf720d6bd757f28e3a49397126b61747",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-drawingml",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-metafile",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=f428c3d36e0faf3924b76956a01334c051543527#f428c3d36e0faf3924b76956a01334c051543527",
+      "commit": "f428c3d36e0faf3924b76956a01334c051543527",
+      "files": {
+        "ATTRIBUTION.md": "2fe187f3caacfa1a0dc4446a16ede557811209d7acadd545dd27775df5f8784e",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-opc",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-pdf",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=63196e66f3033a6623eb629af95a104d26986725#63196e66f3033a6623eb629af95a104d26986725",
+      "commit": "63196e66f3033a6623eb629af95a104d26986725",
+      "files": {
+        "ATTRIBUTION.md": "09770efaf47bc41b4b3d76f8d894040a14a2aa9f46321f1558c2c455af1dd464",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "38297fad7f4cc637cdcb600b802a3a1b5c3b318ba62267ae084de7d7e9179399",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-pptx",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-rtf",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=d0193d7e94b5ec180ecc2a152ea72047d39ac632#d0193d7e94b5ec180ecc2a152ea72047d39ac632",
+      "commit": "d0193d7e94b5ec180ecc2a152ea72047d39ac632",
+      "files": {
+        "ATTRIBUTION.md": "2fe187f3caacfa1a0dc4446a16ede557811209d7acadd545dd27775df5f8784e",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-xml",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-zip",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=254e9a409b410dc93c0e06ff66cd1e767893ac32#254e9a409b410dc93c0e06ff66cd1e767893ac32",
+      "commit": "254e9a409b410dc93c0e06ff66cd1e767893ac32",
+      "files": {
+        "ATTRIBUTION.md": "ef152370d85f8527ce14108c067a655c87b74fc717288c5d68ca5aff089cf043",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "48e932131011f4699d12351aa7655ab3bf720d6bd757f28e3a49397126b61747",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
+      }
+    },
+    {
+      "name": "craft-zip",
+      "version": "0.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=8048f8ef92da80fb3ce5a056d59ca591ee66faf1#8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "commit": "8048f8ef92da80fb3ce5a056d59ca591ee66faf1",
+      "files": {
+        "ATTRIBUTION.md": "ec042cc7293dd0965aa17ebd3682c46252c46d14570d93cbebc096f20018ca81",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "52b4c8d45262b79241688d86b294b653e995df4fca356c012558469831596fbc",
+        "licenses/dwg/acadrust-MPL-2.0.txt": "948612a236d43b2c62a04db9782076b31de31d8d803ecb88bb7b01458a95179c",
+        "licenses/dwg/acadrust-THIRD_PARTY_NOTICES.md": "a823e024c6a230e0ff0563ba7b028f73f873a2717f1a591ba510e31044c90eb8",
+        "licenses/jpeg-encoder-0.6.1/IJG-NOTICE.txt": "432424ca69caaa82565c0491c11cdab311a2e7d39180970b8ba22017996bf678",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "licenses/jpeg-encoder-0.6.1/LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503",
+        "licenses/jpeg-encoder-0.6.1/SIMD-NOTICE.txt": "ee36eeaa9df1f7f09c7046f428ce4a848fcf518394e63d3e2125ec261949e8ba",
+        "licenses/jpeg-encoder-0.6.1/SOURCE.json": "2280d5f4d72552b525ab9630a3ab6a1bb59bd86817e53f5429ecabd667563813",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0"
       }
     },
     {
@@ -729,6 +1389,51 @@
       }
     },
     {
+      "name": "crossbeam-channel",
+      "version": "0.5.17",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab",
+        "LICENSE-THIRD-PARTY": "b16db96b93b1d7cf7bea533f572091ec6bca3234fbe0a83038be772ff391a44c"
+      }
+    },
+    {
+      "name": "crossbeam-deque",
+      "version": "0.8.8",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab"
+      }
+    },
+    {
+      "name": "crossbeam-epoch",
+      "version": "0.9.21",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab"
+      }
+    },
+    {
+      "name": "crossbeam-utils",
+      "version": "0.8.23",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "5734ed989dfca1f625b40281ee9f4530f91b2411ec01cb748223e7eb87e201ab"
+      }
+    },
+    {
       "name": "crypto-common",
       "version": "0.2.2",
       "license": "MIT OR Apache-2.0",
@@ -737,6 +1442,146 @@
       "files": {
         "LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
         "LICENSE-MIT": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
+      }
+    },
+    {
+      "name": "deckcraft-anim",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-color",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-fonts",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-format",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-geom",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-model",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-pdf",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-pptx",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-render",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "deckcraft-text",
+      "version": "0.19.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/deckcraft?rev=4a980c33ddf37eb64157777fcaeab6d19baa5878#4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "commit": "4a980c33ddf37eb64157777fcaeab6d19baa5878",
+      "files": {
+        "ATTRIBUTION.md": "c395395d128256a48f7eee32d8c083f9d4f4f4e0df4cbd224cf6f915c512b0f8",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "90e96fef569474cd526350e716e4b05dd32f179ca96d39d61e6b928485e35406",
+        "NOTICE": "ffb327238bcbc6fe66f77d55bbdcadeb29ccc7319e9aa96b067e735dccb750eb",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
       }
     },
     {
@@ -762,6 +1607,17 @@
       }
     },
     {
+      "name": "either",
+      "version": "1.19.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+      }
+    },
+    {
       "name": "encoding_rs",
       "version": "0.8.35",
       "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
@@ -776,16 +1632,41 @@
       "inline_notices": {
         "src/data.rs": {
           "sha256": "b93f34025fe5c6a85b4b9f0037bf58961352bf19c83f91b09b35eb8495625eec",
-          "lines": [1, 39]
+          "lines": [
+            1,
+            39
+          ]
         },
         "src/gb18030_2022.rs": {
           "sha256": "3c2e06492c5e00fcd39515e4af4c560d8cee5c31e7a7e388db682bc9ee33ee32",
-          "lines": [1, 26]
+          "lines": [
+            1,
+            26
+          ]
         },
         "src/lib.rs": {
           "sha256": "c4d9fa1c43105e2310122f1b9197125032e607fe6f79bc22769b340de76e2430",
-          "lines": [1, 39]
+          "lines": [
+            1,
+            39
+          ]
         }
+      }
+    },
+    {
+      "name": "epaint_default_fonts",
+      "version": "0.37.0",
+      "license": "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+      "source": "git+https://github.com/storytold/egui.git?rev=6d518fc799681571963842f95b55a6b68431b15a#6d518fc799681571963842f95b55a6b68431b15a",
+      "commit": "6d518fc799681571963842f95b55a6b68431b15a",
+      "files": {
+        "LICENSE-APACHE": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+        "LICENSE-MIT": "95ca92f5f8ea5231f1580b3a2a799e8260af3114b900e1def5355a7f44bcf60c",
+        "crates/epaint_default_fonts/fonts/Hack-Regular.txt": "47c0cccbeec7e8614548cc485588b28149e7874188df5f41b36efebcee285c87",
+        "crates/epaint_default_fonts/fonts/OFL.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "crates/epaint_default_fonts/fonts/UFL.txt": "2f0015108d68627bd788d313f529c21ff4da2c2c42a5e1f3883acc83480f9002",
+        "crates/epaint_default_fonts/fonts/egui-icons.txt": "36dbbfd79d73974f864116879c17dd11559e1340277385f1ac52d8d29a5f5c79",
+        "crates/epaint_default_fonts/fonts/emoji-icon-font-mit-license.txt": "b9d2c1d909aa149996fd4c91dcb92b2362a04431640c1d200959da94caf8cde1"
       }
     },
     {
@@ -841,6 +1722,18 @@
       }
     },
     {
+      "name": "euclid",
+      "version": "0.22.14",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06",
+      "files": {
+        "COPYRIGHT": "ec82b96487e9e778ee610c7ab245162464782cfa1f555c2299333f8dbe5c036a",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "62065228e42caebca7e7d7db1204cbb867033de5982ca4009928915e4095f3a3"
+      }
+    },
+    {
       "name": "fastrand",
       "version": "2.5.0",
       "license": "Apache-2.0 OR MIT",
@@ -852,6 +1745,16 @@
       }
     },
     {
+      "name": "fax",
+      "version": "0.2.7",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a",
+      "files": {
+        "LICENSE": "7101390b4c8edd752f4c0de47f35d61b44d9cf0ee8dd032115e25644e277cfff"
+      }
+    },
+    {
       "name": "fdeflate",
       "version": "0.3.7",
       "license": "MIT OR Apache-2.0",
@@ -860,6 +1763,39 @@
       "files": {
         "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
         "LICENSE-MIT": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3"
+      }
+    },
+    {
+      "name": "fearless_simd",
+      "version": "0.4.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
+      }
+    },
+    {
+      "name": "fearless_simd",
+      "version": "0.7.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f4beca3cb2444e3304ac30843cc091f44ed58932353cd492ce740067bfce6b12",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
+      }
+    },
+    {
+      "name": "fearless_simd",
+      "version": "1.2.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
       }
     },
     {
@@ -912,10 +1848,10 @@
     },
     {
       "name": "flate2",
-      "version": "1.1.10",
+      "version": "1.1.11",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "archive_sha256": "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb",
+      "archive_sha256": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112"
@@ -928,6 +1864,48 @@
             9
           ]
         }
+      }
+    },
+    {
+      "name": "float-cmp",
+      "version": "0.9.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4",
+      "files": {
+        "LICENSE": "40be1e77825d7e49485a2e43d89bed29dfff29f8f529e71d3c683656021f0d08"
+      }
+    },
+    {
+      "name": "foldhash",
+      "version": "0.2.0",
+      "license": "Zlib",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb",
+      "files": {
+        "LICENSE": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744"
+      }
+    },
+    {
+      "name": "font-types",
+      "version": "0.11.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "5b38ad915f6dadd993ced50848a8291a543bd41ca62bc10740d5e64e2ab4cfd7",
+      "files": {
+        "LICENSE-APACHE": "a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0",
+        "LICENSE-MIT": "8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434"
+      }
+    },
+    {
+      "name": "font-types",
+      "version": "0.12.7",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
       }
     },
     {
@@ -1050,6 +2028,93 @@
       }
     },
     {
+      "name": "gif",
+      "version": "0.13.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "4ae047235e33e2829703574b54fdec96bfbad892062d97fed2f76022287de61b",
+      "files": {
+        "LICENSE-APACHE": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+        "LICENSE-MIT": "77257f3d2181236b1aee78920238062ae64efe13c5d858b2db126e79c9e1b14f"
+      }
+    },
+    {
+      "name": "gif",
+      "version": "0.14.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159",
+      "files": {
+        "LICENSE-APACHE": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+        "LICENSE-MIT": "77257f3d2181236b1aee78920238062ae64efe13c5d858b2db126e79c9e1b14f"
+      }
+    },
+    {
+      "name": "glifo",
+      "version": "0.3.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "282a26c1e23de04bdab3e34a21b6f877a479b96737792516b9b8b8f69b6661be",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "3252fc481fda4d2bad9e1ae675065889abd35c8abb500499ac01e70aaffa02b9"
+      }
+    },
+    {
+      "name": "glifo",
+      "version": "0.4.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "9f1218dedd5348c1b166ec3b8b3cbca49d2f527bd43b3fa072ea5123c523ed3f",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "3252fc481fda4d2bad9e1ae675065889abd35c8abb500499ac01e70aaffa02b9"
+      }
+    },
+    {
+      "name": "glob",
+      "version": "0.3.4",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+      }
+    },
+    {
+      "name": "guillotiere",
+      "version": "0.7.0",
+      "license": "MIT/Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6b17e70c989c36bad147b27a58d148c0741c51448aa5653436547323e524d0ab",
+      "files": {
+        "LICENSE-APACHE": "644d05561bc2dc5993f19d6602894315d925744d854a0413876e203f86c35830",
+        "LICENSE-MIT": "cab31b979edfb1d6ff72a9a84e1092a9b68954022fc3f253338e64879961b8d2"
+      }
+    },
+    {
+      "name": "half",
+      "version": "2.7.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+      }
+    },
+    {
+      "name": "harfrust",
+      "version": "0.13.3",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "948d0741125ba89cd3e1c23e5642415b6ade7e1d29d67ba25fb925b533e989d6",
+      "files": {
+        "LICENSE": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2"
+      }
+    },
+    {
       "name": "hashbrown",
       "version": "0.17.1",
       "license": "MIT OR Apache-2.0",
@@ -1058,6 +2123,97 @@
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2"
+      }
+    },
+    {
+      "name": "hayro",
+      "version": "0.8.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "4675ff5acd7ca41c0c34ccd2a3a154f5c86d8b5ec92bef0a114bfb194969e2af",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
+      }
+    },
+    {
+      "name": "hayro-ccitt",
+      "version": "0.4.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "2866f0d976e76497480b853d5e258dab6e4b89ecfe991124e08f15dfa8fd03ad",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
+      }
+    },
+    {
+      "name": "hayro-cmap",
+      "version": "0.1.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a14afde3344be69225fec4f6f44f6a219a3a492f9d8301eb25ef608fe4b7014c",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "assets/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29"
+      }
+    },
+    {
+      "name": "hayro-interpret",
+      "version": "0.8.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ac9df074ff163a63864cec9b0bf640ccbff8abf4e44481df7369ce0ac172ffbe",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7"
+      }
+    },
+    {
+      "name": "hayro-jbig2",
+      "version": "0.3.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "000e025850f4592ddcaee85640db70704151f2bafd43b6f431aa5b6a2c6a35a9",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
+      }
+    },
+    {
+      "name": "hayro-jpeg2000",
+      "version": "0.4.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "122c5f834c37a2260b9c851bb8be685cf539b2a8b94b704a931ef7d2525d5835",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "assets/LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "hayro-postscript",
+      "version": "0.2.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "bc2d80da85f31c3fdc0366431f44cfd645a9da1e242ed1f4a61f213d9765660f",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
+      }
+    },
+    {
+      "name": "hayro-syntax",
+      "version": "0.8.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6cdc818d8d265dcb42081d488f7599df4f73fb79e9d347ecedcd3c23809d2026",
+      "files": {
+        "LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac"
       }
     },
     {
@@ -1105,6 +2261,38 @@
       }
     },
     {
+      "name": "image",
+      "version": "0.25.8",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "529feb3e6769d234375c4cf1ee2ce713682b8e76538cb13f9fc23e1400a591e7",
+      "files": {
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3"
+      }
+    },
+    {
+      "name": "image-webp",
+      "version": "0.2.4",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3",
+      "files": {
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3"
+      }
+    },
+    {
+      "name": "imagesize",
+      "version": "0.14.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c",
+      "files": {
+        "LICENSE": "436637bd4909fde7e14c899e9ff2cdd440b5968df12d431f1651f11db19bc2ef"
+      }
+    },
+    {
       "name": "indexmap",
       "version": "2.14.2",
       "license": "Apache-2.0 OR MIT",
@@ -1138,6 +2326,29 @@
       }
     },
     {
+      "name": "jobserver",
+      "version": "0.1.35",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+      }
+    },
+    {
+      "name": "jpeg-encoder",
+      "version": "0.7.1",
+      "license": "(MIT OR Apache-2.0) AND IJG",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6",
+      "files": {
+        "LICENSE-APACHE": "85a884980abd6032fc6b5439ba918ab16db9ac9051b5cf18db9c27c587df07c0",
+        "LICENSE-IJG": "a21e92ec88aefc6823f0c51994783571a849e8d9b43d9ade61ec9d886776721e",
+        "LICENSE-MIT": "4d022727ea392ebba2fe5e9a5f78c610a0eae506b491f3db29c78b6d430d6503"
+      }
+    },
+    {
       "name": "js-sys",
       "version": "0.3.107",
       "license": "MIT OR Apache-2.0",
@@ -1149,6 +2360,51 @@
       }
     },
     {
+      "name": "krilla",
+      "version": "0.8.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/storytold/craft-libs?rev=63196e66f3033a6623eb629af95a104d26986725#63196e66f3033a6623eb629af95a104d26986725",
+      "commit": "63196e66f3033a6623eb629af95a104d26986725",
+      "files": {
+        "ATTRIBUTION.md": "09770efaf47bc41b4b3d76f8d894040a14a2aa9f46321f1558c2c455af1dd464",
+        "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+        "LICENSE-MIT": "2f42c0cafc8ad394d91373fe1f342aee5453850b151a51405c68cae9ada86d26",
+        "NOTICE": "38297fad7f4cc637cdcb600b802a3a1b5c3b318ba62267ae084de7d7e9179399",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-cmap/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-cmap/LICENSE.txt": "742665db9c8e1bc72603c6d319ca3e90b83bd6d95202f0cd4ef11068a07a9c29",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-interpret/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-interpret/assets/CGATS_LICENSE.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-backend/hayro-interpret/assets/LICENSE_FOXIT": "b578cdd2345840ada550bd12519533812320d5f1d21cf4c1c7e1b1b0a31c98b7",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-jbig2/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro-syntax/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-backend/hayro/LICENSE-APACHE": "0cec06e0e55fbc3dc5cee4fca9b607f66cb8f4e4dbcf3b3c013594dd156732e9",
+        "licenses/pdf-backend/hayro/LICENSE-MIT": "51b50e6120c344dcc146bbd6375ca1c78e079d97c8bea76e67a53d6ff0efebac",
+        "licenses/pdf-writer/LICENSE-ICC.txt": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
+        "licenses/pdf-writer/LICENSE_APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "licenses/pdf-writer/LICENSE_MIT": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
+        "licenses/prc-rs/LICENSE.txt": "ddb846513d92153d8fa16b18ed3e7c86953a582f0d2f49f02b29f1bd569dac58",
+        "licenses/ui-test-fonts/OFL-NotoSansArabic.txt": "07fc70bfeb985cc1a87a8587d0a0c80bab11c86c9dc3fd95b6f0cb332f983e96",
+        "licenses/ui-test-fonts/OFL-NotoSansCJK.txt": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+        "licenses/ui-test-fonts/OFL-NotoSansThai.txt": "2e98fd23a52d253db8612cd5942c8f2ff4111b21d2367050fdca91d8ccc374a0",
+        "vendor/krilla/icc/LICENSE": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9"
+      }
+    },
+    {
+      "name": "kurbo",
+      "version": "0.13.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
+      }
+    },
+    {
       "name": "libc",
       "version": "0.2.191",
       "license": "MIT OR Apache-2.0",
@@ -1157,6 +2413,70 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
+      }
+    },
+    {
+      "name": "libdeflate-sys",
+      "version": "1.26.1",
+      "license": "Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d7870e5fbd2766179a937c725fb11f4ca0ef025d982beb61bd3ce755425bd19c",
+      "files": {
+        "LICENSE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "libdeflate/COPYING": "4ad69099cb4374836fd27583d9991e2838cd86b6e4666ab26b2d32582c91e73a"
+      }
+    },
+    {
+      "name": "libdeflater",
+      "version": "1.26.1",
+      "license": "Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "0cbb8285d2e2bd4b8d4155840ae81929354b4ba0d7b3c272c84761ffa2141e1f",
+      "files": {
+        "LICENSE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+      }
+    },
+    {
+      "name": "libm",
+      "version": "0.2.16",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981",
+      "files": {
+        "LICENSE.txt": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+      },
+      "inline_notices": {
+        "src/math/cbrt.rs": {
+          "sha256": "1ed98a0943c46ca48e32af54b6baeb80b6e8da5dda550005711fcb26bfcf12c2",
+          "lines": [
+            1,
+            5
+          ]
+        }
+      }
+    },
+    {
+      "name": "libwebp-sys",
+      "version": "0.9.6",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "54cd30df7c7165ce74a456e4ca9732c603e8dc5e60784558c1c6dc047f876733",
+      "files": {
+        "vendor/AUTHORS": "9f43aafb76998315d1eac1e441fbd8e1edc28107a7d28ae26223d258f577e84a",
+        "vendor/COPYING": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf",
+        "vendor/PATENTS": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c"
+      }
+    },
+    {
+      "name": "linebender_resource_handle",
+      "version": "0.1.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4",
+      "files": {
+        "AUTHORS": "91029dd59a52bfbb49595d445d3a6cd855c080bbcbb2cd55ddfa5da8ae87530a",
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
       }
     },
     {
@@ -1263,6 +2583,157 @@
       }
     },
     {
+      "name": "moxcms",
+      "version": "0.7.11",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ac9557c559cd6fc9867e122e20d2cbefc9ca29d80d027a8e39310920ed2f0a97",
+      "files": {
+        "LICENSE-APACHE.md": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
+        "LICENSE.md": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
+      },
+      "inline_notices": {
+        "src/chad.rs": {
+          "sha256": "39fad161ddf6f581561af2b4736832977ba781526778a6153a01435d70eac7e7",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/chromaticity.rs": {
+          "sha256": "f97f4094a0e5cfe02319e122357b347853ca406c0146dd275eb3aa6525d25cfb",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/avx/interpolator.rs": {
+          "sha256": "2aa75787e5ee4e355d83a459ff98122b59e6f6c48fd4163b7e34264d2f94cbc5",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/avx512/mod.rs": {
+          "sha256": "0d1d91dbfa7b1f0398ac2ab966332969bfb805f855b3bb205ccb704a13651251",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/gray2rgb_extended.rs": {
+          "sha256": "e5b7df1ceb833ed99bf7e58bb52dbb630030b645d00852428556f725c40e4f3c",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/katana/md3x3.rs": {
+          "sha256": "da78b608a2989b4ba60fce2d70643a6810398ff4d5e19f2a778e723bac377206",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/prelude_lut_xyz_rgb.rs": {
+          "sha256": "d5266e9affea4262db4c1b221109145f75fc7ec1cc2c7fefd23d8c2dbb160828",
+          "lines": [
+            1,
+            28
+          ]
+        }
+      }
+    },
+    {
+      "name": "moxcms",
+      "version": "0.8.1",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "bb85c154ba489f01b25c0d36ae69a87e4a1c73a72631fc6c0eb6dde34a73e44b",
+      "files": {
+        "LICENSE-APACHE.md": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
+        "LICENSE.md": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
+      },
+      "inline_notices": {
+        "src/chad.rs": {
+          "sha256": "39fad161ddf6f581561af2b4736832977ba781526778a6153a01435d70eac7e7",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/chromaticity.rs": {
+          "sha256": "f97f4094a0e5cfe02319e122357b347853ca406c0146dd275eb3aa6525d25cfb",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/avx/interpolator.rs": {
+          "sha256": "d34b9303670a16cc845f3610e5e289d883c752c13aae5d2f00dc802a8baa2ae4",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/avx512/mod.rs": {
+          "sha256": "a09ab902d972e8e0940143bcdeda86420b4b24a224c1b88a6d7fb141d8d93dfd",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/gray2rgb_extended.rs": {
+          "sha256": "9f6087eef429ade66b4a6c4d0a20958f66250fc8fd4e54b527df8314881fd49d",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/katana/md3x3.rs": {
+          "sha256": "16318bf063686863a2f55991b0040e8ed539594787bf61ea6d8cd5a32f209ea2",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/prelude_lut_xyz_rgb.rs": {
+          "sha256": "68149cf579140229d6c951f5045f32d66b295a7c74e053254d51d20e987e6687",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/conversions/reduction.rs": {
+          "sha256": "b19464d9eea82dddc846ad8fb7ab014dace2564d9ae16253b345918c0dbd46f2",
+          "lines": [
+            1,
+            28
+          ]
+        }
+      }
+    },
+    {
+      "name": "nix",
+      "version": "0.31.4",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7",
+      "files": {
+        "LICENSE": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+      }
+    },
+    {
+      "name": "nix",
+      "version": "0.32.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc",
+      "files": {
+        "LICENSE": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70"
+      }
+    },
+    {
       "name": "num-traits",
       "version": "0.2.19",
       "license": "MIT OR Apache-2.0",
@@ -1305,6 +2776,26 @@
       }
     },
     {
+      "name": "ordered-channel",
+      "version": "1.2.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "95be4d57809897b5a7539fc15a7dfe0e84141bc3dfaa2e9b1b27caa90acf61ab",
+      "files": {
+        "LICENSE": "2bbfa6228f06ce30f98b4f700b0af8d01bfb457f35a6d5bcb9e4ae1d4996871f"
+      }
+    },
+    {
+      "name": "oxipng",
+      "version": "10.2.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "52a88e3e5c2ad82e691b219e2b45a90eb5a51d26a434c7e191563e957a48e07a",
+      "files": {
+        "LICENSE": "1bc9688d785fa50345f803824ddde000bdabedda9d1803dc41a1fedd81f784fc"
+      }
+    },
+    {
       "name": "pastey",
       "version": "0.2.3",
       "license": "MIT OR Apache-2.0",
@@ -1313,6 +2804,190 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "pdf-writer",
+      "version": "0.15.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+      }
+    },
+    {
+      "name": "peniko",
+      "version": "0.6.1",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "839c8299360d2e998bdb106dc0a6cd71dcc5f4df51df1b620361bf50e283cca6",
+      "files": {
+        "LICENSE-APACHE": "f9946796a8a5bd5981565142fa42e3b0cc36aef6f80e86beaf5905b3c0fef1b5",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
+      }
+    },
+    {
+      "name": "percent-encoding",
+      "version": "2.3.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
+      }
+    },
+    {
+      "name": "phf",
+      "version": "0.13.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf",
+      "files": {
+        "LICENSE": "0ab4d106b6faac07fb6a051815fd1b4d862d730895e2d7d7358c2f13565e7a38"
+      }
+    },
+    {
+      "name": "phf_generator",
+      "version": "0.13.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "135ace3a761e564ec88c03a77317a7c6b80bb7f7135ef2544dbe054243b89737",
+      "files": {
+        "LICENSE": "0ab4d106b6faac07fb6a051815fd1b4d862d730895e2d7d7358c2f13565e7a38"
+      }
+    },
+    {
+      "name": "phf_macros",
+      "version": "0.13.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "812f032b54b1e759ccd5f8b6677695d5268c588701effba24601f6932f8269ef",
+      "files": {
+        "LICENSE": "0ab4d106b6faac07fb6a051815fd1b4d862d730895e2d7d7358c2f13565e7a38"
+      }
+    },
+    {
+      "name": "phf_shared",
+      "version": "0.13.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266",
+      "files": {
+        "LICENSE": "0ab4d106b6faac07fb6a051815fd1b4d862d730895e2d7d7358c2f13565e7a38"
+      }
+    },
+    {
+      "name": "pic-scale",
+      "version": "0.7.14",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d76fd225dc3b8f089eaac369a74f57f557faffbd5da109ddd4e011010ab3ca10",
+      "files": {
+        "LICENSE-APACHE.md": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
+        "LICENSE.md": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
+      },
+      "inline_notices": {
+        "src/alpha_check.rs": {
+          "sha256": "5e95e20b0c202dfc992adf4caa48a835c7e69d768903116e69b362c6f7a01bb2",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/alpha_handle_u16.rs": {
+          "sha256": "7b41e3657a0b27ba58465ec02ea089621f36991ca07a80e907c549870f8b4efe",
+          "lines": [
+            1,
+            29
+          ]
+        },
+        "src/avx2/check_alpha.rs": {
+          "sha256": "596619e43fa2b2e7b39ea8b9f2da50d0d58721500f74e86cb0944c56aa91db53",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/avx2/horizontal_ar30.rs": {
+          "sha256": "b8e4b339e6f3a64d1ef4d2822944c7544d30b60bf98a7947e72d7117a9f35535",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/avx2/plane_u16_lb.rs": {
+          "sha256": "5899b2e469522ca71cae4b5e7c3a82f321d9d6e37f1bab8e5af0c3254d081013",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/avx2/rgba_u16_lb.rs": {
+          "sha256": "74897c9a525865c7cbc660a4c5072534a9e8e5550989a36cbb20500cbe8f536b",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/avx512/avx512_setr.rs": {
+          "sha256": "4f27f10341498fbfd48d62cca3bab3d9cc6c9636a2d6ac40968aab6a2104e88b",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/color_group.rs": {
+          "sha256": "beec2a8ac02bf782da770cc29edaacaef5574d31056ad36b9ab098ca0ceb66ef",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/colors/cvt.rs": {
+          "sha256": "2041451a1234928bed4015fb392f2f46eb8362d2493d33b3587934edd93b7f9f",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/lib.rs": {
+          "sha256": "595eb607ba8e68ed122d461c5933fc2816536e4c2d01f344889eae6644a60ca7",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/neon/plane_u16_hb.rs": {
+          "sha256": "62d044b676d3cfbefb3370384168e44c132aa440bc49feae30986cdafa7cb710",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/neon/vertical_f16_full.rs": {
+          "sha256": "bf0d87d2952d02c9de3a746baae43d25e158d1194ec81cd7f9acbe50fb28b2cb",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/neon/vertical_f32_pair.rs": {
+          "sha256": "ad8d09582c789634f885a65c570fd0fdee7423bf2b3ad8d80719111ec7e8a2d9",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/neon/vertical_pair.rs": {
+          "sha256": "dd430eb9c87ec4c2584aa30add42903bfc09dae3c0e6f57ddd7479ffdedf8634",
+          "lines": [
+            1,
+            28
+          ]
+        }
       }
     },
     {
@@ -1376,6 +3051,17 @@
       ]
     },
     {
+      "name": "polycool",
+      "version": "0.4.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "23c23145f6eac25c28cdcc03d38506a5712a9a8cffb5bd5301457f6173ea696e"
+      }
+    },
+    {
       "name": "proc-macro2",
       "version": "1.0.107",
       "license": "MIT OR Apache-2.0",
@@ -1384,6 +3070,65 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "pxfm",
+      "version": "0.1.30",
+      "license": "BSD-3-Clause OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea",
+      "files": {
+        "LICENSE-APACHE.md": "90bf2d659c43045111b65c733ab2a6d4cbcb422a098368c8c58a9ba3db4ed0c5",
+        "LICENSE.md": "2aa92cada6431e75615e3fe6cb1a9082c98f777d48ae1c087c0da0e37f7b8bff"
+      },
+      "inline_notices": {
+        "src/acos.rs": {
+          "sha256": "5e2ca448b939f4e9bb1fa5f317e4ae4df64f3418b646d59c4449d1b2a6d798d3",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/bessel/alpha0.rs": {
+          "sha256": "7ebf163f01e259f37127a3c14e565260727d1fea1763c6e929dc2625a3037a4b",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/bessel/bessel_exp.rs": {
+          "sha256": "540276371b2e5bd65e4acdf36690f015cfee3c360ab2b1c7f86d1e0ceea7b12e",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/bessel/i0.rs": {
+          "sha256": "80f826010d6d46296c9528371f322742a3f74d5eaac1b52134a05ea042a8d8fa",
+          "lines": [
+            1,
+            28
+          ]
+        },
+        "src/common.rs": {
+          "sha256": "0cae20e773bbbd23f774e1c682578242277760aa7732ae82e17aee77bb6c991b",
+          "lines": [
+            1,
+            28
+          ]
+        }
+      }
+    },
+    {
+      "name": "quick-error",
+      "version": "2.0.1",
+      "license": "MIT/Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3",
+      "files": {
+        "LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "LICENSE-MIT": "058f01fe181608d027fcde7e528fc03ea3cf90f30903c407644b0a9bbc54f500"
       }
     },
     {
@@ -1418,6 +3163,72 @@
       }
     },
     {
+      "name": "rayon",
+      "version": "1.12.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720"
+      }
+    },
+    {
+      "name": "rayon-core",
+      "version": "1.13.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "0621878e61f0d0fda054bcbe02df75192c28bde1ecc8289cbd86aeba2dd72720"
+      }
+    },
+    {
+      "name": "read-fonts",
+      "version": "0.39.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "c4ed38b89c2c77ff968c524145ad65fb010f38af5c7a224b53b81d47ac2daa81",
+      "files": {
+        "LICENSE-APACHE": "a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0",
+        "LICENSE-MIT": "8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434"
+      }
+    },
+    {
+      "name": "read-fonts",
+      "version": "0.41.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
+      "name": "read-fonts",
+      "version": "0.43.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "005c8acf251756c478b0bf402885bfd88a1476020c4c7e6060edc1aa68da38ea",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
+      "name": "read-fonts",
+      "version": "0.44.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d5a0cf4bb6cbce4c29756270d189a5e400ac05e91192161d83a0bcb6e68492e8",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
       "name": "ref-cast",
       "version": "1.0.27",
       "license": "MIT OR Apache-2.0",
@@ -1440,6 +3251,16 @@
       }
     },
     {
+      "name": "rgb",
+      "version": "0.8.53",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4",
+      "files": {
+        "LICENSE": "457b464bc0fba8a3d67d2458569104f5611869f0c1563a1a12d9c51a0bca9261"
+      }
+    },
+    {
       "name": "rmcp",
       "version": "3.8.0",
       "license": "Apache-2.0",
@@ -1447,6 +3268,17 @@
       "archive_sha256": "f8be15815186873ea063bf005011d16c356804973489e40c39116ae3a2878d1f",
       "files": {
         "LICENSE": "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+      }
+    },
+    {
+      "name": "rustc-hash",
+      "version": "2.1.3",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d",
+      "files": {
+        "LICENSE-APACHE": "95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc",
+        "LICENSE-MIT": "30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652"
       }
     },
     {
@@ -1471,6 +3303,28 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "rustybuzz",
+      "version": "0.20.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702",
+      "files": {
+        "LICENSE": "3a7c3f0b887abb7c638faf022d29257418458614c6724b120ceeffb279f9c7d2",
+        "scripts/ms-use/COPYING": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+      }
+    },
+    {
+      "name": "ryu",
+      "version": "1.0.23",
+      "license": "Apache-2.0 OR BSL-1.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-BOOST": "c9bff75738922193e67fa726fa225535870d2aa1059f91452c411736284ad566"
       }
     },
     {
@@ -1624,6 +3478,62 @@
       }
     },
     {
+      "name": "siphasher",
+      "version": "1.0.4",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256",
+      "files": {
+        "COPYING": "c962ee4d1d05ddc138b202b2540219ebc57893fcf97b364852094a9a94ce1365",
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "f9c4c77baa3828004ee54b8a4f2db2e88ed44a6237a493965bf551fac0fcb62d"
+      }
+    },
+    {
+      "name": "skrifa",
+      "version": "0.42.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "0c34617370ae968efb7161bb2beb517d9084659aae19e24b89e3db25b46e4564",
+      "files": {
+        "LICENSE-APACHE": "a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0",
+        "LICENSE-MIT": "8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434"
+      }
+    },
+    {
+      "name": "skrifa",
+      "version": "0.44.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
+      "name": "skrifa",
+      "version": "0.46.2",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d4febebda507fb889c545a37a135517769d1391941013561292897961d1887d6",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
+      "name": "skrifa",
+      "version": "0.47.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "526e654b303ff4ad73a5a40b25de2b3ce3d039c5e3b6da5f89ae6e57004cb40f",
+      "files": {
+        "LICENSE-APACHE": "eba684204073ed715c4abb48129acdfd2bff8ae48339e6a7da3b341d3027b7f0",
+        "LICENSE-MIT": "7b4c9a3946dfcea7967582760e963e27799e225dcf20565c8ef55324bb017427"
+      }
+    },
+    {
       "name": "slab",
       "version": "0.4.12",
       "license": "MIT",
@@ -1634,6 +3544,49 @@
       }
     },
     {
+      "name": "smallvec",
+      "version": "1.16.6",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9"
+      }
+    },
+    {
+      "name": "stable_deref_trait",
+      "version": "1.2.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "5e05b024f653a5ce199e77cbbbd42fb5553562ec714b819421ed0c3e552a75d7"
+      }
+    },
+    {
+      "name": "static_assertions",
+      "version": "1.1.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "ea084a2373ebc1f0902c09266e7bf25a05ab3814c1805bb017ffa7308f90c061"
+      }
+    },
+    {
+      "name": "strict-num",
+      "version": "0.1.1",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731",
+      "files": {
+        "LICENSE": "3085885678bb161f6c472bbd331f66a2550b555eb76128f7f8247779128199c0"
+      }
+    },
+    {
       "name": "strsim",
       "version": "0.11.1",
       "license": "MIT",
@@ -1641,6 +3594,18 @@
       "archive_sha256": "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f",
       "files": {
         "LICENSE": "1e697ce8d21401fbf1bddd9b5c3fd4c4c79ae1e3bdf51f81761c85e11d5a89cd"
+      }
+    },
+    {
+      "name": "subsetter",
+      "version": "0.2.6",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+        "NOTICE": "756e3179c6911701fb3fd41e5a364a7fe38360670955444aab40a0070a512c27"
       }
     },
     {
@@ -1663,6 +3628,16 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "synstructure",
+      "version": "0.14.0",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02",
+      "files": {
+        "LICENSE": "219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59"
       }
     },
     {
@@ -1712,6 +3687,38 @@
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "thread_local",
+      "version": "1.1.10",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5"
+      }
+    },
+    {
+      "name": "tiff",
+      "version": "0.10.3",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "af9605de7fee8d9551863fd692cce7637f548dbd9db9180fcc07ccc6d26c336f",
+      "files": {
+        "LICENSE": "20c097d0de27e2adc179140a3d542091951a030699c7e1c78655f2a2d08d4e3e",
+        "tests/COPYRIGHT": "c341a79df284be8a0321dabda4aa1aeea053b55b4e0db827940c221fcaf29b7b"
+      }
+    },
+    {
+      "name": "tiny-skia-path",
+      "version": "0.12.0",
+      "license": "BSD-3-Clause",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "edca365c3faccca67d06593c5980fa6c57687de727a03131735bb85f01fdeeb9",
+      "files": {
+        "LICENSE": "6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced"
       }
     },
     {
@@ -1776,11 +3783,33 @@
       }
     },
     {
+      "name": "ttf-parser",
+      "version": "0.25.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "f3c9fe731c701ed77fd5fbaac573872af04dc5869385eb9bd5e3c73c42713814"
+      }
+    },
+    {
       "name": "typed-path",
       "version": "0.12.4",
       "license": "MIT OR Apache-2.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "archive_sha256": "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+      }
+    },
+    {
+      "name": "typed-path",
+      "version": "0.13.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e",
       "files": {
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
@@ -1799,6 +3828,41 @@
       }
     },
     {
+      "name": "unicode-bidi",
+      "version": "0.3.18",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5",
+      "files": {
+        "AUTHORS": "1ff3a7c8519b29544bb28ba9b1e7502df0cb764051fb9a1172e60006aa2b8dcc",
+        "COPYRIGHT": "edb20b474f6cbd4f4db066b54a9e0f687d0009d309412a63431189b59b8e2a07",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+      }
+    },
+    {
+      "name": "unicode-bidi-mirroring",
+      "version": "0.4.0",
+      "license": "MIT/Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "59a1fdac3bd550043599bd159fd70f09a1108c2b09e3751d39b11e1ff8e51f00"
+      }
+    },
+    {
+      "name": "unicode-ccc",
+      "version": "0.4.0",
+      "license": "MIT/Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e",
+      "files": {
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "59a1fdac3bd550043599bd159fd70f09a1108c2b09e3751d39b11e1ff8e51f00"
+      }
+    },
+    {
       "name": "unicode-ident",
       "version": "1.0.27",
       "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
@@ -1808,6 +3872,52 @@
         "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
         "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
         "LICENSE-UNICODE": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+      }
+    },
+    {
+      "name": "unicode-linebreak",
+      "version": "0.1.5",
+      "license": "Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f",
+      "files": {
+        "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+      }
+    },
+    {
+      "name": "unicode-properties",
+      "version": "0.1.5",
+      "license": "(MIT OR Apache-2.0) AND Unicode-3.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833",
+      "files": {
+        "COPYRIGHT": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
+        "LICENSE-UNICODE": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96"
+      }
+    },
+    {
+      "name": "unicode-script",
+      "version": "0.5.9",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "aa04c955db05429d464c74d495c1ee677e1866e783a4c3747f9c0cef7756cabf",
+      "files": {
+        "LICENSE-APACHE": "7cbb56d1b5d83d735056b363ab20958524120afafc4ad8206e6be98cdec5d737",
+        "LICENSE-MIT": "7ad3ea8ca3caf894db98c3f31d5d4949173ffa93c883ef19a9e529ad48960f8c"
+      }
+    },
+    {
+      "name": "unicode-segmentation",
+      "version": "1.13.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8",
+      "files": {
+        "COPYRIGHT": "23860c2a7b5d96b21569afedf033469bab9fe14a1b24a35068b8641c578ce24d",
+        "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+        "LICENSE-MIT": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
       }
     },
     {
@@ -1884,6 +3994,98 @@
       }
     },
     {
+      "name": "vello_common",
+      "version": "0.2.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "bbb2141a2bca6e6d598e471fd4d1d7eed8e020aad6a28187edda07f091a325dd",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec"
+      },
+      "inline_notices": {
+        "src/encode.rs": {
+          "sha256": "3ff6be3e039e8dc9439d94c5d12e9054905d2e245adc63ac6850d490c0ba6051",
+          "lines": [
+            980,
+            982
+          ]
+        },
+        "src/flatten_simd.rs": {
+          "sha256": "90424cdf38b981f7d9a7800677c77636f81792c1e0b7b214cba4960e2d2080ba",
+          "lines": [
+            3,
+            6
+          ]
+        }
+      },
+      "upstream_notices": [
+        {
+          "path": "upstream/vello-tiny-skia-locked/LICENSE",
+          "sha256": "6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced",
+          "git_blob_sha1": "d7982d2f083cc77d5380082bac99b9f0e1e87f15",
+          "source_url": "https://github.com/linebender/tiny-skia/blob/68b198a7210a6bbf752b43d6bc4db62445730313/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "vello_common",
+      "version": "0.3.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "73c2fbe53548bcd25c8ff42f75a93770a8611a16b37bee56d7ef7b44e36027f1",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec"
+      },
+      "inline_notices": {
+        "src/encode.rs": {
+          "sha256": "73fe768e17cd5ee786886dae0b1f15eaaff156a088d8128e6c1e7eaad43562b9",
+          "lines": [
+            969,
+            971
+          ]
+        },
+        "src/flatten_simd.rs": {
+          "sha256": "90424cdf38b981f7d9a7800677c77636f81792c1e0b7b214cba4960e2d2080ba",
+          "lines": [
+            3,
+            6
+          ]
+        }
+      },
+      "upstream_notices": [
+        {
+          "path": "upstream/vello-tiny-skia-locked/LICENSE",
+          "sha256": "6d41e05f1d54fe726997cb0334ec539f1dff50600b1d5d90462ec2b392770ced",
+          "git_blob_sha1": "d7982d2f083cc77d5380082bac99b9f0e1e87f15",
+          "source_url": "https://github.com/linebender/tiny-skia/blob/68b198a7210a6bbf752b43d6bc4db62445730313/LICENSE"
+        }
+      ]
+    },
+    {
+      "name": "vello_cpu",
+      "version": "0.2.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec"
+      }
+    },
+    {
+      "name": "vello_cpu",
+      "version": "0.3.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ed1fec424fbba6acf6cbc78bb526447eb77590d95f40419d598870fe37535212",
+      "files": {
+        "LICENSE-APACHE": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
+        "LICENSE-MIT": "adf157330f722fe7cfd5964a2a6974eff851b718228c6735724a11706e6f4dec"
+      }
+    },
+    {
       "name": "wasm-bindgen",
       "version": "0.2.130",
       "license": "MIT OR Apache-2.0",
@@ -1925,6 +4127,465 @@
       "files": {
         "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
         "LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+      }
+    },
+    {
+      "name": "weavon",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7",
+        "THIRD_PARTY_NOTICES.md": "cf37fdfc1060aaba5eb78a4cb3de06e95334160d195f1ece447cd97097ddb244",
+        "third_party/licences/GHC-base.txt": "768c070bd0b7d820d169ee8153d5487acfc262cbbc10dfce18d05c0bb2d2800d",
+        "third_party/licences/KaTeX.txt": "766ccc1f306c885aa45542a9846bbd0a505b27a0374f146778171c2254ce18e3",
+        "third_party/licences/Unicode.txt": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+        "third_party/licences/chocolate-classical-sans-ofl.txt": "2e07464fdfc781cd68f976fcfab13ad30913c04465571c33eaddc7db20f74ad6",
+        "third_party/licences/citeproc.txt": "e667c51e99341b0ea0c59fcfdf635c34302b691f0238ffdb1399c277f5b13124",
+        "third_party/licences/commonmark-hs.txt": "fd910a59600fe49274d33239d3f76b0d24d71d24eba28b684b9784ad583c77ef",
+        "third_party/licences/commonmark-js.txt": "6cc4b9b28cf68e5bd20f9e94859a85cde35095ef4f9d0f7385b0b6166642f50b",
+        "third_party/licences/compact_str.txt": "0d52feec79589df30138dad3800323fe5686b764b73347330a2dfef8ac83efe8",
+        "third_party/licences/croscore-apache2.txt": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "third_party/licences/doclayout.txt": "9526a1f024018ccdaf289a6a7093add867a0a20b186c989facc2593933690e45",
+        "third_party/licences/doctemplates.txt": "d43bad09e1708c73076dbdac2ca457b1fbf1c0e3549aed26d5dd559605444c2b",
+        "third_party/licences/dzslides.txt": "41edfeab44442d3335ace7800731f3d2b1e021ea069042a66c95ee387fed7dcb",
+        "third_party/licences/emojis.txt": "8205d18d96639399b182af7703d238a73382005709182ae773409af050b294f0",
+        "third_party/licences/filepath.txt": "602bc1ce7aca617584d2623d1f0be26b4e4d1bc59986db3356d126869e23cffa",
+        "third_party/licences/flate2.txt": "1f51ca63a8cf1f69e3de458a75ceafcaf998245b64853e99e50152ae08a77e0d",
+        "third_party/licences/gemoji.txt": "7ea1d1fd0602e6623b9a65e791499a0ea5a2f5f60f91bfad78cbaeee19da26e6",
+        "third_party/licences/hslua-modules.txt": "0a333326d5045e532a406e2a3d53e3f74e62268d4e6bf395336d9bbfa7888d61",
+        "third_party/licences/hslua.txt": "dbf45887d3759458bcb41db2927b7e7e93e1a487eaa416c3c3ee4d5793571d20",
+        "third_party/licences/instrument-sans-ofl.txt": "9e27a72ed30eb49a08678f6a5d6ed98ec7ba5368f541637ee0683ec9134ef966",
+        "third_party/licences/lpeg.txt": "19d4726d60dadd2cc9bcd50a2b8f140181a5f828114ae080c290697dd1ddecdc",
+        "third_party/licences/lua.txt": "818c30f0632c690824bde39bd50a03b5aa2203dc3f64d8841d23fbde7b4b1765",
+        "third_party/licences/mlua.txt": "b1eb8921123c14dec66f336c2a4e98abc26c13e2086a94a906721af1eb908312",
+        "third_party/licences/nanum-gothic-ofl.txt": "eeacf16032901d0ed0456876ec77b8f0fda6b3fecec7d972f8543eb602e6c30f",
+        "third_party/licences/nix.txt": "66e3ee1fa7f909ad3c612d556f2a0cdabcd809ad6e66f3b0605015ac64841b70",
+        "third_party/licences/pandoc-templates.txt": "a8271831100e59d976bd7d7015347dcfe03fdf53a83b9ebd448ef01c71f6d79c",
+        "third_party/licences/pandoc-types.txt": "9f0bd78c71eacf3a7824bf5ac7215a1b3d6a2714dc740f261064934c2c721596",
+        "third_party/licences/parsec.txt": "eae9baac9236cb84023f659665e9af6993de24d715350d2300a3c73d784a4252",
+        "third_party/licences/quick-xml.txt": "f0cf9b1c62bbe3bd3a69f5f79c7158f513f612b4940a0a812d1db39d605318bc",
+        "third_party/licences/serde.txt": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+        "third_party/licences/skylighting-core.txt": "ee17b3f8dbde05f5d6d8778b3901673c5937a649d26eb2abbc99a040ea96e4cd",
+        "third_party/licences/stix-two-math-ofl.txt": "0c8825913b60d858aacdb33c4ca6660a7d64b0d6464702efbb19313f5765861a",
+        "third_party/licences/syntax-definitions.txt": "72fe0aa568e5c516d30ce83c41d83c87c0c915c02203bcfca44a0d04360d8047",
+        "third_party/licences/tagsoup.txt": "0726273799b7375fca7f906a9c018af6db37ba87dab43cfdfd7a7d62228b2ef9",
+        "third_party/licences/tex-hyphen.txt": "3a1fa7a9f870db4d5da28337f130ababa57fe0e4e0cc16d67f0012ce3880cf0e",
+        "third_party/licences/typst-codex.txt": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "third_party/licences/unicode-collation.txt": "046ab603832564ab54427a7d9a17758215e5b5955e63816668b899e8693ca746",
+        "third_party/licences/w3centities-f.txt": "aaaed05c95414351ddf6cc1df95c8eeafec8b0c2148e3db6e69ba4790350e3cd",
+        "third_party/licences/zip.txt": "2c5d8e4ca864c90a8dad0dd376344b83b937562208ab22604bf85c8a85ca24d9",
+        "third_party/licences/zlib-rs.txt": "eaebc7f5fa0064c31d996227affb6ee7f1be9c59efcf714cefb3507571c6130f"
+      }
+    },
+    {
+      "name": "weavon-archive",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-ast",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-ast-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-buildutil",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-citeproc",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-commonmark",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-commonmark-cold",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-data",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-docx",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-font",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-highlight",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-highlight-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-html",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-html-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-html-reader",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-html-reader-cold",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-latex-reader",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-latex-reader-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-layout",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-layout-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-markdown",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-markdown-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-markdown-writer",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-math",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-native",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-odt",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-office",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-rtf",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-tabular",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-tagsoup",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-tagsoup-core",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-templates",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-vector",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "weavon-yaml",
+      "version": "0.3.0",
+      "license": "MIT OR Apache-2.0",
+      "source": "git+https://github.com/weavon/weavon.git?rev=a75dcb810c87777066983946a435a89c170ea650#a75dcb810c87777066983946a435a89c170ea650",
+      "commit": "a75dcb810c87777066983946a435a89c170ea650",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "7e6fdbbb497fd30a4f5d13fd9377409df18c3244b4b3e6863f0f032a1b28a4d7"
+      }
+    },
+    {
+      "name": "webp",
+      "version": "0.3.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "c071456adef4aca59bf6a583c46b90ff5eb0b4f758fc347cea81290288f37ce1",
+      "files": {
+        "COPYRIGHT": "52d9cf3f98d3045a980379bfc02b19b8dfecffbeaa75e4e4f29afbf0640dcb3d",
+        "LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+        "LICENSE-MIT": "0a75c93d6d6dddddf0cfe796cd4f4e18e5c68fde52b054ce4c3dd1c652a37144"
+      }
+    },
+    {
+      "name": "weezl",
+      "version": "0.1.12",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88",
+      "files": {
+        "LICENSE-APACHE": "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb",
+        "LICENSE-MIT": "573f5227db835cd30bbdd3aed3f82615f80119a4d5c82b4daf642dbfe2b6afde"
       }
     },
     {
@@ -2005,11 +4666,129 @@
       }
     },
     {
+      "name": "write-fonts",
+      "version": "0.48.1",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "cb731d4c4d93eacc69a1ad2f270f905788a98e4a3438267bcafbe08d3431c8d8",
+      "files": {
+        "LICENSE-APACHE": "a14f7d685a79c0f4fb64aee305527a6d5fa55f2401f4e6d688d7b1301868e6c0",
+        "LICENSE-MIT": "8a62fa27ffdccc3df19dce90f8bb3d572e27aecffc1a383d0c2601834dcec434"
+      }
+    },
+    {
+      "name": "xmp-writer",
+      "version": "0.3.3",
+      "license": "MIT OR Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee",
+      "files": {
+        "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+        "LICENSE-MIT": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+      }
+    },
+    {
+      "name": "yoke",
+      "version": "0.8.4",
+      "license": "Unicode-3.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "417ef3fcf6c300b7dbd25c85531a746931c02ad536f3cf4786ed1e88223340b3",
+      "files": {
+        "LICENSE": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    },
+    {
+      "name": "yoke-derive",
+      "version": "0.8.4",
+      "license": "Unicode-3.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71",
+      "files": {
+        "LICENSE": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    },
+    {
+      "name": "zerocopy",
+      "version": "0.8.66",
+      "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a",
+      "files": {
+        "LICENSE-APACHE": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
+        "LICENSE-BSD": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
+        "LICENSE-MIT": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df"
+      }
+    },
+    {
+      "name": "zerocopy-derive",
+      "version": "0.8.66",
+      "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94",
+      "files": {
+        "LICENSE-APACHE": "9d185ac6703c4b0453974c0d85e9eee43e6941009296bb1f5eb0b54e2329e9f3",
+        "LICENSE-BSD": "83c1763356e822adde0a2cae748d938a73fdc263849ccff6b27776dff213bd32",
+        "LICENSE-MIT": "1a2f5c12ddc934d58956aa5dbdd3255fe55fd957633ab7d0d39e4f0daa73f7df"
+      }
+    },
+    {
+      "name": "zerofrom",
+      "version": "0.1.8",
+      "license": "Unicode-3.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "0ec05a11813ea801ff6d75110ad09cd0824ddba17dfe17128ea0d5f68e6c5272",
+      "files": {
+        "LICENSE": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    },
+    {
+      "name": "zerofrom-derive",
+      "version": "0.1.8",
+      "license": "Unicode-3.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a",
+      "files": {
+        "LICENSE": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+      }
+    },
+    {
+      "name": "zeroize",
+      "version": "1.9.2",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
+      }
+    },
+    {
+      "name": "zeroize_derive",
+      "version": "1.5.0",
+      "license": "Apache-2.0 OR MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328",
+      "files": {
+        "LICENSE-APACHE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "LICENSE-MIT": "b8c6939380a400f53e11923d50fcc4dd2fa1ba8339fd9d04cda38a0251b6c9b0"
+      }
+    },
+    {
       "name": "zip",
       "version": "8.6.0",
       "license": "MIT",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
       "archive_sha256": "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b",
+      "files": {
+        "LICENSE": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
+      }
+    },
+    {
+      "name": "zip",
+      "version": "9.8.2",
+      "license": "MIT",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "2d8dbe089cf6b0448b78f5fc50139ab5aaa40d08ac07cdc1baf2c13add35fcce",
       "files": {
         "LICENSE": "58545fed1565e42d687aecec6897d35c6d37ccb71479a137c0deb2203e125c79"
       }
@@ -2059,6 +4838,47 @@
           "source_url": "https://github.com/vitaut/zmij/blob/b32688a1849d1b8f092c1740c61a6b05ea4679ae/LICENSE"
         }
       ]
+    },
+    {
+      "name": "zopfli",
+      "version": "0.8.4",
+      "license": "Apache-2.0",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11",
+      "files": {
+        "COPYING": "018b1cb87efdf7a04c2fcc13d57ed63f62149113fb207b27ea13430d64f13513"
+      }
+    },
+    {
+      "name": "zune-core",
+      "version": "0.4.12",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "3f423a2c17029964870cfaabb1f13dfab7d092a62a29a89264f4d36990ca414a",
+      "files": {},
+      "upstream_notices": [
+        {
+          "path": "upstream/zune-image-locked/LICENSE-ZLIB",
+          "sha256": "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352",
+          "git_blob_sha1": "582ec653390adaf4893b71f3e113a6ac4d392463",
+          "source_url": "https://github.com/etemesi254/zune-image/blob/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE-ZLIB"
+        },
+        {
+          "path": "upstream/zune-image-locked/LICENSE.md",
+          "sha256": "c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c",
+          "git_blob_sha1": "4761bfa9a6eb62b4a85927b479294df2fdf1a307",
+          "source_url": "https://github.com/etemesi254/zune-image/blob/f8fbb123d5ed04441e8324a555bfcda0cb1bd28f/LICENSE.md"
+        }
+      ],
+      "inline_notices": {
+        "src/lib.rs": {
+          "sha256": "a627136eedec33bdf69996a43f8e8885c065f94d7c450d1503576e5b5922f44c",
+          "lines": [
+            1,
+            5
+          ]
+        }
+      }
     },
     {
       "name": "zune-core",
@@ -2144,6 +4964,37 @@
         },
         "src/serde.rs": {
           "sha256": "aad9fa47df57bbfc851cfd63c4e9b2f0fe061c1f76bfbd6bb5acdda840799a22",
+          "lines": [
+            1,
+            7
+          ]
+        }
+      }
+    },
+    {
+      "name": "zune-jpeg",
+      "version": "0.4.21",
+      "license": "MIT OR Apache-2.0 OR Zlib",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "archive_sha256": "29ce2c8a9384ad323cf564b67da86e21d3cfdff87908bc1223ed5c99bc792713",
+      "files": {},
+      "upstream_notices": [
+        {
+          "path": "upstream/zune-image-locked/LICENSE-ZLIB",
+          "sha256": "7fa429541e55b1509909e058f2d21a37467e4958ec713b357f6e0cf9dc4ee352",
+          "git_blob_sha1": "582ec653390adaf4893b71f3e113a6ac4d392463",
+          "source_url": "https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE-ZLIB"
+        },
+        {
+          "path": "upstream/zune-image-locked/LICENSE.md",
+          "sha256": "c6dff146a9f31848ac296faa5a08a4253caf2c384c86f906dc99e7fc0a39cc8c",
+          "git_blob_sha1": "4761bfa9a6eb62b4a85927b479294df2fdf1a307",
+          "source_url": "https://github.com/etemesi254/zune-image/blob/fa2c767a01d7d9373911d0bf63e0588553d67e0e/LICENSE.md"
+        }
+      ],
+      "inline_notices": {
+        "src/lib.rs": {
+          "sha256": "40fc652d9dde24f0bd45c2eaa015a706164018e8fb70be36105db7428ee5716d",
           "lines": [
             1,
             7

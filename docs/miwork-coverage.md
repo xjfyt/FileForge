@@ -8,20 +8,36 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 
 2026-11-20 的本地接入在 MiWork 工作树增加显式 PDF 页图、DOCX 正文和 XLSX 静态命名范围分页。以上入口使用管理员配置的本地 FileForge。省略 `engine` 或 `backend` 时仍使用原有自动转换或默认读取。适配源码见 M14–M16。
 
+2026-11-30 的 Windows x64 开发核心已验证 PPTX 页图。`auto` 和 `local` 优先调用支持 `render --backend deckcraft-native --original-slides` 的 FileForge。`local` 在无可用 FileForge 时可走本机 PowerPoint COM 和 Hayro。真实模型任务在两个隔离实例均交付了原第 2 页（隐藏）与第 4 页 PNG，并核对了回执映射、产物 SHA-256 和源文件未改。FileForge 与 PowerPoint 的图表字体和自动刻度有差异。MiWork 的自动安装目录需要通过分发审查的平台资产。
+
 FileForge CLI 新增可选的 Rust Word/PPTX 排版、静态 HTML 到 Word、以及 Linux x2t 旧 Office 升级。它们可按能力报告显式选用，当前 MiWork 的 `MIWORK_FILEFORGE_EXE` 调用列表仍以实际宿主代码为准。x2t 应由宿主另行管理安装目录和进程权限。 [桌面 Office 转换组件](desktop-office-runtime.md)
 
+FileForge 的常规构建提供原生文档转换、MiWork 兼容 profile 和 Markdown → Pandoc JSON。直接调用 `fileforge reformat`。部署、宿主切换和跨平台验收见 [实施计划](proposals/2026-12-07-weavon-pandoc-migration.md)。
+
 表中的「可承接」指同一类本地操作可用 FileForge 实现，仍需适配宿主的参数与回执。「部分」指仅覆盖明确列出的格式、输出或语义。「宿主」指产品权限、第三方服务或业务状态仍由 MiWork 负责。
+
+## Pandoc 3.10 兼容边界
+
+| 能力 | 当前 FileForge 和 MiWork 行为 |
+| --- | --- |
+| 常用文档互转 | 中文版 MiWork 优先使用 FileForge。标准 CLI 提供 16 条原生转换路线，具体组合以能力表为准。旧 worker、未声明的路线可使用已安装的 Pandoc。外部 Office、浏览器和云服务按各自路由处理。 |
+| Word 技能的 Markdown 解析 | 使用 FileForge 生成 Pandoc 文档树，Word 模板和样式由技能应用。三个市场均验证无 Pandoc 生成及旧版回退。 |
+| 输出保真 | Windows x64 对照 175 份源、316 次转换。312 个产物通过技术校验，305 个规范化正文一致，255 个 AST 一致。复杂公式、强调和 VML 文本框顺序仍有差异，远程资源按受限文件策略处理。正文和 AST 一致无法证明版式、分页或逐字节一致。 |
+| 通用 Pandoc 工作流 | 本机 Pandoc 3.10 的输入、输出格式枚举分别为 51、75 项。EPUB、LaTeX 等通用格式互转、Lua/外部过滤器、CSL 文献处理、任意模板和 Pandoc 的 PDF 排版参数仍需 Pandoc 的相应工作流。FileForge 自有的存储内容提取和版式转换各自遵循所声明的能力。 |
+| 发布切换 | Windows x64 已验证本地候选。其他平台最终发行包、许可分发审查和新 FileForge 运行时供给仍是停止 Pandoc 默认供给的发布前置。 |
+
+格式枚举取自仓库用于对照的 Pandoc 3.10 可执行文件；参数语义见 [Pandoc 官方手册](https://pandoc.org/MANUAL.html)。实际样本、宿主、打包和回退证据见 [实施与验收记录](proposals/2026-12-07-weavon-pandoc-migration.md#七整合到-fileforge-的常规发行)。
 
 ## 转换、渲染与写入
 
 | MiWork 入口或路线 | 实际实现 | FileForge 覆盖与接入边界 | MiWork 证据 |
 | --- | --- | --- | --- |
 | `file_convert` Office → PDF | Word、演示和 Excel 家族优先 Office 自动化，其次探测到的 LibreOffice；可按市场走云 `toPdf`。Windows 隐藏独立 Microsoft Office 实例；macOS PDF 导出另有 AppleScript 路线 | **可承接显式本地导出**。LibreOffice 后端支持 DOC/DOCX/PPT/PPTX/XLS/XLSX/RTF/ODF 家族，另可选择 WordCraft 或 DeckCraft 的指定格式。Microsoft Office 实例管理和云回退由宿主处理，引擎、字体、分页和版式须独立验收 | M1、M2 |
-| `file_convert` Office → 页图 | Windows 隐藏 Office 导 PDF 后用 Hayro；可按市场走云 `toImg`。WPS 安装探测不代表可隔离的 Microsoft Office 实例。非 Windows 没有相同的本机 Office 页图链 | **可承接显式本地导出**。上述文档由匹配后端导出 PDF，再由 Poppler 生成 PNG 或 JPG。直接调用 FileForge 时，支持 `pdf-render-native` 的构建还可显式选择 LibreOffice 排版加 Hayro 出图。Calc 按其整工作簿打印设置分页 | M1、M2 |
+| `file_convert` Office → 页图 | PPTX 优先 FileForge，Windows 在适用时由隐藏 Office 导 PDF 后用 Hayro。云端 `toImg` 由选路参数和市场控制。WPS 安装探测不代表可隔离的 Microsoft Office 实例 | **已接入 PPTX 原页导出**。其他 Office 样式及相关格式可按文件和环境显式调用合适的 FileForge 后端。配置有 LibreOffice 的原生 PDF 构建可用 LibreOffice 排版加 Hayro 出图。Calc 按工作簿打印设置分页 | M1、M2、2026-11-30 Windows x64 开发核心实测 |
 | `file_convert` PDF → 页图 | 默认本机路线直接通过 Hayro 输出 PNG/JPG。显式 `engine=fileforge` 可读整份，或用一基 `indexes` 或成对的 `beginPage`/`endPage` 选页。可传 `expectedSha256`，成功返回 `renderedPageMap` | **已接入显式本地 worker**。FileForge 需带 `pdf-render-native`，用 `render --backend hayro` 在 worker 进程内处理 PDF。宿主核验清单、页序、格式、尺寸和产物摘要，之后发布并登记产物。[原生 PDF 页图契约](integration-contract.md#原生-pdf-页图) | M1、M2、M14 |
 | `file_convert` XLSX 指定表或区域 → PDF | `sheet` 按精确表名选择，`range` 可限定 A1 打印区域。只走本机 Excel，回执明确输出该表全部打印页 | **可承接显式本地导出**。`render --backend libreoffice --sheet NAME [--range A1:B8]` 打印可见表，支持 PDF、PNG 和 JPG。分页由 Calc 决定，接入时需对照 Microsoft Excel 的效果 | M1、M2 |
-| `file_convert` MD/TXT、HTML → PDF/页图 | HTML 无头浏览器打印。MD/TXT 的页图先用托管 Pandoc 转 HTML，再以源目录为基址打印；MD/TXT → PDF 的矩阵另走 Pandoc 生成 DOCX 后交给 Office | **部分**。MD/TXT/HTML 可先通过 `reformat` 生成 DOCX，再走 `render`。此组合采用文档布局。浏览器 CSS、相对资源和原始 HTML 打印仍由专门后端处理 | M1、M2 |
-| `file_convert` 旧 Office → OOXML、DOCX/MD/HTML 互转 | DOC/PPT/XLS 到同家族 OOXML，Windows Office/macOS AppleScript 与矩阵允许的云服务。MD/HTML/DOCX 的部分路线使用托管 Pandoc | **部分**。`reformat` 支持 LibreOffice 的 DOC/RTF → DOCX、XLS → XLSX、PPT → PPTX，以及 Pandoc 的 MD/HTML/TXT → DOCX、DOCX → MD/HTML/TXT、MD ↔ HTML、HTML → TXT 和 TXT → HTML。只暂存源文件，资源或格式可能省略。MiWork 的同格式复制仍由宿主承担。FileForge CLI 的 `pptx-slice` 可独立生成可编辑 PPTX 选页，按回执校验原页编号和产物。FileForge 另有纯 Rust 的文本、表格和 OOXML 存储内容转换 | M1、M2 |
+| `file_convert` MD/TXT、HTML → PDF/页图 | HTML 走无头浏览器打印。中文版 MD/TXT → 页图优先由 FileForge 生成 HTML 片段，再以受限的源目录为基址打印。MD/TXT → PDF 优先由 FileForge 生成 DOCX，再交 Office 排版。缺少兼容 worker 时可回退到已安装的 Pandoc | **已接入中间转换**。浏览器打印、Office 排版和 PDF 栅格化沿用现有引擎及页图合同。FileForge CLI 也可逐步执行 `reformat` 和 `render`，其排版结果取决于实际选择的渲染后端 | M1、M2、M17 |
+| `file_convert` 旧 Office → OOXML、DOCX/MD/HTML 互转 | DOC/PPT/XLS 到同家族 OOXML，Windows Office/macOS AppleScript 与矩阵允许的云服务。中文版的受支持文档互转优先使用 FileForge，缺少兼容 worker 时可使用已安装的 Pandoc | **已接入受支持的文档互转**。FileForge 以原生路线处理支持的 MD、TXT、DOCX、HTML 和 RTF 组合。二进制 DOC/XLS/PPT 到 OOXML 可继续选 FileForge 支持的相应 Office 后端。MiWork 的同格式复制由宿主承担。FileForge CLI 的 `pptx-slice` 可独立生成可编辑 PPTX 选页并返回原页编号 | M1、M2、M17 |
 | `file_convert` PDF → DOCX | 矩阵仅声明云 `toWord`，客户端没有本机排版恢复链 | **部分**。`reformat` 可将完整且可解码的 PDF 文本层经惰性 Markdown 写入 DOCX，回执标记 `stored_pdf_text_only_no_layout`。页码范围、布局、表格与图像均无重建。需要 OCR、存在未知字形或文本桥接拒绝的文件不会生成产物 | M1、M3 |
 | `file_convert(engine=auto\|local\|remote)` 云转换 | `auto` 按矩阵与失败类型尝试后端；`local` 跳过云；`remote` 跳过本地。中文市场可签名直传，国际市场无该咪鼠云转换端口 | **宿主**。FileForge 渲染明确指定本地后端。宿主负责出网授权、路由和取消、错误分类、工作区准入及产物登记。旧名 `office_export_pdf`、`doc_to_images` 在执行期映射到 `file_convert` | M1、M3 |
 | `workbook_recalculate`、`office_patch`、办公技能创作 | 复算通过 Microsoft Excel 生成新副本；补丁通过版本化定位和技能脚本执行，覆盖原件需 `fileChangeToken`。从零创作由办公技能承担 | **宿主**。FileForge 提取公式文本、元数据和已存缓存；表格转文本或 XLSX 生成不执行公式，也无与宿主编辑版本匹配的补丁入口 | M4 |
@@ -114,3 +130,4 @@ Excel 渲染使用 1 份 XLS 和 4 份 XLSX，确认 60 张 PNG 与 5 张 JPG。
 | M14 | `crates/miwork-product-shell/src/office_toolkit/{file_convert.rs,engines/fileforge_pages.rs,fileforge_worker.rs}` 的显式 PDF 页图、回执核验及有界 worker |
 | M15 | `crates/miwork-product-shell/src/office_toolkit/{tools.rs,fileforge_docx.rs}` 的 DOCX 参数、原件绑定与回执投影 |
 | M16 | `crates/miwork-product-shell/src/office_toolkit/fileforge_xlsx.rs` 和 `crates/miwork-doc-extract/src/spreadsheet/{fileforge.rs,fileforge_paging.rs,fileforge/formulas.rs}` 的命名范围、分页与公式投影 |
+| M17 | MiWork `e2e743366` 中 `crates/miwork-product-shell/src/office_toolkit/engines/{fileforge_reformat,pandoc,pages}.rs` 的转换路线、回退和回执。运行时供给以 MiWork `5b6587768` 为准 |

@@ -18,8 +18,9 @@
 
 - [六目标工作流](../.github/workflows/six-target-build.yml)有六种原生目标和 default/MCP
   两种变体，共 12 个 build job，但 `DISTRIBUTION_ENABLED` 明确为 `false`。
-- [分发政策](../licenses/distribution-review.json)中 owner approval 为 false，
-  源码嵌入 notice/非 Cargo 代码覆盖及六个目标的原生运行库审查全部未解除。
+- 此次历史核对时，分发政策的项目授权尚未记录。2026-12-01 的 FileForge
+  GitLab 构建和 Nexora 分发范围见[现行许可说明](license-packaging.md)。
+  源码嵌入 notice、非 Cargo 代码与六个目标的原生运行库审查仍独立结算。
 - [运行库报告](native-runtime-notice-review.md)仅为诊断，
   `diagnostic_only=true`、`distribution_allowed=false` 是设计要求，不能改写为批准凭证。
 - 原始检查时工作区包版本为 `0.1.0`；当前 [Cargo.toml](../Cargo.toml)及
@@ -79,7 +80,7 @@
    或仅一个汇总 job 的成功掩盖失败。
 3. **native-build（不授予 Release 写权限）。** 每个 matrix job 明确依赖 preflight、
    quality 和 docs 成功。保留现有六目标 × 两变体、`fail-fast=false`、原生
-   架构核验、Rust 1.98.1、release workspace 测试、corpus 和最终可执行文件审计。
+   架构核验、Rust 1.99.0、release workspace 测试、corpus 和最终可执行文件审计。
    Linux 仍在记录的 manylinux_2_28 digest 内构建并强制 tmpfs 原子输出检查；
    Windows 保持静态 CRT，macOS 保持 12.0 deployment target。
    正式候选构建宜使用经验证的固定 image digest，而非仅记录 mutable `latest`。

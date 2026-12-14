@@ -22,14 +22,34 @@ st.html('<style>'+Path(__file__).with_name('style.css').read_text()+'</style>')
 
 
 @st.cache_data(show_spinner=False)
-def inspect(binary, source):
+def inspect(binary, source, binary_revision):
+    """Cache detection against the selected source and binary revision."""
     return invoke(binary, Path(source), ['inspect', Path(source).name, '--sha256'])
 
 
-@st.cache_data(show_spinner=False)
-def capabilities(binary):
-    DATA.mkdir(parents=True, exist_ok=True)
-    return invoke(binary, DATA/'capabilities', ['capabilities'])['report']
+def render_setup(binary, binary_revision):
+    engine_settings = ('PATH', 'PATHEXT', 'ProgramFiles', 'ProgramFiles(x86)', 'FILEFORGE_SOFFICE',
+                       'FILEFORGE_DECKCRAFT', 'FILEFORGE_POPPLER_BIN', 'FILEFORGE_WORDCRAFT')
+    signature = (binary_revision, Path.home(),
+                 tuple(os.environ.get(name) for name in engine_settings))
+    cached = st.session_state.get('render-setup')
+    if cached is None or cached[0] != signature:
+        DATA.mkdir(parents=True, exist_ok=True)
+        result = invoke(binary, DATA/'capabilities', ['capabilities'])
+        caps = result['report']
+        if result['exit_code'] != 0 or caps.get('status') == 'failed':
+            raise RuntimeError(f"读取 FileForge 能力失败 {caps.get('diagnostics', [])}")
+        try:
+            tools, diagnostic = render_tools(binary, caps), None
+        except (RuntimeError, OSError) as error:
+            tools, diagnostic = {}, str(error)
+        cached = (signature, caps, tools, diagnostic)
+        st.session_state['render-setup'] = cached
+    return cached[1:]
+
+
+def refresh_render_setup():
+    st.session_state.pop('render-setup', None)
 
 
 def title(text, subtitle=''):
@@ -206,8 +226,9 @@ st.title('文档工作台')
 st.html('<div class="ff-page-description">预览、读取和转换本地文档。</div>')
 try:
     binary = find_binary()
-    caps = capabilities(str(binary))
-    tools = render_tools(binary, caps)
+    info = binary.stat()
+    binary_revision = (str(binary), info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    caps, tools, engine_diagnostic = render_setup(binary, binary_revision)
 except Exception as error:
     st.error(str(error))
     st.code('./demo/start.sh', language='bash')
@@ -241,6 +262,9 @@ with st.sidebar:
         st.caption('FileForge 路径')
         st.code(str(binary), language=None)
         st.caption('已有渲染工具 · 仅在转换页图时调用')
+        st.button('刷新渲染引擎', on_click=refresh_render_setup)
+        if engine_diagnostic:
+            st.warning(engine_diagnostic)
         st.json({k: bool(v) if k in {'office', 'deckcraft', 'poppler'} else v for k, v in tools.items()}, expanded=False)
         st.json(caps, expanded=False)
     st.caption('预览保持轻量；转换连接 FileForge 的实际能力。')
@@ -255,15 +279,16 @@ if source is None:
     st.stop()
 
 try:
-    inspected = inspect(str(binary), str(source))
+    inspected = inspect(str(binary), str(source), binary_revision)
 except Exception as error:
     st.error(str(error))
     st.stop()
 fmt = infer_format(inspected['report'], source.name)
 if fmt not in FORMATS and fmt != 'gif':
     fmt = 'unknown'
-if st.session_state.get('current-file') != str(source):
-    st.session_state['current-file'] = str(source)
+current_file = (str(source), binary_revision)
+if st.session_state.get('current-file') != current_file:
+    st.session_state['current-file'] = current_file
     for key in ['read-result', 'parse-result', 'convert-result', 'verify-result', 'output-page']:
         st.session_state.pop(key, None)
 available = route_catalog(fmt, caps, tools)
@@ -332,7 +357,8 @@ with st.container(key='workspace'):
             rendering = route['id'].startswith('render-')
             if not route['available']:
                 st.warning(route['reason']+'。这是本机引擎配置问题，不是文件格式不支持。')
-            with st.form('convert-options', border=False):
+            form_key = 'convert-options-' + route['id'] + '-' + route.get('backend', 'fileforge')
+            with st.form(form_key, border=False):
                 convert_sheet = st.text_input('工作表名称（留空按工作簿打印设置）' if rendering else '工作表名称（留空使用首表）', key='convert-sheet') if fmt == 'xlsx' else ''
                 convert_range = st.text_input('单元格范围（选填）', placeholder='A1:D8；页图/PDF 区域导出需填写工作表名称', key='convert-range') if fmt == 'xlsx' else ''
                 slides, max_side = '', 1600
@@ -351,7 +377,9 @@ with st.container(key='workspace'):
             if submitted:
                 with st.spinner('正在生成页图，首次运行可能需要几秒钟…' if rendering else '正在转换…'):
                     try:
-                        st.session_state['convert-result'] = convert(binary, source, fmt, route, compatibility, convert_sheet, convert_range, slides, preserve, max_side)
+                        st.session_state['convert-result'] = convert(
+                            binary, source, fmt, route, compatibility, convert_sheet, convert_range,
+                            slides, preserve, max_side, tools=tools)
                         st.session_state.pop('verify-result', None)
                         st.session_state.pop('output-page', None)
                     except Exception as error:

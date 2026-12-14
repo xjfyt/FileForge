@@ -13,13 +13,26 @@ NAMED = re.compile(r'(^|/)(?:licen[cs]e|notice|copying|copyright|authors)(?:[._-
 MARKER = re.compile(r'copyright|permission is hereby granted|redistribution and use|all rights reserved|derived from|copied from|port(?:ed)? (?:of|from)|SPDX-License-Identifier|licensed under', re.I)
 
 
-def scan_archive(package, archive, lock_checksum):
-    """Read original tar members without extraction or executing package code."""
+def archive_sha256(archive):
     digest = hashlib.sha256()
     with archive.open('rb') as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b''):
             digest.update(chunk)
-    if digest.hexdigest() != lock_checksum or lock_checksum != package['archive_sha256']:
+    return digest.hexdigest()
+
+
+def select_archive(registry_cache, package, checksum):
+    # Cargo may cache identical bytes through crates.io and its sparse mirror.
+    pattern = f"*/{package['name']}-{package['version']}.crate"
+    for archive in sorted(registry_cache.glob(pattern)):
+        if archive_sha256(archive) == checksum:
+            return archive
+    raise ValueError(f"No checksum-matching cached archive: {package['name']} {package['version']}")
+
+
+def scan_archive(package, archive, lock_checksum):
+    """Read original tar members without extraction or executing package code."""
+    if archive_sha256(archive) != lock_checksum or lock_checksum != package['archive_sha256']:
         raise ValueError('archive/lock/inventory checksum mismatch')
     prefix = f"{package['name']}-{package['version']}/"
     result = {'name': package['name'], 'version': package['version'],
@@ -98,14 +111,17 @@ def main():
     lock = tomllib.loads((args.root / 'Cargo.lock').read_text())['package']
     checksums = {(p['name'], p['version'], p.get('source')): p['checksum'] for p in lock if 'checksum' in p}
     results = []
+    git_sources = set()
     for package in inventory:
-        archives = sorted(args.registry_cache.glob(f"*/{package['name']}-{package['version']}.crate"))
-        if len(archives) != 1:
-            raise ValueError(f"expected exactly one cached archive: {package['name']} {package['version']}")
+        if package['source'].startswith('git+'):
+            git_sources.add(package['source'])
+            continue
         checksum = checksums[(package['name'], package['version'], package['source'])]
-        results.append(scan_archive(package, archives[0], checksum))
+        archive = select_archive(args.registry_cache, package, checksum)
+        results.append(scan_archive(package, archive, checksum))
     print(json.dumps({'schema': 1, 'candidate_scan_only': True,
                       'distribution_approval': False, 'text_limit_bytes': MAX_TEXT_BYTES,
+                      'git_sources_outside_registry_scan': sorted(git_sources),
                       'packages': results}, indent=2))
 
 

@@ -28,6 +28,8 @@ pub const MAX_DEFINED_NAME_EXPRESSION_BYTES: usize = 16 * 1024;
 pub const MAX_DEFINED_NAMES_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_CELLS: usize = 100_000;
 pub const MAX_NAMED_RANGE_PAGE_CELLS: usize = 2_000;
+pub const MAX_NAMED_RANGE_PAGES: usize = 8;
+pub const MAX_NAMED_RANGE_BATCH_CELLS: usize = 8_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SHARED_FORMULA_GROUPS: usize = 1024;
 pub const MAX_ARRAY_FORMULAS: usize = 128;
@@ -106,6 +108,8 @@ pub struct SelectionSummary {
     pub defined_name: Option<NamedRangeSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_page: Option<CellPageSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cell_pages: Vec<CellPageSummary>,
     pub range: Option<CellRange>,
     pub source_sheet_count: usize,
     pub source_cell_count: usize,
@@ -120,6 +124,28 @@ pub struct SelectionSummary {
 pub struct NamedRangeCellPage {
     pub offset: usize,
     pub max_cells: usize,
+}
+
+#[derive(Clone, Copy)]
+struct NamedRangePagination {
+    first: NamedRangeCellPage,
+    pages: Option<usize>,
+}
+
+impl NamedRangePagination {
+    fn validate(self) -> Result<(), Error> {
+        self.first.validate()?;
+        if let Some(pages) = self.pages {
+            if !(2..=MAX_NAMED_RANGE_PAGES).contains(&pages)
+                || self.first.max_cells * pages > MAX_NAMED_RANGE_BATCH_CELLS
+            {
+                return Err(selection_error(
+                    "Named range requests 2 to 8 pages and at most 8000 cells in total",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -306,8 +332,9 @@ pub(crate) struct Node {
 impl Node {
     pub(crate) fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
-            .get(&(String::new(), name.into()))
-            .map(String::as_str)
+            .iter()
+            .take_while(|((namespace, _), _)| namespace.is_empty())
+            .find_map(|((_, local), value)| (local == name).then_some(value.as_str()))
     }
     pub(crate) fn required(&self, name: &str) -> Result<&str, Error> {
         self.attr(name).ok_or_else(invalid)
@@ -1656,7 +1683,7 @@ fn filter_workbook(
     mut workbook: Workbook,
     selection: &Selection,
     named: Option<(&str, &[DefinedName])>,
-    page: Option<NamedRangeCellPage>,
+    pagination: Option<NamedRangePagination>,
 ) -> Result<Workbook, Error> {
     if selection.sheet.is_none() && selection.range.is_none() && named.is_none() {
         return Ok(workbook);
@@ -1713,35 +1740,52 @@ fn filter_workbook(
             .collect();
     }
     let mut cell_page = None;
+    let mut cell_pages = Vec::new();
     if let Some(range) = range {
         for sheet in &mut workbook.sheets {
-            let in_range = |cell: &Cell| range.contains(cell.row, cell.column);
-            let page_coordinates: Option<HashSet<_>> = if let Some(page) = page {
-                let matched = sheet.cells.iter().filter(|cell| in_range(cell));
-                let summary = page.summary(matched.clone().count())?;
-                let coordinates = matched
-                    .skip(summary.offset)
-                    .take(summary.returned_cells)
-                    .map(|cell| (cell.row, cell.column))
-                    .collect();
-                cell_page = Some(summary);
-                Some(coordinates)
+            let page_bounds = if let Some(pagination) = pagination {
+                let matched = sheet
+                    .cells
+                    .iter()
+                    .filter(|c| range.contains(c.row, c.column));
+                let total = matched.clone().count();
+                let first = pagination.first;
+                let summary = first.summary(total)?;
+                let returned = if let Some(count) = pagination.pages {
+                    cell_pages.push(summary);
+                    for _ in 1..count {
+                        let Some(offset) = cell_pages.last().and_then(|p| p.next_offset) else {
+                            break;
+                        };
+                        cell_pages.push(NamedRangeCellPage { offset, ..first }.summary(total)?);
+                    }
+                    cell_pages.iter().map(|page| page.returned_cells).sum()
+                } else {
+                    let returned = summary.returned_cells;
+                    cell_page = Some(summary);
+                    returned
+                };
+                // Cells were sorted by row and column during validation. The
+                // first and last matching coordinates bound this contiguous slice.
+                let mut selected = matched
+                    .skip(first.offset)
+                    .take(returned)
+                    .map(|cell| (cell.row, cell.column));
+                selected
+                    .next()
+                    .map(|first| (first, selected.last().unwrap_or(first)))
             } else {
                 None
             };
             let coordinate_is_returned = |row, column| {
-                page_coordinates.as_ref().map_or_else(
-                    || range.contains(row, column),
-                    |coordinates| coordinates.contains(&(row, column)),
-                )
+                range.contains(row, column)
+                    && (pagination.is_none()
+                        || page_bounds
+                            .is_some_and(|(first, last)| (first..=last).contains(&(row, column))))
             };
             let mut anchors = HashSet::new();
-            for cell in sheet
-                .cells
-                .iter()
-                .filter(|cell| coordinate_is_returned(cell.row, cell.column))
-            {
-                let anchor = match cell.formula_metadata {
+            for cell in &sheet.cells {
+                let (row, column) = match cell.formula_metadata {
                     Some(FormulaMetadata::SharedFollower {
                         anchor_row,
                         anchor_column,
@@ -1750,26 +1794,28 @@ fn filter_workbook(
                     | Some(FormulaMetadata::ArrayMember {
                         anchor_row,
                         anchor_column,
-                    }) => Some((anchor_row, anchor_column)),
-                    _ => None,
+                    }) => (anchor_row, anchor_column),
+                    _ => continue,
                 };
-                if let Some((row, column)) = anchor {
-                    if !coordinate_is_returned(row, column) {
-                        anchors.insert((row, column));
-                    }
+                if coordinate_is_returned(cell.row, cell.column)
+                    && !coordinate_is_returned(row, column)
+                {
+                    anchors.insert((row, column));
                 }
             }
             // Original sheet validation already established every anchor. Include
             // formula context only: never copy out-of-range cached cell values.
-            for cell in &sheet.cells {
-                if anchors.contains(&(cell.row, cell.column)) {
-                    sheet.formula_anchors.push(FormulaAnchorContext {
-                        row: cell.row,
-                        column: cell.column,
-                        formula: cell.formula.clone().ok_or_else(invalid)?,
-                        formula_metadata: cell.formula_metadata.clone().ok_or_else(invalid)?,
-                        outside_selected_range: !range.contains(cell.row, cell.column),
-                    });
+            if !anchors.is_empty() {
+                for cell in &sheet.cells {
+                    if anchors.contains(&(cell.row, cell.column)) {
+                        sheet.formula_anchors.push(FormulaAnchorContext {
+                            row: cell.row,
+                            column: cell.column,
+                            formula: cell.formula.clone().ok_or_else(invalid)?,
+                            formula_metadata: cell.formula_metadata.clone().ok_or_else(invalid)?,
+                            outside_selected_range: !range.contains(cell.row, cell.column),
+                        });
+                    }
                 }
             }
             if sheet.formula_anchors.len() != anchors.len() {
@@ -1784,6 +1830,7 @@ fn filter_workbook(
         requested_sheet: selection.sheet.clone(),
         defined_name,
         cell_page,
+        cell_pages,
         range,
         source_sheet_count,
         source_cell_count,
@@ -1852,8 +1899,49 @@ pub fn extract_named_range_with_page(
     expected_sha256: Option<&str>,
     page: Option<NamedRangeCellPage>,
 ) -> ExtractionReport {
-    let file = page
-        .map(NamedRangeCellPage::validate)
+    extract_named_range_paginated(
+        policy,
+        path,
+        name,
+        sheet,
+        expected_sha256,
+        page.map(|first| NamedRangePagination { first, pages: None }),
+    )
+}
+
+/// Return consecutive pages from one validated workbook snapshot.
+pub fn extract_named_range_with_pages(
+    policy: &Policy,
+    path: &Path,
+    name: &str,
+    sheet: Option<SheetSelector>,
+    expected_sha256: Option<&str>,
+    first: NamedRangeCellPage,
+    pages: usize,
+) -> ExtractionReport {
+    extract_named_range_paginated(
+        policy,
+        path,
+        name,
+        sheet,
+        expected_sha256,
+        Some(NamedRangePagination {
+            first,
+            pages: Some(pages),
+        }),
+    )
+}
+
+fn extract_named_range_paginated(
+    policy: &Policy,
+    path: &Path,
+    name: &str,
+    sheet: Option<SheetSelector>,
+    expected_sha256: Option<&str>,
+    pagination: Option<NamedRangePagination>,
+) -> ExtractionReport {
+    let file = pagination
+        .map(NamedRangePagination::validate)
         .transpose()
         .and_then(|_| {
             expected_sha256
@@ -1867,7 +1955,7 @@ pub fn extract_named_range_with_page(
         &Selection { sheet, range: None },
         Some(name),
         expected_sha256,
-        page,
+        pagination,
         file,
     )
 }
@@ -1887,7 +1975,7 @@ fn extract_opened_with_filter(
     selection: &Selection,
     name: Option<&str>,
     expected_sha256: Option<&str>,
-    page: Option<NamedRangeCellPage>,
+    pagination: Option<NamedRangePagination>,
     file: Result<std::fs::File, Error>,
 ) -> ExtractionReport {
     let start = Instant::now();
@@ -1932,7 +2020,7 @@ fn extract_opened_with_filter(
                 }
                 report.input.sha256 = Some(digest);
                 let (workbook, definitions) = parse_workbook(&bytes, &options, &mut log, true)?;
-                filter_workbook(workbook, selection, Some((name, &definitions)), page)
+                filter_workbook(workbook, selection, Some((name, &definitions)), pagination)
             }
             None => apply_selection(parse_with_options(&bytes, &options, &mut log)?, selection),
         }

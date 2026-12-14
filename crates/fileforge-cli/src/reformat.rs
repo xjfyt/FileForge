@@ -1,6 +1,7 @@
-//! Editable-format conversions with explicitly selected local tools.
+//! Editable-format conversions through FileForge or an explicitly selected local tool.
 #[cfg(feature = "html-word-native")]
 mod html_word;
+mod native_document;
 
 use clap::{Args, ValueEnum};
 use fileforge_core::{
@@ -25,6 +26,7 @@ enum Backend {
     Onlyoffice,
     WordcraftNative,
     HtmlNative,
+    Native,
 }
 
 impl Backend {
@@ -35,6 +37,7 @@ impl Backend {
             Self::Onlyoffice => "onlyoffice",
             Self::WordcraftNative => "wordcraft-native",
             Self::HtmlNative => "html-native",
+            Self::Native => "native",
         }
     }
 }
@@ -77,6 +80,7 @@ enum Target {
     Md,
     Txt,
     Html,
+    Json,
 }
 
 impl Target {
@@ -89,6 +93,22 @@ impl Target {
             Self::Md => "md",
             Self::Txt => "txt",
             Self::Html => "html",
+            Self::Json => "json",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Profile {
+    Fileforge,
+    MiworkPandoc,
+}
+
+impl Profile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fileforge => "fileforge",
+            Self::MiworkPandoc => "miwork-pandoc",
         }
     }
 }
@@ -96,8 +116,8 @@ impl Target {
 #[derive(Args)]
 pub(super) struct ReformatArgs {
     input: PathBuf,
-    /// Select a local converter. No automatic fallback.
-    #[arg(long, value_enum)]
+    /// Choose a converter. Defaults to FileForge's built-in converter.
+    #[arg(long, value_enum, default_value = "native")]
     backend: Backend,
     /// Absolute path to pandoc, soffice (soffice.com on Windows), or the optional Linux x2t.
     #[arg(long, required_if_eq_any = [("backend", "pandoc"), ("backend", "libreoffice"), ("backend", "onlyoffice")])]
@@ -108,6 +128,9 @@ pub(super) struct ReformatArgs {
     /// Explicit target format.
     #[arg(long, value_enum)]
     to: Target,
+    /// Select built-in conversion semantics. Defaults to standalone HTML and literal TXT.
+    #[arg(long, value_enum)]
+    profile: Option<Profile>,
     /// Existing operator-controlled parent directory for the new job directory.
     #[arg(long)]
     output_dir: PathBuf,
@@ -126,6 +149,7 @@ enum Conversion {
     X2t,
     Wordcraft,
     Html,
+    NativeDocument,
     Libreoffice {
         input_filter: &'static str,
         output_filter: &'static str,
@@ -137,7 +161,7 @@ enum Conversion {
 }
 
 fn conversion(backend: Backend, from: Source, to: Target) -> Option<Conversion> {
-    use Backend::{HtmlNative, Libreoffice, Onlyoffice, Pandoc, WordcraftNative};
+    use Backend::{HtmlNative, Libreoffice, Native, Onlyoffice, Pandoc, WordcraftNative};
     let (input_filter, output_filter) = match (backend, from, to) {
         (Onlyoffice, Source::Doc, Target::Docx)
         | (Onlyoffice, Source::Xls, Target::Xlsx)
@@ -147,6 +171,13 @@ fn conversion(backend: Backend, from: Source, to: Target) -> Option<Conversion> 
             return Some(Conversion::Wordcraft)
         }
         (HtmlNative, Source::Html, Target::Docx | Target::Doc) => return Some(Conversion::Html),
+        (Native, Source::Md, Target::Docx | Target::Html | Target::Json)
+        | (Native, Source::Txt, Target::Docx | Target::Html)
+        | (Native, Source::Docx | Source::Html | Source::Rtf, Target::Md | Target::Txt)
+        | (Native, Source::Docx | Source::Rtf, Target::Html)
+        | (Native, Source::Html | Source::Rtf | Source::Pdf, Target::Docx) => {
+            return Some(Conversion::NativeDocument)
+        }
         (Libreoffice, Source::Doc, Target::Docx) => ("MS Word 97", "docx:Office Open XML Text"),
         (Libreoffice, Source::Rtf, Target::Docx) => {
             ("Rich Text Format", "docx:Office Open XML Text")
@@ -176,7 +207,9 @@ fn conversion(backend: Backend, from: Source, to: Target) -> Option<Conversion> 
             input_format: input_filter,
             output_format: output_filter,
         },
-        Onlyoffice | WordcraftNative | HtmlNative => unreachable!("Handled without a filter above"),
+        Onlyoffice | WordcraftNative | HtmlNative | Native => {
+            unreachable!("Handled without a filter above")
+        }
     })
 }
 
@@ -189,7 +222,10 @@ pub(super) fn capabilities() -> Value {
                 if let Some(conversion) = conversion(backend, from, to) {
                     if matches!(
                         conversion,
-                        Conversion::X2t | Conversion::Wordcraft | Conversion::Html
+                        Conversion::X2t
+                            | Conversion::Wordcraft
+                            | Conversion::Html
+                            | Conversion::NativeDocument
                     ) {
                         optional_routes.push(json!({
                             "backend": backend.name(),
@@ -199,10 +235,11 @@ pub(super) fn capabilities() -> Value {
                                 Conversion::X2t => cfg!(target_os = "linux"),
                                 Conversion::Wordcraft => cfg!(feature = "word-render-native"),
                                 Conversion::Html => cfg!(feature = "html-word-native"),
+                                Conversion::NativeDocument => cfg!(any(unix, windows)),
                                 _ => unreachable!(),
                             },
                             "external_processes": matches!(conversion, Conversion::X2t),
-                            "required_flag": "--trusted-input"
+                            "required_flag": (!matches!(conversion, Conversion::NativeDocument)).then_some("--trusted-input")
                         }));
                         continue;
                     }
@@ -227,6 +264,16 @@ pub(super) fn capabilities() -> Value {
         "process_lifetime": super::render::process_lifetime(),
         "sandboxed": false,
         "pandoc_reader_writer_sandbox": true,
+        "default_backend": "native",
+        "native_document": {
+            "available": cfg!(any(unix, windows)),
+            "profiles": ["fileforge", "miwork-pandoc"],
+            "default_profile": "fileforge",
+            "pandoc_api_version": [1, 23, 1, 2],
+            "resource_access": "policy_confined_source_directory",
+            "network": false,
+            "external_processes": false
+        },
         "automatic_fallback": false,
         "mcp_available": false,
         "max_input_bytes": MAX_INPUT_BYTES,
@@ -279,7 +326,7 @@ fn validate_input(bytes: &[u8], format: Source) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_output(bytes: &[u8], format: Target) -> Result<(), Error> {
+fn validate_output(bytes: &[u8], format: Target, html_fragment: bool) -> Result<(), Error> {
     let matches = match format {
         Target::Doc => {
             detect(bytes) == Format::Ole2
@@ -290,9 +337,9 @@ fn validate_output(bytes: &[u8], format: Target) -> Result<(), Error> {
                 && standard_office_package(bytes)? == Some(format.extension())
         }
         Target::Md | Target::Txt => valid_text(bytes).is_some(),
-        Target::Html => {
-            valid_text(bytes).is_some_and(|text| text.trim_start().starts_with("<!DOCTYPE html>"))
-        }
+        Target::Html => valid_text(bytes)
+            .is_some_and(|text| html_fragment || text.trim_start().starts_with("<!DOCTYPE html>")),
+        Target::Json => valid_pandoc_json(bytes),
     };
     if !matches {
         return Err(failure(
@@ -307,7 +354,27 @@ fn validate_output(bytes: &[u8], format: Target) -> Result<(), Error> {
     Ok(())
 }
 
-fn stage_pdf_as_markdown(scratch: &Path) -> Result<(PathBuf, u32), Error> {
+fn valid_pandoc_json(bytes: &[u8]) -> bool {
+    // The writer emits this envelope itself. Use a shallow parse so legitimate
+    // document nesting is governed by the conversion limit, rather than JSON recursion.
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        #[serde(rename = "pandoc-api-version")]
+        version: [u8; 4],
+        #[serde(borrow)]
+        meta: &'a serde_json::value::RawValue,
+        #[serde(borrow)]
+        blocks: &'a serde_json::value::RawValue,
+    }
+
+    serde_json::from_slice::<Envelope<'_>>(bytes).is_ok_and(|value| {
+        value.version == [1, 23, 1, 2]
+            && value.meta.get().starts_with('{')
+            && value.blocks.get().starts_with('[')
+    })
+}
+
+fn pdf_as_literal_markdown(scratch: &Path) -> Result<(String, u32), Error> {
     let policy = Policy::new(scratch, MAX_INPUT_BYTES)?;
     let pdf = pdf_text::extract(&policy, Path::new("input.pdf"));
     let document = pdf.document.ok_or_else(|| {
@@ -334,14 +401,21 @@ fn stage_pdf_as_markdown(scratch: &Path) -> Result<(PathBuf, u32), Error> {
             3,
         ));
     }
-    let path = stage_literal_markdown(scratch, &document.text).map_err(|error| {
+    let text = plain_text::literal_markdown(&document.text).map_err(|error| {
         failure(
             "pdf_text_bridge_failed",
             format!("{}: {}", error.code, error.message),
             error.exit_code,
         )
     })?;
-    Ok((path, document.page_count))
+    Ok((text, document.page_count))
+}
+
+fn stage_pdf_as_markdown(scratch: &Path) -> Result<(PathBuf, u32), Error> {
+    let (markdown, page_count) = pdf_as_literal_markdown(scratch)?;
+    let path = scratch.join("source.md");
+    fs::write(&path, markdown).map_err(io_error)?;
+    Ok((path, page_count))
 }
 
 fn stage_literal_markdown(scratch: &Path, text: &str) -> Result<PathBuf, Error> {
@@ -362,7 +436,7 @@ fn configure(
         Conversion::X2t => {
             command.arg(input).arg(artifact);
         }
-        Conversion::Wordcraft | Conversion::Html => {
+        Conversion::Wordcraft | Conversion::Html | Conversion::NativeDocument => {
             unreachable!("Native export is not a subprocess")
         }
         Conversion::Libreoffice {
@@ -402,7 +476,8 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
     if let Some(expected) = args.expect_sha256.as_deref() {
         fileforge_core::validate_expected_sha256(expected)?;
     }
-    if !args.trusted_input {
+    let native_document = args.backend == Backend::Native;
+    if !args.trusted_input && !native_document {
         return Err(invalid(
             "reformat requires --trusted-input; converters run with your OS permissions",
         ));
@@ -419,6 +494,12 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
             3,
         )
     })?;
+    if args.profile.is_some() && !native_document {
+        return Err(invalid(
+            "--profile is only available for FileForge's built-in document conversion",
+        ));
+    }
+    let profile = args.profile.unwrap_or(Profile::Fileforge);
     if matches!(route, Conversion::X2t) && !cfg!(target_os = "linux") {
         return Err(failure(
             "reformat_backend_unavailable",
@@ -426,7 +507,10 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
             3,
         ));
     }
-    let native = matches!(route, Conversion::Wordcraft | Conversion::Html);
+    let native = matches!(
+        route,
+        Conversion::Wordcraft | Conversion::Html | Conversion::NativeDocument
+    );
     if matches!(route, Conversion::Wordcraft) && !cfg!(feature = "word-render-native") {
         return Err(failure(
             "reformat_backend_unavailable",
@@ -443,6 +527,11 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
     }
     let program = match (native, args.engine_exe.as_deref()) {
         (true, None) => None,
+        (true, Some(_)) if native_document => {
+            return Err(invalid(
+                "FileForge's built-in document conversion does not take --engine-exe",
+            ))
+        }
         (true, Some(_)) => {
             return Err(invalid("Native Word conversion does not take --engine-exe"))
         }
@@ -470,6 +559,8 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         fileforge_core::check_expected_sha256(expected, &input_sha256)?;
     }
     validate_input(&bytes, args.from)?;
+    let mut warnings = Vec::new();
+    let mut native_report = None;
     let (bytes, pdf_page_count) = if let Some(program) = program {
         let scratch = tempfile::Builder::new()
             .prefix("fileforge-reformat-work-")
@@ -521,6 +612,32 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
             read_bounded(artifact_file(&artifact)?, MAX_OUTPUT_BYTES)?,
             page_count,
         )
+    } else if native_document {
+        let mut count = None;
+        let bridge;
+        let source_bytes = if args.from == Source::Pdf {
+            let scratch = tempfile::Builder::new()
+                .prefix("fileforge-reformat-work-")
+                .tempdir()
+                .map_err(io_error)?;
+            fs::write(scratch.path().join("input.pdf"), bytes).map_err(io_error)?;
+            let (markdown, page_count) = pdf_as_literal_markdown(scratch.path())?;
+            count = Some(page_count);
+            bridge = markdown;
+            bridge.as_bytes()
+        } else {
+            &bytes
+        };
+        let result = native_document::convert(policy, &args, source_bytes, profile, deadline)?;
+        warnings = result.warnings;
+        native_report = Some((
+            result.losses,
+            result.diagnostics,
+            result.resource_reads,
+            result.missing_resources,
+            result.stored_rtf_text_only,
+        ));
+        (result.bytes, count)
     } else {
         #[cfg(any(feature = "word-render-native", feature = "html-word-native"))]
         {
@@ -563,7 +680,11 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         #[cfg(not(any(feature = "word-render-native", feature = "html-word-native")))]
         unreachable!("disabled native backend accepted above")
     };
-    validate_output(&bytes, args.to)?;
+    validate_output(
+        &bytes,
+        args.to,
+        native_document && profile == Profile::MiworkPandoc,
+    )?;
 
     let output = tempfile::Builder::new()
         .prefix("fileforge-reformat-")
@@ -584,11 +705,16 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
     } else {
         notices.push(json!({"code": "reformat_trusted_input", "message": "The external converter runs without FileForge filesystem or network isolation."}));
     }
-    let mut warnings = Vec::new();
-    if native && args.to == Target::Html {
+    if native && !native_document && args.to == Target::Html {
         warnings.push(json!({
             "code": "wordcraft_html_untrusted",
             "message": "Generated HTML may contain links and other source-derived content. Treat it as untrusted when displaying it."
+        }));
+    }
+    if native_document && args.to == Target::Html {
+        warnings.push(json!({
+            "code": "reformat_native_html_untrusted",
+            "message": "Generated HTML may retain links and source-derived markup. Treat it as untrusted when displaying it."
         }));
     }
     if args.backend == Backend::Pandoc {
@@ -603,7 +729,7 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
             "message": "Only the PDF text layer is carried into the DOCX. Reading order is approximate. Layout, tables, graphics and page boundaries are not reconstructed."
         }));
     }
-    let report = json!({
+    let mut report = json!({
         "schema_version": fileforge_core::SCHEMA_VERSION,
         "job_id": fileforge_core::new_job_id(),
         "status": "success",
@@ -624,6 +750,18 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
         "duration_ms": started.elapsed().as_millis(),
         "exit_code": 0
     });
+    if let Some((losses, diagnostics, resource_reads, missing_resources, stored_rtf_text_only)) =
+        native_report
+    {
+        report["profile"] = json!(profile.name());
+        report["losses"] = json!(losses);
+        report["diagnostics"] = json!(diagnostics);
+        report["resource_reads"] = json!(resource_reads);
+        report["missing_resources"] = json!(missing_resources);
+        if stored_rtf_text_only {
+            report["fidelity"] = json!("stored_rtf_text_only_no_layout");
+        }
+    }
     let pending = output.path().join(".manifest.pending");
     let mut manifest = File::create_new(&pending).map_err(io_error)?;
     serde_json::to_writer_pretty(&mut manifest, &report)
@@ -634,6 +772,16 @@ pub(super) fn execute(args: ReformatArgs, policy: &Policy, max_bytes: u64) -> Re
     fs::rename(&pending, output.path().join("manifest.json")).map_err(io_error)?;
     let _ = output.keep();
     Ok(report)
+}
+
+struct NativeOutput {
+    bytes: Vec<u8>,
+    warnings: Vec<Value>,
+    losses: Vec<Value>,
+    diagnostics: Vec<Value>,
+    resource_reads: Vec<String>,
+    missing_resources: Vec<String>,
+    stored_rtf_text_only: bool,
 }
 
 #[cfg(any(feature = "word-render-native", feature = "html-word-native"))]

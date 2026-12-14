@@ -112,6 +112,7 @@ fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts 
 ```sh
 fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --max-cells 100
 fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --max-cells 100 --cell-offset 100 --expect-sha256 "$SOURCE_SHA256"
+fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts --max-cells 100 --cell-pages 4 --cell-offset 100 --expect-sha256 "$SOURCE_SHA256"
 ```
 
 `--max-cells` 启用分页，范围为 1–2000。`--cell-offset` 需要搭配 `--max-cells`，缺省为 0，最大 100000。偏移按整段名称区域中已存储的稀疏单元格计数，顺序为行列升序，缺格不占位置，显式空格计入。续页复用相同名称、省略或固定同一工作表条件和源 SHA-256。回执 `workbook.selection.cell_page` 包含：
@@ -124,7 +125,9 @@ fileforge --root ./inputs --json extract book.xlsx --format xlsx --name Amounts 
 
 `returned_cell_count` 等于本页条数。`source_cell_count` 仍是整个工作簿的显式单元格数。偏移等于总数返回成功的空末页，超过总数返回 `invalid_xlsx_selection`（退出 2）。分页返回值不携带页外单元格的缓存或样式。返回的共享公式跟随格或数组成员如需页外锚点，会保留仅有公式的锚点上下文，`outside_selected_range` 仍按完整 A1 选区判断。
 
-分页限制单次回执的 `cells` 条数。每页仍完整读取、核验摘要和解析工作簿，样式及其他结构元数据继续受全套预算约束。默认 16 MiB JSON 上限仍适用。能力入口为 `capabilities.xlsx_named_range.cell_pagination`。未传分页参数时省略 `cell_page`。`convert`、`verify`、MCP 及默认提取行为照旧。
+`--cell-pages` 请求 2–8 个连续页，页数乘以 `--max-cells` 最多为 8000。一次命令读取、哈希及校验整本工作簿一次。`workbook.selection.cell_pages` 依序包含实际返回的页，每项沿用上表字段。`sheets[0].cells` 按原顺序返回这些页的单元格，可按各页的 `returned_cells` 分组。到达选区末尾即停止，起始偏移等于总数时返回一个空末页。续读使用最后一项的 `next_offset` 和同一源 SHA-256。公式锚点按整批返回的单元格判断，整批以外只保留所需的公式上下文。批量回执使用 `cell_pages`，单页回执使用 `cell_page`。
+
+每次调用受完整工作簿校验和 16 MiB JSON 上限约束。能力入口为 `capabilities.xlsx_named_range.cell_pagination`。未传分页参数时省略分页字段。`convert`、`verify`、MCP 及默认提取沿用现有合同。
 
 <a id="共享与数组公式元数据"></a>
 

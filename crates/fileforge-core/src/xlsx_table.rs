@@ -477,6 +477,7 @@ mod tests {
                 requested_sheet: Some(xlsx::SheetSelector::Index(1)),
                 defined_name: None,
                 cell_page: None,
+                cell_pages: Vec::new(),
                 range,
                 source_sheet_count: 1,
                 source_cell_count: 0,

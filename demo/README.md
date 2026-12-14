@@ -33,7 +33,7 @@ target/demo-venv/bin/python -m streamlit run demo/app.py --server.address 127.0.
 | `FILEFORGE_DECKCRAFT` | 可选 DeckCraft CLI 路径（用于 PPTX） |
 | `FILEFORGE_POPPLER_BIN` | 包含 `pdfinfo` 与 `pdftoppm` 的目录 |
 
-界面调用 `engine-preflight` 查询本机渲染依赖，再把选定路径传给 `render`。预检默认仅检查路径，Office → PDF 只需要相应 Office 后端及 `pdfinfo`，页图另需 `pdftoppm`。
+界面调用 `engine-preflight` 查询外部渲染依赖，并在当前会话内复用结果。替换 FileForge 或更改引擎环境变量后会重新检测。在相同路径安装或移除引擎后，可以在「高级设置与能力」中点「刷新渲染引擎」。外部预检失败时，该面板会显示诊断，读取和内置渲染仍可使用。外部 Office → PDF 需要相应 Office 后端及 `pdfinfo`，外部页图另需 `pdftoppm`。
 
 更换端口可运行 `./demo/start.sh --server.port 8501`。默认仅监听 `127.0.0.1`，属于本地体验页面，没有公网部署或用户认证。
 
@@ -45,7 +45,7 @@ target/demo-venv/bin/python -m streamlit run demo/app.py --server.address 127.0.
 4. 「解析」调用显式提取器，展示工作表、稀疏单元格、正文块、幻灯片或 PDF 页。可指定 Excel 工作表和范围，或查看完整 JSON。
 5. 「转换」包括文本 → HTML/Markdown，表格 → CSV/TSV/HTML/Markdown，CSV/TSV → XLSX，DOCX/PPTX 正文表示、可选图片转码，以及 FileForge 原有 Office/PDF → PNG/JPEG、Office → PDF。PPTX 默认一次导出全部页面为 PNG，可选页码与最长边；多页打包 ZIP，支持页图总览、逐页预览和下载。文本转换还可另做字节核对。
 
-渲染依赖本机已有的 LibreOffice 或 DeckCraft，以及 Poppler。Demo 自动定位 PATH、macOS 标准应用路径和本次验证使用的本地运行时，不自动安装软件；缺少依赖时仍展示页图目标，明确提示配置原因并禁用执行，不再将其误报成格式不支持。Demo 使用物理临时目录，macOS 字体配置由 FileForge 本体负责，遵循调用方已有设置。XLSX 页图/PDF 默认遵循工作簿打印设置；若指定区域必须同时填写工作表名称，避免误导出整个工作簿。旧 Office 升级 / Pandoc 重排尚未接入此 Demo；扫描 PDF 不做 OCR。
+使用带原生渲染能力的二进制时，Demo 会提供内置 Hayro PDF 页图、DeckCraft PPTX 页图及 PDF，以及已启用的 WordCraft 路线。这些路线只需 FileForge。可以用 `FILEFORGE_BIN` 指向正式发布二进制，或指向启用了相应 feature 的构建。Demo 同时提供外部渲染路线，并会显示缺少的引擎。Demo 使用物理临时目录，macOS 字体配置由 FileForge 本体负责，遵循调用方已有设置。XLSX 页图/PDF 默认遵循工作簿打印设置；若指定区域必须同时填写工作表名称，避免误导出整个工作簿。旧 Office 升级 / Pandoc 重排尚未接入此 Demo；扫描 PDF 不做 OCR。
 
 原始样本不被修改：只将选中的输入复制到 `target/demo-data/inputs/`，转换文件写入各自的新输出目录。SHA-256、能力说明、警告、损失、退出码和实际 CLI 参数均可查看。macOS 的 `published_not_durable` 是已发布但未确认目录持久性的状态，界面会提供实际生成文件的下载。
 
@@ -60,4 +60,4 @@ target/demo-venv/bin/python -m streamlit run demo/app.py --server.address 127.0.
 PYTHONPATH=demo target/demo-venv/bin/python -m unittest discover -s demo -p test_demo.py -v
 ```
 
-真实 PPTX 渲染测试需要本机测试目录及已有渲染引擎；缺少时明确跳过。测试覆盖整篇 PNG 导出、选页 ZIP、JPEG、无效页码拒绝、产物哈希与源文件不变。当前验证记录见[本体质量复测](../docs/quality-validation-20261110.md)。
+原生 PDF 和 PPTX 渲染测试使用仓库内样本，并根据被测二进制的能力执行。外部 PPTX 渲染测试还需要本机测试目录和渲染引擎。测试覆盖选页 ZIP、JPEG、PDF、产物哈希、源文件不变及预检刷新。当前验证记录见[本体质量复测](../docs/quality-validation-20261110.md)。

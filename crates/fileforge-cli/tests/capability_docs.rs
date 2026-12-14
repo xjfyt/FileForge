@@ -69,6 +69,11 @@ fn task_guide_has_exact_native_conversion_and_verification_routes() {
 #[test]
 fn task_guide_has_exact_render_and_reformat_backend_routes() {
     let caps = run(&["--json", "capabilities"]);
+    assert_eq!(caps["reformat"]["default_backend"], "native");
+    assert_eq!(
+        caps["reformat"]["native_document"]["available"],
+        cfg!(any(unix, windows))
+    );
     assert_eq!(
         documented("render", true),
         advertised(&caps["rendering"]["backends"], Some("name"))
@@ -100,6 +105,10 @@ fn task_guide_has_exact_render_and_reformat_backend_routes() {
             "onlyoffice" => (cfg!(target_os = "linux"), true),
             "wordcraft-native" => (cfg!(feature = "word-render-native"), false),
             "html-native" => (cfg!(feature = "html-word-native"), false),
+            "native" => {
+                assert!(route["required_flag"].is_null());
+                (cfg!(any(unix, windows)), false)
+            }
             backend => panic!("Unexpected backend: {backend}"),
         };
         assert_eq!(route["available"], available);
@@ -269,6 +278,12 @@ fn agent_document_routes_have_capability_and_help_entries() {
         true
     );
     assert!(GUIDE.contains("--max-cells"));
+    let batch = &caps["xlsx_named_range"]["cell_pagination"]["batch"];
+    assert_eq!(batch["pages_flag"], "--cell-pages");
+    assert_eq!(batch["workbook_validations"], 1);
+    assert_eq!(batch["max_pages"], 8);
+    assert_eq!(batch["max_requested_cells"], 8000);
+    assert!(GUIDE.contains("--cell-pages"));
     assert_eq!(
         caps["xlsx_named_range"]["expected_source_sha256_flag"],
         "--expect-sha256"

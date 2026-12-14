@@ -48,7 +48,7 @@
 | UTF-8 文本、Markdown 等文本文件 | 全文存储文本；Markdown 不解析成语法树 | 显式 `extract --format text`；不自动猜编码 |
 | CSV / TSV | 字符串行列，不猜表头、数值或公式类型 | `extract --format csv\|tsv`；UTF-8、UTF-16LE/BE、GBK、GB18030；分隔符 comma/semicolon/tab/pipe。`document` 只作为普通文本读取，不自动拆表 |
 | DOCX | 正文段落/简单表格、文字、有限 Markdown、编号与链接等声明 | `--include-headers-footers` 返回独立页眉页脚故事；`--include-pictures` 返回 inline 图片引用；`--include-merged-cells` 读取受限合并几何。这些模式有冲突约束，见 help，不应随意组合 |
-| XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；`extract --format xlsx --name` 可选本地静态定义名称并返回来源 SHA-256，可用 `--expect-sha256` 核对版本，`--max-cells` 与 `--cell-offset` 控制返回页；每页仍验证整本工作簿 |
+| XLSX | 稀疏单元格、已有值/公式缓存、共享/数组公式元数据、合并与有限数字格式声明 | 精确 `--sheet` / `--sheet-index`、`--range`；不复算公式、不生成显示格式；`extract --format xlsx --name` 可选本地静态定义名称并返回来源 SHA-256。`--max-cells` 与 `--cell-offset` 控制分页，`--cell-pages` 一次验证整本工作簿后返回多页，可用 `--expect-sha256` 核对版本 |
 | PPTX | 幻灯片本地文本、简单表格、图片引用、缓存字段与链接等 | `--slides 1,3-5` 保留源序；可能含隐藏页；不继承母版文字、不进行视觉排版；独立 `pptx-notes` 读取支持的备注段落 |
 | PDF | 文本层、原始页码、页数、`pdf_type`、待 OCR 页 | JSON 下可用 `--pages 1,3-5`；`--allow-partial-pdf-pages` 保留可读页并返回部分状态/退出码 5；可选 `--pdf-tables` 恢复闭合规则网格；没有 OCR 或通用版面识别 |
 | DOC / XLS / PPT | 旧 OLE2 的主正文、BIFF8 单元格、幻灯片文本 | 不保证辅助故事、完整样式和备注；XLS 日期仍可能是序列号，公式不计算 |
@@ -104,6 +104,8 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 DeckCraft 页图仅排版选中的可见页，页码与整篇打印 PDF 一致。选择版本、环境和运行时分发见 [桌面 Office 转换组件](desktop-office-runtime.md)。
 
+原生 DeckCraft 加 `--original-slides` 后，PNG/JPG 改用 PPTX 原始页码并可渲染隐藏页。
+
 运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
 
 ```sh
@@ -154,7 +156,7 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 
 上表共 15 条路线，使用 `reformat --backend … --engine-exe … --from … --to … --trusted-input --output-dir …`，不支持表外组合或自动回退。LibreOffice 路线不要求 Poppler；Pandoc 路线不要求 LibreOffice。PDF → DOCX 只桥接可完整解码的存储文本，不恢复原版式、表格或图片，遇到扫描页、未知字形或无法写入 Word XML 的文本会拒绝。
 
-以下可选路线由 `capabilities.reformat.optional_routes` 发现。每项的 `available` 表示当前构建和平台支持。
+FileForge 内置路线及可选后端由 `capabilities.reformat.optional_routes` 发现。每项的 `available` 表示当前构建和平台支持。
 
 <!-- capability-table: optional-reformat -->
 | 后端 | 输入 | 目标 | 启用条件 |
@@ -162,11 +164,19 @@ PNG/JPG 页码是导出 PDF 的 1 基页码，按源页序返回，单次任务�
 | wordcraft-native | doc | docx | word-render-native |
 | wordcraft-native | docx | doc, html | word-render-native |
 | html-native | html | docx, doc | html-word-native |
+| native | md | docx, html, json | FileForge 默认 |
+| native | txt | docx, html | FileForge 默认 |
+| native | html, rtf | docx, md, txt | FileForge 默认 |
+| native | rtf, docx | html | FileForge 默认 |
+| native | docx | md, txt | FileForge 默认 |
+| native | pdf | docx | FileForge 默认，已存文字层 |
 | onlyoffice | doc | docx | Linux，显式 x2t 路径 |
 | onlyoffice | xls | xlsx | Linux，显式 x2t 路径 |
 | onlyoffice | ppt | pptx | Linux，显式 x2t 路径 |
 
 `reformat --expect-sha256` 可在转换前核验源快照。Rust 路线只需 FileForge。x2t 由独立目录提供，是否找到由 `engine-preflight` 单独报告。 [桌面 Office 转换组件](desktop-office-runtime.md)
+
+直接使用 `reformat` 即可启用 FileForge 的内置文档转换。默认输出独立 HTML，TXT 以字面文本处理。MiWork 选用 `--profile miwork-pandoc` 可生成 HTML 片段并保留历史 TXT 表示。MD → JSON 发布 Pandoc 文档结构，供下游使用自有样式。图片读取限于主文档目录内的受准入相对资源。真实结构或资源损失写入回执。 [原生转换合同](integration-contract.md#原生文档转换)
 
 PPTX → 可编辑选页是独立命令 `pptx-slice`，可用 `--slides 1,3-5 --output-dir /absolute/output`。它保留所选页及关联的主题、布局、备注和已引用媒体，返回 `slide_map` 并报告省略项。
 

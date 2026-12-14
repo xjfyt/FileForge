@@ -96,15 +96,46 @@ A concrete coverage question remains for compiler-builtins:
   `ab6eec6caf0fa5775e411c7a8bc6a45c4ef2956b0980b157ab74fc5cd62a928b`.
   It identifies compiler-rt derivation and further credits. The linked
   [libm notice](https://github.com/rust-lang/rust/blob/48a229ceaefd4985c50990b14116b6d856af0985/library/compiler-builtins/libm/LICENSE.txt)
-  also contains original math-library attribution. Preserve original texts and
-  any relevant source credits in a future pinned supplement; no supplement was
-  silently added or treated as an approval in this review.
+  also contains original math-library attribution. The packaging collector
+  preserves both original texts. It matches the installed Rust commit against
+  `licenses/rust-runtime-inventory.json` and verifies each Git blob ID and
+  SHA-256 before copying. The supplement covers these documents and records their
+  exact provenance. Linker evidence and component review are still tracked per
+  target.
 - The LLVM exception relaxes specified Apache redistribution conditions for
   qualifying embedded compiled portions. Its scope must be considered alongside
   MIT-derived portions and actual linked objects; neither “all notices waived”
   nor “every template is mandatory” follows from the manifest alone.
 
 ## Windows MSVC and UCRT evidence still needed
+
+On 2026-12-01 a local Windows x64 diagnostic rebuild of the full FileForge
+feature set with Rust 1.98.1 and static CRT emitted an MSVC link map. The map
+identified contributed objects from `libcmt`, `libvcruntime`, `libucrt`,
+`compiler_builtins` and libwebp. A second diagnostic link with `/VERBOSE:LIB`
+identified the archives actually searched by the linker. It used Visual Studio
+Community 2022 17.14.37906.3, MSVC 14.44.35207 and Windows SDK 10.0.26100.0.
+The corresponding map SHA-256 was
+`e49e838007c897da5b6330973ed004150632781625484651dc816d91d8654bcf`.
+
+| Selected x64 archive | SHA-256 |
+| --- | --- |
+| `libcmt.lib` | `8fe40dd342b90b35d62b8f5d55b4e92df7785c122976618365cfe3b014cc857a` |
+| `libvcruntime.lib` | `e4f8daf356d63592ff6d6f7ad90c8c9da4c1230273ad113a9a2b56afd6bfcb04` |
+| `libucrt.lib` | `c3a20426b5142bfd0848468a3b95c47440759f0391ef2764e5020672811803cb` |
+
+The evidence describes the local x64 build. The December GitLab receipts below
+identify the runner's separate CRT builds. The applicable Microsoft distribution
+terms still require review. See the [Microsoft redistribution guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
+
+GitLab Windows packaging now emits `msvc-link.json` for the exact link used
+by the candidate. It verifies the three static CRT archives against contributing
+objects in the map and matches the linker's `/LINKREPRO` archive copies by
+SHA-256 to the installed target SDK and toolset. The report binds those versions
+and hashes to the final executable hash and source commit. CI reads the map
+line by line and rejects files larger than 128 MiB. The raw map, reproduction
+files and local paths stay private. The report identifies those three inputs
+and does not establish their distribution terms or overall runtime completeness.
 
 Microsoft's [CRT library reference](https://learn.microsoft.com/en-us/cpp/c-runtime-library/crt-library-features?view=msvc-170)
 separates static `libucrt.lib` from the `ucrt.lib` import library, and static
@@ -143,10 +174,41 @@ recorded. The Rust `libc` crate's license is not the system glibc license.
 For macOS, distinguish references to installed system libraries/frameworks from
 redistributing SDK or compiler runtime code. The official
 [Xcode and Apple SDKs agreement](https://www.apple.com/legal/sla/docs/xcode.pdf)
-is an applicable review source, but the exact SDK/toolchain used by each job
-must be established. No macOS load-command inventory or copied-library decision
-has yet been verified here. No system frameworks or SDK files should be added to
-a package merely to make it self-contained.
+is an applicable review source. The December GitLab receipts below identify the
+SDK, compiler and observed direct libraries. No system frameworks or SDK files
+should be added to a package merely to make it self-contained.
+
+## December 1 GitLab runner evidence
+
+The reports below bind the observed inputs to the candidate commit and binary
+SHA-256. GitLab retains the reports for each job. Asset upload remains controlled
+by the recorded distribution review.
+
+| Target | Runner evidence |
+| --- | --- |
+| Linux x64 | GCC 14.2.1, manylinux image `sha256:946c5ca43533c9423561207da5b5da9bb6d2e6f588a777abd086a1c98849243b`. The executable requires at most GLIBC 2.28. Direct dependencies are the x64 loader, libc, libdl, libgcc_s, libm and libpthread. (GitLab job 3313) |
+| Linux ARM64 | GCC 14.2.1, manylinux image `sha256:ffdc06028d10f2d1e1839ae25d702d886673a3d602ba7e0cf7768aa38d9b9980`. The executable requires at most GLIBC 2.28 and uses the ARM64 loader with libc, libdl, libgcc_s, libm and libpthread. It ran in the ARM64 container on the Linux x64 runner via QEMU. (GitLab job 3314) |
+| macOS ARM64 | SDK 27.0 and Apple clang 21.0.0. The signed executable declares minimum macOS 12.0, with CoreFoundation, libSystem and libiconv as its direct dependencies and zero rpaths. (GitLab job 3335) |
+| macOS x64 | Same SDK, compiler, deployment target, direct dependencies and rpath count, with the signed x64 executable exercised via Rosetta. (GitLab job 3336) |
+| Windows x64 | Static CRT evidence identifies three archives from MSVC 14.51.36231 and Windows SDK 10.0.26100.0 for the signed candidate. (GitLab job 3355) |
+| Windows ARM64 | The signed cross-built candidate identifies the same toolset and SDK versions, with separate ARM64 archive digests. Test executables compiled and target-device execution remains separate. (GitLab job 3358) |
+
+| Archive | Windows x64 SHA-256 | Windows ARM64 SHA-256 |
+| --- | --- | --- |
+| `libcmt.lib` | `d4cc4c224455825dec1669f9ad6a9872a4f5b37ed1daae1fd0b9044d7650d908` | `66c641d9053909ad68c241b7fa000926390af37fe180cf430429edbeea195651` |
+| `libvcruntime.lib` | `f0a898588ecb26fe4c7530b2495a6fe5e768856309a33391702a3cbcb72b0589` | `a96ec51978ad4a0d3631be3899dac61b750179c527d6960bdb9d63e9206eaaaa` |
+| `libucrt.lib` | `c3a20426b5142bfd0848468a3b95c47440759f0391ef2764e5020672811803cb` | `bcff00cf6e36a244e6d368c05d70ae8f8c9b90414d60742813a9662f45fac722` |
+
+Microsoft documents MSVC 14.51 with Visual Studio 2026, including build
+`14.51.36231`. The runner evidence identifies the toolset generation. The
+licensed edition and applicable distribution terms still require confirmation.
+[Microsoft MSVC release notes](https://learn.microsoft.com/en-us/cpp/overview/what-s-new-for-msvc#whats-new-for-msvc-build-tools-version-1451)
+
+Both current macOS reports identify the direct dependencies and contain no
+unrecognized ones. The ZIP recipe packages the CLI, README and notice directory.
+Mac and Linux startup and compiler object provenance still need review, even when
+the dynamic dependencies are OS-provided. The reports do not establish that
+every loaded dependency or required notice has been identified.
 
 ## Diagnostic-only implementation and remaining plan
 

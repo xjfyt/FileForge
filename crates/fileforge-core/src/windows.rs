@@ -7,7 +7,7 @@
 //! exclude hard links. The drive namespace is the trusted bootstrap boundary.
 //! Drive letters can map to network filesystems; FILE_TYPE_DISK does not prove
 //! locality. Network-backed filesystem behavior has not been validated.
-use super::Error;
+use super::{ConfinedOpenError, Error};
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -89,7 +89,7 @@ fn check_handle(file: &File, directory: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn open_component(parent: &File, name: &OsStr, directory: bool) -> Result<File, Error> {
+fn open_component(parent: &File, name: &OsStr, directory: bool) -> Result<File, ConfinedOpenError> {
     let mut units = name_units(name)?;
     let byte_len = (units.len() * 2) as u16;
     let mut name = UNICODE_STRING {
@@ -129,7 +129,9 @@ fn open_component(parent: &File, name: &OsStr, directory: bool) -> Result<File, 
     if status < 0 {
         // SAFETY: status is the NTSTATUS returned by NtCreateFile.
         let code = unsafe { RtlNtStatusToDosError(status) };
-        return Err(Error::io(io::Error::from_raw_os_error(code as i32)));
+        return Err(ConfinedOpenError::from_open(io::Error::from_raw_os_error(
+            code as i32,
+        )));
     }
     // SAFETY: successful NtCreateFile returns a fresh owned file handle.
     let file = unsafe { File::from_raw_handle(handle) };
@@ -181,7 +183,10 @@ pub(super) fn open_root(root: &Path) -> Result<(PathBuf, Arc<File>), Error> {
     check_handle(&current, true)?;
     for component in components {
         match component {
-            Component::Normal(name) => current = open_component(&current, name, true)?,
+            Component::Normal(name) => {
+                current =
+                    open_component(&current, name, true).map_err(ConfinedOpenError::into_error)?;
+            }
             Component::CurDir => (),
             _ => return Err(Error::security("parent traversal in root is forbidden")),
         }
@@ -189,7 +194,7 @@ pub(super) fn open_root(root: &Path) -> Result<(PathBuf, Arc<File>), Error> {
     Ok((absolute, Arc::new(current)))
 }
 
-pub(super) fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
+pub(super) fn open_confined(root: &File, relative: &Path) -> Result<File, ConfinedOpenError> {
     open_confined_with(root, relative, |_| {})
 }
 
@@ -197,17 +202,15 @@ fn open_confined_with(
     root: &File,
     relative: &Path,
     mut after_component: impl FnMut(usize),
-) -> Result<File, Error> {
+) -> Result<File, ConfinedOpenError> {
     let parts: Vec<_> = relative.components().collect();
     if parts.is_empty() {
-        return Err(Error::security("input must name a regular file"));
+        return Err(Error::security("input must name a regular file").into());
     }
     let mut current = root.try_clone().map_err(Error::io)?;
     for (index, part) in parts.iter().enumerate() {
         let Component::Normal(name) = part else {
-            return Err(Error::security(
-                "only relative normal components are accepted",
-            ));
+            return Err(Error::security("only relative normal components are accepted").into());
         };
         current = open_component(&current, name, index + 1 < parts.len())?;
         after_component(index);

@@ -12,11 +12,13 @@ import subprocess
 import sys
 import tempfile
 import tomllib
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from urllib.request import urlopen
 
 import package_licenses
 import runtime_audit
-from gitlab_registry import GitLab
+import ci_git_cache
+from gitlab_registry import GitLab, archive_name
+from release_archive import archive_format, make_archive, prepare_archiver
 
 TARGETS = {
     'linux-x64': 'x86_64-unknown-linux-gnu',
@@ -30,10 +32,16 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'target/gitlab-ci'
 VERSION_TAG = re.compile(r'v?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-(alpha|beta)\.(0|[1-9][0-9]*))?')
 FLAVOR = 'full'
+RUST_VERSION = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text(encoding='utf-8'))['toolchain']['channel']
+RUST_CHANNEL_SHA256 = {
+    '1.99.0': 'ce6dddc886364f8d786514771212cebe9b731ba82d6b859951c6b0ccc516b6a2',
+}
+RUST_DISTRIBUTIONS = ('https://rsproxy.cn', 'https://static.rust-lang.org')
 
 
-def run(*args, capture=False, timeout=None):
+def run(*args, capture=False, timeout=None, errors=None):
     result = subprocess.run(args, cwd=ROOT, text=True, encoding='utf-8',
+                            errors=errors,
                             stdout=subprocess.PIPE if capture else None,
                             stderr=subprocess.STDOUT if capture else None,
                             check=True, timeout=timeout)
@@ -45,6 +53,11 @@ def option(name, default, choices):
     if value not in choices:
         raise ValueError(f'invalid {name}')
     return value
+
+
+def build_profile():
+    return dict(flavor=FLAVOR, rust_version=RUST_VERSION,
+                cargo_features=list(package_licenses.FLAVOR_FEATURES[FLAVOR]))
 
 
 def pipeline():
@@ -70,20 +83,55 @@ def signing_mode(target):
     return mode
 
 
+def pinned_rust_distribution(version):
+    expected = RUST_CHANNEL_SHA256.get(version)
+    if not expected:
+        raise ValueError(f'Missing pinned channel manifest for Rust {version}')
+    for server in RUST_DISTRIBUTIONS:
+        try:
+            with urlopen(f'{server}/dist/channel-rust-{version}.toml', timeout=20) as response:
+                channel = response.read(2 * 1024 * 1024 + 1)
+            if hashlib.sha256(channel).hexdigest() == expected:
+                return server
+            print(f'Rust channel checksum mismatch at {server}.', flush=True)
+        except OSError:
+            print(f'Rust channel is unavailable at {server}.', flush=True)
+    raise ValueError(f'No reachable Rust {version} distribution matches the pinned channel')
+
+
 def rust(target):
-    version = os.environ['FILEFORGE_RUST_VERSION']
-    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
-        raise ValueError('Rust version must be pinned')
-    installed = subprocess.run(
-        ['rustup', 'target', 'list', '--installed', '--toolchain', version],
-        cwd=ROOT, text=True, capture_output=True,
-    )
-    if installed.returncode != 0 or target not in installed.stdout.splitlines():
-        if os.environ.get('FILEFORGE_PREPARED_RUST') == '1':
-            raise ValueError(f'prepared runner missing Rust {version} target {target}')
-        run('rustup', 'toolchain', 'install', version, '--profile', 'minimal', '--target', target,
-            '--no-self-update')
+    version = RUST_VERSION
+    ci_checkout = os.environ.get('FILEFORGE_PREPARED_RUST') == '1'
+    toolchains = run('rustup', 'toolchain', 'list', '--quiet', capture=True, timeout=25).splitlines()
+    selected = next((name for name in toolchains if name.startswith(f'{version}-')), None)
+    if selected:
+        try:
+            compiler = ('rustup', 'run', selected, 'rustc')
+            libdir = Path(run(*compiler, '--print', 'target-libdir', '--target', target,
+                              capture=True, timeout=25).strip())
+            docs = Path(run(*compiler, '--print', 'sysroot', capture=True, timeout=25).strip())
+            has_notices = (docs / 'share/doc/rust/COPYRIGHT-library.html').is_file()
+            if any(libdir.glob('libstd-*.rlib')) and (not ci_checkout or has_notices):
+                os.environ['RUSTUP_TOOLCHAIN'] = selected
+                return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print(f'Existing Rust {version} could not be queried for {target}.', flush=True)
+    extra = ()
+    if ci_checkout:
+        os.environ['RUSTUP_HOME'] = str(OUTPUT / 'rustup')
+        server = pinned_rust_distribution(version)
+        os.environ['RUSTUP_DIST_SERVER'] = server
+        print(f'Preparing pinned Rust {version} with {target} and rust-docs in FileForge checkout.',
+              flush=True)
+        print(f'Rust channel digest verified at {server}.', flush=True)
+        extra = ('--component', 'rust-docs')
+    run('rustup', 'toolchain', 'install', version, '--profile', 'minimal', '--target', target,
+        *extra, '--no-self-update', timeout=480)
     os.environ['RUSTUP_TOOLCHAIN'] = version
+    libdir = Path(run('rustc', '--print', 'target-libdir', '--target', target,
+                      capture=True, timeout=25).strip())
+    if not libdir.is_dir() or not any(libdir.glob('libstd-*.rlib')):
+        raise ValueError(f'FileForge Rust {version} target {target} lacks its standard library')
 
 
 def version_matches(tag, version):
@@ -91,31 +139,70 @@ def version_matches(tag, version):
     return version in (tagged, tagged.split('-', 1)[0])
 
 
+def preflight_target():
+    return TARGETS['darwin-arm64' if sys.platform == 'darwin' else 'linux-x64']
+
+
 def check():
-    tag, _, targets = pipeline()
+    tag, commit, targets = pipeline()
     for target in targets:
         signing_mode(target)
     option('CORE_CREATE_GITLAB_RELEASE', 'true', ('true', 'false'))
     manifest = tomllib.loads((ROOT / 'Cargo.toml').read_text(encoding='utf-8'))
     if not version_matches(tag, manifest['workspace']['package']['version']):
         raise ValueError('version tag must match the Cargo workspace version')
-    rust(TARGETS['linux-x64'])
+    if '-' not in tag:
+        GitLab().verify_tag(tag, commit)
+    rust(preflight_target())
     run(sys.executable, '-B', 'scripts/check_docs.py')
     run(sys.executable, '-B', 'scripts/test_gitlab_build.py')
-    run('cargo', 'metadata', '--locked', '--offline', '--no-deps', '--format-version', '1',
+    run(sys.executable, '-B', 'scripts/test_package_licenses.py')
+    run(sys.executable, '-B', 'scripts/test_runtime_audit.py')
+    run('cargo', 'metadata', *package_licenses.feature_args(FLAVOR),
+        '--locked', '--offline', '--no-deps', '--format-version', '1',
         capture=True)
 
 
-def mac_signer():
-    identities = dict(re.findall(r'([A-Fa-f0-9]{40})\s+"(Developer ID Application:[^"]+)"',
-                                 run('/usr/bin/security', 'find-identity', '-v', '-p',
-                                     'codesigning', capture=True, timeout=30)))
-    requested = os.environ.get('FILEFORGE_CODESIGN_IDENTITY')
+def prepare_cargo_home():
+    cargo_home = Path(os.environ['CARGO_HOME']).resolve()
+    if cargo_home != OUTPUT / 'cargo':
+        raise ValueError('shared runner Cargo directory must be inside the FileForge checkout')
+    cargo_home.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / '.gitlab/ci/cargo-config.toml', cargo_home / 'config.toml')
+    return cargo_home
+
+
+def prepare_sources():
+    if ci_git_cache.pull_seed(ROOT, OUTPUT / 'git-cache'):
+        return
+    cargo_home = prepare_cargo_home()
+    rust(preflight_target())
+    os.environ['CARGO_NET_GIT_FETCH_WITH_CLI'] = 'true'
+    run('cargo', 'fetch', '--locked', timeout=420)
+    ci_git_cache.prepare(ROOT / 'Cargo.lock', cargo_home, OUTPUT / 'git-cache')
+
+
+def select_mac_identity(output, requested):
+    identities = {key.upper(): name for key, name in re.findall(
+        r'([A-Fa-f0-9]{40})\s+"(Developer ID Application:[^"]+)"', output)}
+    if not identities:
+        raise ValueError('the runner account has no valid Developer ID Application identity')
     matches = [(key, name) for key, name in identities.items()
-               if requested is None or requested.upper() == key.upper() or requested == name]
+               if not requested or requested.upper() == key or requested == name]
+    if requested and not matches:
+        raise ValueError('the configured macOS signing identity is unavailable to the runner account')
     if len(matches) != 1:
-        raise ValueError('the runner needs one selected Developer ID Application identity')
-    key, name = matches[0]
+        raise ValueError(f'{len(matches)} valid Developer ID Application identities match; '
+                         'set FILEFORGE_CODESIGN_IDENTITY to one certificate SHA-1')
+    return matches[0]
+
+
+def mac_signer():
+    output = run('/usr/bin/security', 'find-identity', '-v', '-p', 'codesigning',
+                 capture=True, timeout=30)
+    requested = (os.environ.get('FILEFORGE_CODESIGN_IDENTITY')
+                 or os.environ.get('MIWORK_CODESIGN_IDENTITY') or '').strip()
+    key, name = select_mac_identity(output, requested)
 
     def sign(binary):
         run('/usr/bin/codesign', '--force', '--sign', key, '--options', 'runtime',
@@ -130,9 +217,23 @@ def mac_signer():
 
     with tempfile.TemporaryDirectory(prefix='fileforge-sign-') as temp:
         probe = Path(temp) / 'probe'
-        shutil.copy2('/usr/bin/true', probe)
+        source = probe.with_suffix('.c')
+        source.write_text('int main(void) { return 0; }\n', encoding='utf-8')
+        run('/usr/bin/xcrun', '--sdk', 'macosx', 'clang', str(source),
+            '-o', str(probe), timeout=30)
         sign(probe)
+        print('Developer ID signature, timestamp and hardened runtime probe verified', flush=True)
     return sign
+
+
+def verify_windows_signer(report, fingerprint):
+    if report.count('Signing Certificate Chain:') != 1:
+        raise ValueError('Expected a single embedded Authenticode signature')
+    _, _, chain = report.partition('Signing Certificate Chain:')
+    certificates, timestamp, _ = chain.partition('The signature is timestamped:')
+    hashes = re.findall(r'(?im)^[ \t]*SHA1 hash:[ \t]*([a-f0-9]{40})[ \t]*$', certificates)
+    if not timestamp or not hashes or hashes[-1].upper() != fingerprint:
+        raise ValueError('Embedded Authenticode signer or timestamp did not match the release policy')
 
 
 def windows_signer():
@@ -148,23 +249,26 @@ def windows_signer():
         raise ValueError('set FILEFORGE_WINDOWS_CERT_SHA1 and install the Windows SDK SignTool')
     timestamp = os.environ.get('FILEFORGE_SIGN_TIMESTAMP_URL', 'http://timestamp.digicert.com')
     store = ['/sm'] if os.environ.get('FILEFORGE_WINDOWS_CERT_STORE') == 'LocalMachine' else []
-    powershell = shutil.which('pwsh.exe') or 'powershell.exe'
-
     def sign(binary):
         run(tool, 'sign', '/fd', 'SHA256', '/tr', timestamp, '/td', 'SHA256',
             *store, '/s', 'My', '/sha1', fingerprint, str(binary), timeout=120)
-        run(tool, 'verify', '/pa', '/tw', str(binary), timeout=60)
-        # Use environment values so paths never become PowerShell source code.
-        os.environ['FILEFORGE_SIGNED_FILE'] = str(binary)
-        run(powershell, '-NoProfile', '-NonInteractive', '-Command',
-            "$s = Get-AuthenticodeSignature -LiteralPath $env:FILEFORGE_SIGNED_FILE; "
-            "if ($s.Status -ne 'Valid' -or -not $s.TimeStamperCertificate -or "
-            "$s.SignerCertificate.Thumbprint -ne $env:FILEFORGE_WINDOWS_CERT_SHA1) { exit 1 }",
-            timeout=60)
+        try:
+            report = run(tool, 'verify', '/pa', '/all', '/tw', '/v', str(binary),
+                         capture=True, timeout=60, errors='replace')
+        except subprocess.CalledProcessError as error:
+            for line in (error.output or '').splitlines():
+                if line.startswith(('SignTool Error:', 'SignTool Warning:')):
+                    print(line, file=sys.stderr)
+            raise
+        verify_windows_signer(report, fingerprint)
+        print('Authenticode embedded signature, timestamp and signer verified', flush=True)
 
     with tempfile.TemporaryDirectory(prefix='fileforge-sign-') as temp:
         probe = Path(temp) / 'probe.exe'
-        shutil.copy2(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', probe)
+        source = probe.with_suffix('.c')
+        source.write_text('int main(void) { return 0; }\n', encoding='utf-8')
+        run('cl.exe', '/nologo', '/O1', '/MT', f'/Fo{probe.with_suffix(".obj")}',
+            f'/Fe{probe}', str(source), timeout=30)
         sign(probe)
     return sign
 
@@ -197,40 +301,109 @@ def audit_runtime(binary, target, commit, reports, work):
     if target.endswith('linux-gnu'):
         (work / 'build-container.json').write_text(
             json.dumps([os.environ['FILEFORGE_LINUX_IMAGE'] + '@' + os.environ['FILEFORGE_LINUX_IMAGE_ID']]), encoding='utf-8')
-    report = runtime_audit.collect(binary, target, FLAVOR, commit, work)
+    report = runtime_audit.collect(binary, target, FLAVOR, commit, work,
+                                   check_windows_baseline=True)
+    if report['rust_version'] != RUST_VERSION:
+        raise ValueError('Unexpected Rust compiler version for FileForge')
     if report['format'] == 'elf':
         versions = run('readelf', '--version-info', str(binary), capture=True)
         if (report['build_glibc_version'] != '2.28'
                 or tuple(map(int, report['max_glibc_version'].split('.'))) > (2, 28)
                 or 'GLIBC_PRIVATE' in versions or report['unrecognized_dependency_count']):
             raise ValueError('ELF glibc 2.28 or library baseline failed')
-    if report['format'] == 'macho' and report['deployment_version'] != '12.0.0':
-        raise ValueError('Mach-O macOS 12.0 baseline failed')
-    if report['format'] == 'pe' and any(re.match(r'^(?:vcruntime|msvcp|concrt)', item)
-                                        for item in report['direct_dependencies']):
-        raise ValueError('the executable must not require a separately installed MSVC runtime')
+    if report['format'] == 'macho' and (report['deployment_version'] != '12.0.0'
+                                        or report['unrecognized_dependency_count'] or report['rpath_count']):
+        raise ValueError('Mach-O macOS 12.0 or system-only library baseline failed')
+    if report['format'] == 'pe':
+        if (report['unrecognized_dependency_count'] or report['delay_imports_present']
+                or any(re.match(r'^(?:vcruntime|msvcp|concrt)', item)
+                       for item in report['direct_dependencies'])):
+            raise ValueError('PE must use Windows system libraries and a static MSVC runtime')
     runtime_audit.write_report(report, reports / 'runtime-audit.json')
 
 
-def archive_name(tag, target, signing):
-    return f'fileforge-{tag.removeprefix("v")}-{target}-{signing}.zip'
+MSVC_STATIC_CRT = {'libcmt', 'libvcruntime', 'libucrt'}
+MSVC_LINK_MAP_LIMIT = 128 * 1024 * 1024
+MSVC_MAP_OBJECT = re.compile(rb'(?i)\b(libcmt|libvcruntime|libucrt):[^\r\n ]+')
 
 
-def make_archive(archive, binary, notices):
-    prefix = archive.stem
-    files = [(binary, binary.name), (ROOT / 'README.md', 'README.md')]
-    files += [(path, 'licenses/' + path.relative_to(notices).as_posix())
-              for path in sorted(notices.rglob('*')) if path.is_file()]
-    # Fixed ZIP metadata and permissions keep packaging repeatable for identical inputs.
-    with ZipFile(archive, 'x', ZIP_DEFLATED) as output:
-        for path, name in files:
-            entry = ZipInfo(f'{prefix}/{name}')
-            entry.create_system = 3
-            entry.external_attr = (0o100755 if path == binary else 0o100644) << 16
-            output.writestr(entry, path.read_bytes(), compress_type=ZIP_DEFLATED)
-    with ZipFile(archive) as output:
-        if output.testzip() is not None:
-            raise ValueError('ZIP verification failed')
+def msvc_link_report(link_map, repro, target, library_dirs):
+    if not link_map.is_file():
+        raise ValueError('Missing MSVC link map')
+    map_size = link_map.stat().st_size
+    if not 0 < map_size <= MSVC_LINK_MAP_LIMIT:
+        raise ValueError(f'Invalid MSVC link map size: {map_size} bytes (limit {MSVC_LINK_MAP_LIMIT})')
+    map_digest = hashlib.sha256()
+    linked_archives = set()
+    with link_map.open('rb') as source:
+        for line in source:
+            map_digest.update(line)
+            if linked_archives != MSVC_STATIC_CRT:
+                linked_archives.update(match[1].decode('ascii').lower()
+                                       for match in MSVC_MAP_OBJECT.finditer(line))
+    if linked_archives != MSVC_STATIC_CRT:
+        raise ValueError('Missing MSVC link-map evidence for the static CRT')
+    architecture = 'arm64' if target == 'aarch64-pc-windows-msvc' else 'x64'
+    archives = {}
+    for name in sorted(MSVC_STATIC_CRT):
+        copied = repro / f'{name}.lib'
+        if not copied.is_file():
+            raise ValueError(f'MSVC link reproduction did not capture {name}')
+        with copied.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        expected = (rf'(?i)\\lib\\(\d+\.\d+\.\d+\.\d+)\\ucrt\\{architecture}\\libucrt\.lib$'
+                    if name == 'libucrt' else
+                    rf'(?i)\\MSVC\\(\d+\.\d+\.\d+)\\lib\\{architecture}\\{name}\.lib$')
+        matches = {}
+        for directory in library_dirs:
+            path = directory / copied.name
+            version = re.search(expected, str(path).replace('/', '\\'))
+            if version and path.is_file():
+                with path.open('rb') as source:
+                    if hashlib.file_digest(source, 'sha256').hexdigest() == digest:
+                        matches[path.resolve()] = version[1]
+        if len(matches) != 1:
+            raise ValueError(f'Expected one installed {architecture} MSVC archive matching linked bytes for {name}')
+        archives[name] = {'version': next(iter(matches.values())), 'sha256': digest}
+    return dict(schema=1, diagnostic_only=True, target=target,
+                map_sha256=map_digest.hexdigest(), archives=archives)
+
+
+def build_candidate(common, triple, work):
+    if not triple.endswith('windows-msvc'):
+        run('cargo', 'build', *common)
+        return None
+    link_map = work / 'fileforge.map'
+    library_dirs = [Path(path) for path in os.environ.get('LIB', '').split(';') if path]
+    if not library_dirs:
+        raise ValueError('The Visual Studio developer environment must supply MSVC library directories')
+    repro = work / 'link-repro'
+    repro.mkdir()
+    features = common[1:]  # Use the same feature/target/profile flags as the workspace build.
+    print(f'Building {triple} and collecting linker evidence', flush=True)
+    try:
+        # Successful linker stdout is not guaranteed to be forwarded by rustc.
+        run('cargo', 'rustc', '-p', 'fileforge-cli', '--bin', 'fileforge', *features,
+            '--', '-C', f'link-arg=/MAP:{link_map}', '-C', f'link-arg=/LINKREPRO:{repro}', capture=True)
+    except subprocess.CalledProcessError as error:
+        diagnostics = [line for line in (error.output or '').splitlines()
+                       if line.startswith(('error', '   Compiling'))][-8:]
+        for line in diagnostics:
+            print(line, file=sys.stderr)
+        raise
+    result = msvc_link_report(link_map, repro, triple, library_dirs)
+    print(f'Collected {len(result["archives"])} matching static CRT archives for {triple}', flush=True)
+    return result
+
+
+def audit_conversion_capability(binary):
+    capabilities = json.loads(run(str(binary), 'capabilities', '--json', capture=True, timeout=10))
+    reformat = capabilities['reformat']
+    routes = [*reformat['routes'], *reformat['optional_routes']]
+    md_json = any(route.get('backend') == 'native' and route.get('from') == 'md' and route.get('to') == 'json'
+                  and route.get('available', True) is True for route in routes)
+    if reformat.get('default_backend') != 'native' or not md_json:
+        raise ValueError('FileForge package is missing native Markdown-to-JSON capability')
 
 
 def package():
@@ -248,55 +421,81 @@ def package():
     reports = OUTPUT / 'reports' / target
     reports.mkdir(parents=True, exist_ok=False)
     os.environ['CARGO_TARGET_DIR'] = str(OUTPUT / 'build')
+    # Release notices cover committed Cargo sources. Do not implicitly embed
+    # an optional font checkout from the shared runner's environment.
+    os.environ.pop('CRAFT_FONTS_DIR', None)
+    os.environ.pop('CRAFT_FONTS_REQUIRED', None)
     if os.environ.get('FILEFORGE_PREPARED_RUST') == '1':
-        cargo_home = Path(os.environ['CARGO_HOME']).resolve()
-        if cargo_home != OUTPUT / 'cargo':
-            raise ValueError('shared runner Cargo directory must be inside the FileForge checkout')
-        cargo_home.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(ROOT / '.gitlab/ci/cargo-config.toml', cargo_home / 'config.toml')
+        cache = OUTPUT / 'git-cache'
+        cargo_home = prepare_cargo_home()
+        if not cache.is_dir():
+            try:
+                ci_git_cache.pull_seed(ROOT, cache)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                print('GitLab could not provide the locked seed; Cargo will fetch upstream.', flush=True)
+        ci_git_cache.restore(cache, cargo_home)
     rust(triple)
     run('cargo', 'fetch', '--locked', '--target', triple, timeout=180)
     common = ('--workspace', *package_licenses.feature_args(FLAVOR),
               '--release', '--locked', '--offline', '--target', triple)
-    run('cargo', 'build', *common)
-    run('cargo', 'test', *common, *(['--no-run'] if mode == 'compile-only' else []))
 
     with tempfile.TemporaryDirectory(prefix='fileforge-package-') as temp:
         work = Path(temp)
+        file_format = archive_format(target)
+        archiver = prepare_archiver(work) if file_format == '7z' else None
+        link_report = build_candidate(common, triple, work)
         name = 'fileforge.exe' if target.startswith('win32') else 'fileforge'
         binary = work / name
         shutil.copy2(OUTPUT / 'build' / triple / 'release' / name, binary)
+        run('cargo', 'test', *common, *(['--no-run'] if mode == 'compile-only' else []))
         if sign:
             sign(binary)
         audit_runtime(binary, triple, commit, reports, work)
+        if link_report:
+            with binary.open('rb') as source:
+                link_report['binary_sha256'] = hashlib.file_digest(source, 'sha256').hexdigest()
+            link_report['commit'] = commit
+            (reports / 'msvc-link.json').write_text(json.dumps(link_report, indent=2) + '\n',
+                                                     encoding='utf-8')
         if mode != 'compile-only':
+            audit_conversion_capability(binary)
             for script in ('scripts/check_image_release.py', 'scripts/smoke_image_release.py'):
                 run(sys.executable, '-B', script, '--binary', str(binary))
             run(sys.executable, '-B', 'tests/corpus/corpus.py', '--binary', str(binary),
                 '--timeout', '15', '--report', str(reports / 'corpus.json'))
 
         notices = work / 'licenses'
-        blockers = package_licenses.collect(triple, FLAVOR, notices)
+        release_tag = tag if os.environ.get('CI_COMMIT_REF_PROTECTED') == 'true' else None
+        blockers = package_licenses.collect(triple, FLAVOR, notices, release_tag=release_tag,
+                                            release_commit=commit if release_tag else None)
         shutil.copyfile(notices / 'license-audit.json', reports / 'license-audit.json')
         archive = work / archive_name(tag, target, signing)
-        make_archive(archive, binary, notices)
+        make_archive(archive, binary, ROOT / 'README.md', notices, archiver)
         with archive.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         receipt = dict(tag=tag, commit=commit, platform=target, target=triple, signing=signing,
-                       runtime=mode, file=archive.name, sha256=digest, size=archive.stat().st_size,
-                       distribution='blocked' if blockers else 'uploaded')
+                       **build_profile(),
+                       runtime=mode, file=archive.name, archive_format=file_format,
+                       sha256=digest, size=archive.stat().st_size,
+                       distribution='blocked' if blockers else 'pending-upload')
+        receipt_path = reports / 'build.json'
+        receipt_path.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
         if blockers:
+            if '-' not in tag:
+                raise ValueError('Release archive blocked by distribution checks; see license-audit.json')
             print('Binary upload blocked by recorded distribution review')
         else:
             registry = GitLab()
             registry.verify_tag(tag, commit)
             registry.publish(archive, tag, digest)
-        (reports / 'build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+            receipt['distribution'] = 'uploaded'
+            receipt_path.write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
         print(f'{target}: {archive.name} ({receipt["size"]} bytes), {receipt["distribution"]}')
 
 
 def release():
     tag, commit, targets = pipeline()
+    profile = build_profile()
     published = []
     for target in targets:
         path = OUTPUT / 'reports' / target / 'build.json'
@@ -305,8 +504,11 @@ def release():
         receipt = json.loads(path.read_text(encoding='utf-8'))
         if receipt['distribution'] == 'uploaded':
             name = archive_name(tag, target, signing_mode(target))
-            if (receipt['tag'], receipt['commit'], receipt['platform'], receipt['file']) != (tag, commit, target, name):
+            if (receipt['tag'], receipt['commit'], receipt['platform'], receipt['file'],
+                    receipt.get('archive_format', 'zip')) != (tag, commit, target, name, archive_format(target)):
                 raise ValueError(f'unexpected build receipt for {target}')
+            if any(receipt.get(key) != value for key, value in profile.items()):
+                raise ValueError(f'unexpected build profile in receipt for {target}')
             published.append((target, name))
     if published:
         registry = GitLab()
@@ -316,11 +518,53 @@ def release():
         print('No approved packages were uploaded; GitLab Release skipped')
 
 
+def local_candidate(target, output, check_only, target_dir=None):
+    triple = TARGETS[target]
+    rust(triple)
+    compiler = run('rustc', '-vV', capture=True)
+    output.mkdir(parents=True, exist_ok=False)
+    build_root = target_dir if target_dir is not None else OUTPUT / 'local'
+    command = 'check' if check_only else 'build'
+    run('cargo', command, '--package', 'fileforge-cli', *package_licenses.feature_args(FLAVOR),
+        '--release', '--locked', '--offline', '--target', triple, '--target-dir', str(build_root))
+    receipt = dict(**build_profile(), platform=target, target=triple,
+                   commit=run('git', 'rev-parse', 'HEAD', capture=True).strip(),
+                   source_dirty=bool(run('git', 'status', '--porcelain', capture=True).strip()),
+                   cargo_lock_sha256=package_licenses.sha((ROOT / 'Cargo.lock').read_bytes()),
+                   rustc=compiler, distribution='local-only', runtime='compile-only')
+    if not check_only:
+        name = 'fileforge.exe' if target.startswith('win32') else 'fileforge'
+        binary = output / name
+        shutil.copy2(build_root / triple / 'release' / name, binary)
+        with binary.open('rb') as source:
+            receipt.update(file=name, size=binary.stat().st_size,
+                           sha256=hashlib.file_digest(source, 'sha256').hexdigest())
+        if f'host: {triple}' in compiler.splitlines():
+            audit_conversion_capability(binary)
+            receipt['runtime'] = 'native-capability-smoke'
+    (output / 'build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
+    print(f'FileForge {target} {command}: {output / "build.json"}')
+
+
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('task', choices=('check', 'package', 'release'))
-    task = cli.parse_args().task
+    cli.add_argument('task', choices=('check', 'prepare', 'package', 'release', 'profile', 'candidate'))
+    cli.add_argument('--target', choices=TARGETS)
+    cli.add_argument('--output', type=Path)
+    cli.add_argument('--check-only', action='store_true')
+    cli.add_argument('--target-dir', type=Path, help='reuse an existing local Cargo target directory')
+    args = cli.parse_args()
+    if args.task == 'candidate' and (not args.target or not args.output):
+        cli.error('candidate requires --target and --output')
+    if args.task != 'candidate' and (args.target or args.output or args.check_only or args.target_dir):
+        cli.error('candidate options are only accepted for candidate')
     try:
-        {'check': check, 'package': package, 'release': release}[task]()
+        if args.task == 'profile':
+            print(json.dumps(dict(**build_profile(), targets=TARGETS), indent=2))
+        elif args.task == 'candidate':
+            target_dir = args.target_dir.resolve() if args.target_dir else None
+            local_candidate(args.target, args.output.resolve(), args.check_only, target_dir)
+        else:
+            {'check': check, 'prepare': prepare_sources, 'package': package, 'release': release}[args.task]()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

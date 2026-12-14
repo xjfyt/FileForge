@@ -447,6 +447,21 @@ impl Policy {
     /// No filesystem case folding or absolute-path canonicalization is attempted.
     /// Unsupported platforms fail closed.
     pub fn open(&self, input: &Path) -> Result<File, Error> {
+        self.open_classified(input)
+            .map_err(ConfinedOpenError::into_error)
+    }
+
+    /// Uses the same confined open as [`Self::open`]. Only a filesystem
+    /// not-found response returns `None`; permission and policy errors propagate.
+    pub fn open_optional(&self, input: &Path) -> Result<Option<File>, Error> {
+        match self.open_classified(input) {
+            Ok(file) => Ok(Some(file)),
+            Err(ConfinedOpenError::Missing(_)) => Ok(None),
+            Err(ConfinedOpenError::Other(error)) => Err(error),
+        }
+    }
+
+    fn open_classified(&self, input: &Path) -> Result<File, ConfinedOpenError> {
         let relative = self.relative(input)?;
         #[cfg(unix)]
         {
@@ -462,8 +477,39 @@ impl Policy {
         }
     }
 }
+
+#[derive(Debug)]
+enum ConfinedOpenError {
+    Missing(io::Error),
+    Other(Error),
+}
+
+impl ConfinedOpenError {
+    #[cfg(any(unix, windows))]
+    fn from_open(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::NotFound {
+            Self::Missing(error)
+        } else {
+            Self::Other(Error::io(error))
+        }
+    }
+
+    fn into_error(self) -> Error {
+        match self {
+            Self::Missing(error) => Error::io(error),
+            Self::Other(error) => error,
+        }
+    }
+}
+
+impl From<Error> for ConfinedOpenError {
+    fn from(error: Error) -> Self {
+        Self::Other(error)
+    }
+}
+
 #[cfg(unix)]
-fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
+fn open_confined(root: &File, relative: &Path) -> Result<File, ConfinedOpenError> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
@@ -487,9 +533,9 @@ fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
             let err = io::Error::last_os_error();
             return Err(
                 if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR)) {
-                    Error::security("symlink or non-directory path component rejected")
+                    Error::security("symlink or non-directory path component rejected").into()
                 } else {
-                    Error::io(err)
+                    ConfinedOpenError::from_open(err)
                 },
             );
         }
@@ -497,15 +543,13 @@ fn open_confined(root: &File, relative: &Path) -> Result<File, Error> {
         current = unsafe { File::from_raw_fd(fd) };
     }
     if !current.metadata().map_err(Error::io)?.is_file() {
-        return Err(Error::security("only regular files are accepted"));
+        return Err(Error::security("only regular files are accepted").into());
     }
     Ok(current)
 }
 #[cfg(not(any(unix, windows)))]
-fn open_confined(_root: &Path, _relative: &Path) -> Result<File, Error> {
-    Err(Error::security(
-        "secure file inspection is unsupported on this platform",
-    ))
+fn open_confined(_root: &Path, _relative: &Path) -> Result<File, ConfinedOpenError> {
+    Err(Error::security("secure file inspection is unsupported on this platform").into())
 }
 
 /// Full-input hashing is opt-in and bounded by `Policy::max_bytes`.

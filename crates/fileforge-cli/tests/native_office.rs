@@ -148,4 +148,15 @@ fn selected_visible_presentation_page_matches_whole_render() {
     assert_eq!(selected["outputs"][0]["source_page"], 2);
     assert_ne!(all["outputs"][0]["sha256"], all["outputs"][1]["sha256"]);
     assert_eq!(published(&all, 1), published(&selected, 0));
+    let mut source_args = all_args.to_vec();
+    source_args.extend(["--original-slides", "--pages", "2,3"]);
+    let (ok, original) = run(root, &source_args);
+    assert!(ok, "{original}");
+    assert_eq!(original["page_numbering"], "one_based_original_slide");
+    assert_eq!(original["page_count"], 3);
+    assert_eq!(original["pages_selected"], serde_json::json!([2, 3]));
+    assert_eq!(original["outputs"][0]["source_page"], 2);
+    assert_eq!(original["outputs"][1]["source_page"], 3);
+    assert_ne!(published(&original, 0), published(&original, 1));
+    assert_eq!(published(&all, 1), published(&original, 1));
 }

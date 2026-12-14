@@ -16,15 +16,39 @@ $env:TEMP = Join-Path $env:CI_PROJECT_DIR 'target/gitlab-ci/tmp'
 $env:TMP = $env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 
-if ($env:CORE_SIGNING -ne 'unsigned' -and $env:CORE_WINDOWS_SIGNING -ne 'unsigned' -and
-    -not $env:FILEFORGE_WINDOWS_CERT_SHA1) {
+if ($env:CORE_SIGNING -ne 'unsigned' -and $env:CORE_WINDOWS_SIGNING -ne 'unsigned') {
+    if (-not $env:FILEFORGE_WINDOWS_CERT_SHA1) {
+        $env:FILEFORGE_WINDOWS_CERT_SHA1 = if ($env:MIWORK_SIGN_SHA1) {
+            $env:MIWORK_SIGN_SHA1
+        } else {
+            $env:MIWORK_WINDOWS_CERT_THUMBPRINT
+        }
+    }
+    $fingerprint = ([string]$env:FILEFORGE_WINDOWS_CERT_SHA1).Trim()
+    if ($fingerprint -and $fingerprint -notmatch '^[A-Fa-f0-9]{40}$') {
+        throw 'Invalid FILEFORGE_WINDOWS_CERT_SHA1'
+    }
+    $locations = @('CurrentUser', 'LocalMachine')
+    if ($env:FILEFORGE_WINDOWS_CERT_STORE) {
+        if ($env:FILEFORGE_WINDOWS_CERT_STORE -notin $locations) {
+            throw 'FILEFORGE_WINDOWS_CERT_STORE must be CurrentUser or LocalMachine'
+        }
+        $locations = @($env:FILEFORGE_WINDOWS_CERT_STORE)
+    }
     $now = Get-Date
-    $certificates = @(foreach ($location in @('CurrentUser', 'LocalMachine')) {
+    $certificates = @(foreach ($location in $locations) {
         Get-ChildItem "Cert:\$location\My" -CodeSigningCert |
-            Where-Object { $_.HasPrivateKey -and $_.NotBefore -le $now -and $_.NotAfter -gt $now } |
+            Where-Object {
+                $_.HasPrivateKey -and $_.NotBefore -le $now -and $_.NotAfter -gt $now -and
+                (-not $fingerprint -or $_.Thumbprint -eq $fingerprint)
+            } |
             ForEach-Object { [pscustomobject]@{ Thumbprint = $_.Thumbprint; Location = $location } }
     })
     $identities = @($certificates | Group-Object Thumbprint)
+    if ($identities.Count -eq 0) {
+        if ($fingerprint) { throw 'The configured Windows signing certificate is unavailable to the runner account' }
+        throw 'The runner account has no valid Windows code-signing certificate with a private key'
+    }
     if ($identities.Count -ne 1) {
         throw 'Select one usable Windows code-signing certificate via FILEFORGE_WINDOWS_CERT_SHA1'
     }
@@ -35,12 +59,21 @@ if ($env:CORE_SIGNING -ne 'unsigned' -and $env:CORE_WINDOWS_SIGNING -ne 'unsigne
 
 # Avoid the Microsoft Store alias. An isolated, verified Python is safe to use
 # on the same runner account as MiWork, for either cross-build target.
-$fileforgePython = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
-if ($fileforgePython -and $fileforgePython -notmatch '[\\/]WindowsApps[\\/]') {
-    & $fileforgePython -c 'import tomllib' 2>$null
-    if ($LASTEXITCODE -ne 0) { $fileforgePython = $null }
-} else {
-    $fileforgePython = $null
+$fileforgePython = $null
+$pythonLauncher = (Get-Command py.exe -ErrorAction SilentlyContinue).Source
+$pythonCandidates = @($env:FILEFORGE_PYTHON)
+if ($pythonLauncher -and $pythonLauncher -notmatch '[\\/]WindowsApps[\\/]') {
+    foreach ($version in @('-3.13', '-3.12', '-3.11')) {
+        $candidate = & $pythonLauncher $version -c 'import sys; print(sys.executable)' 2>$null
+        if ($LASTEXITCODE -eq 0) { $pythonCandidates += $candidate }
+    }
+}
+$pythonCandidates += @(Get-Command python.exe -All -ErrorAction SilentlyContinue |
+    Select-Object -ExpandProperty Source)
+foreach ($candidate in ($pythonCandidates | Where-Object { $_ } | Select-Object -Unique)) {
+    if ($candidate -match '[\\/]WindowsApps[\\/]' -or -not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+    & $candidate -c 'import tomllib' 2>$null
+    if ($LASTEXITCODE -eq 0) { $fileforgePython = $candidate; break }
 }
 if (-not $fileforgePython) {
     $toolDir = Join-Path $env:CI_PROJECT_DIR 'target/gitlab-ci/python'

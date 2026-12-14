@@ -10,16 +10,18 @@
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked --target-dir target/check-default
-cargo test --workspace --all-features --locked --target-dir target/check-all-features
+cargo +1.99.0 test --workspace --all-features --locked --target-dir target/check-all-features
 ```
 
 能力文档对照是上述 workspace 测试的一部分，单独执行：
 
 ```sh
 cargo test --locked -p fileforge-cli --test capability_docs
-cargo test --locked -p fileforge-cli --all-features --test capability_docs
+cargo +1.99.0 test --locked -p fileforge-cli --all-features --test capability_docs
 python3 scripts/check_docs.py
 ```
+
+使用 `cargo test --locked -p fileforge-cli --test native_document --test capability_docs` 核对默认 `reformat` 的输出结构、相对图片、源摘要、CRLF、兼容 profile 和失败不发布。跨平台作业还需对实际二进制核对 ABI 与最终包，见[实施计划](proposals/2026-12-07-weavon-pandoc-migration.md)。
 
 它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
 

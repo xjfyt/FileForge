@@ -1,6 +1,8 @@
 experiments/anydoc-rust/ADOBE-BCMAPS-LICENSE -whitespace
 *.pdf binary
 licenses/upstream/** -text
+# Preserve the hashed upstream Zune notice verbatim.
+licenses/upstream/zune-image-locked/LICENSE.md whitespace=-blank-at-eol
 
 # Preserve this original source excerpt's final blank line; keep other checks.
 docs/evidence/zlib-crc/zlib-2019-main-loop.txt whitespace=-blank-at-eof

@@ -52,6 +52,21 @@ class ScannerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scan.scan_archive(self.package, self.archive, digest)
 
+    def test_multiple_registry_caches_select_bytes_from_the_lock(self):
+        digest = self.make([('LICENSE', b'original text\n')])
+        root = Path(self.temp.name)
+        mirror = root / 'mirror' / 'sample-1.0.0.crate'
+        original = root / 'upstream' / 'sample-1.0.0.crate'
+        for candidate in (mirror, original):
+            candidate.parent.mkdir()
+            candidate.write_bytes(self.archive.read_bytes())
+        self.assertEqual(scan.select_archive(root, self.package, digest), mirror)
+        mirror.write_bytes(b'invalid')
+        self.assertEqual(scan.select_archive(root, self.package, digest), original)
+        original.write_bytes(b'invalid')
+        with self.assertRaisesRegex(ValueError, 'No checksum-matching cached archive'):
+            scan.select_archive(root, self.package, digest)
+
     def test_lock_mismatch(self):
         self.make([('LICENSE', b'x')])
         with self.assertRaises(ValueError):

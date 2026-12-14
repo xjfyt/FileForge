@@ -8,6 +8,12 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import HTTPSHandler, Request, build_opener
 
+from release_archive import ARCHIVE_MIME, archive_format
+
+
+def archive_name(tag, target, signing):
+    return f'fileforge-{tag.removeprefix("v")}-{target}-{signing}.{archive_format(target)}'
+
 
 class GitLab:
     def __init__(self):
@@ -53,12 +59,15 @@ class GitLab:
             return hashlib.file_digest(response, 'sha256').hexdigest()
 
     def publish(self, archive, tag, expected):
+        mime = ARCHIVE_MIME.get(archive.suffix.removeprefix('.'))
+        if mime is None:
+            raise ValueError('FileForge distribution requires a ZIP or 7z archive')
         path = self.package_path(tag, archive.name)
         actual = self.digest(path)
         if actual is None:
             size = str(archive.stat().st_size)
             with archive.open('rb') as source, self.request(
-                'PUT', path, source, {'Content-Length': size, 'Content-Type': 'application/zip'}
+                'PUT', path, source, {'Content-Length': size, 'Content-Type': mime}
             ) as response:
                 if response.status != 201:
                     raise ValueError('GitLab did not create a package file')
@@ -91,9 +100,10 @@ class GitLab:
             if name in links and links[name]['url'] != link['url']:
                 raise ValueError('existing GitLab Release link points to a different package')
             links.setdefault(name, link)
+        registry_packages = {name for name, link in links.items()
+                             if link['url'] == self.base + self.package_path(tag, name)}
         available = {target for target in targets if any(
-            name.endswith(f'-{target}-{mode}.zip')
-            for mode in ('unsigned', 'signed') for name in links)}
+            archive_name(tag, target, mode) in registry_packages for mode in ('unsigned', 'signed'))}
         start = '<!-- fileforge-packages -->'
         end = '<!-- /fileforge-packages -->'
         summary = '## FileForge packages\n\n' + '\n'.join(

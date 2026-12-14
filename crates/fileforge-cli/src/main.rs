@@ -293,6 +293,9 @@ struct ExtractArgs {
     /// XLSX --name only: maximum returned cells in a page. The entire workbook is validated first.
     #[arg(long, requires = "defined_name", value_parser = clap::value_parser!(u32).range(1..=xlsx::MAX_NAMED_RANGE_PAGE_CELLS as i64))]
     max_cells: Option<u32>,
+    /// XLSX --name only: return up to this many consecutive pages in one read; requires --max-cells.
+    #[arg(long, requires_all = ["defined_name", "max_cells"], value_parser = clap::value_parser!(u32).range(2..=xlsx::MAX_NAMED_RANGE_PAGES as i64))]
+    cell_pages: Option<u32>,
 }
 
 #[derive(Subcommand)]
@@ -367,7 +370,7 @@ enum Command {
     Extract(ExtractArgs),
     /// Render Office documents or PDFs with an explicit local backend.
     Render(render::RenderArgs),
-    /// Convert trusted documents with explicitly configured LibreOffice or Pandoc.
+    /// Convert editable documents with the selected native or local external backend.
     Reformat(reformat::ReformatArgs),
     /// Read any supported document: sniff the container, route to the reader that
     /// owns it, and answer with one text envelope (`format`, `text`, `source`,
@@ -898,7 +901,15 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
             "max_offset": xlsx::MAX_CELLS,
             "max_cells": xlsx::MAX_NAMED_RANGE_PAGE_CELLS,
             "scope": "selected_sparse_cells",
-            "output_only": true
+            "output_only": true,
+            "batch": {
+                "pages_flag": "--cell-pages",
+                "min_pages": 2,
+                "max_pages": xlsx::MAX_NAMED_RANGE_PAGES,
+                "max_requested_cells": xlsx::MAX_NAMED_RANGE_BATCH_CELLS,
+                "report_field": "workbook.selection.cell_pages",
+                "workbook_validations": 1
+            }
         },
         "formulas_evaluated": false,
         "external_references_followed": false,
@@ -2895,6 +2906,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             expect_sha256,
             cell_offset,
             max_cells,
+            cell_pages,
             ..
         }) => {
             let sheet = sheet
@@ -2905,14 +2917,26 @@ fn run(cli: Cli) -> io::Result<u8> {
                     offset: cell_offset.unwrap_or(0) as usize,
                     max_cells: max_cells as usize,
                 });
-                xlsx::extract_named_range_with_page(
-                    &policy,
-                    &input,
-                    &name,
-                    sheet,
-                    expect_sha256.as_deref(),
-                    page,
-                )
+                if let (Some(first), Some(pages)) = (page, cell_pages) {
+                    xlsx::extract_named_range_with_pages(
+                        &policy,
+                        &input,
+                        &name,
+                        sheet,
+                        expect_sha256.as_deref(),
+                        first,
+                        pages as usize,
+                    )
+                } else {
+                    xlsx::extract_named_range_with_page(
+                        &policy,
+                        &input,
+                        &name,
+                        sheet,
+                        expect_sha256.as_deref(),
+                        page,
+                    )
+                }
             } else {
                 xlsx::extract_selected(&policy, &input, &xlsx::Selection { sheet, range })
             };

@@ -56,6 +56,8 @@ fileforge --root C:\docs --json render demo.pptx --backend deckcraft `
 
 `reformat` 可把旧版 Office 升级成对应 OOXML，或在 DOCX、Markdown、HTML 和 TXT 间走明确的转换路线。文本型 PDF → DOCX 仅重建存储文字。 [格式转换](docs/integration-contract.md#office-格式转换)
 
+FileForge 自带可编辑文档互转和 Markdown AST 输出。使用 `fileforge reformat report.md --from md --to docx --output-dir out` 将 Markdown 转成 Word，其中 `out` 是已存在的输出目录。相对资源受主文档目录约束，转换回执报告内容和资源损失。 [原生转换合同](docs/integration-contract.md#原生文档转换)
+
 按需启用 Rust Word/PPTX 排版和静态 HTML → Word。Linux 可独立安装 ONLYOFFICE x2t 处理旧 Office 升级。 [桌面组件与构建方式](docs/desktop-office-runtime.md)
 
 <a id="架构边界"></a>
@@ -374,3 +376,10 @@ Run `python scripts/check-transcode-geometry.py /path/to/fileforge` for independ
 Pillow pixel checks, ordinary EXIF/alpha/no-op fixtures, no-overwrite checks and a
 small timing/size comparison. Timings depend on hardware/build and are not quality
 benchmarks or perceptual guarantees.
+
+## Third-party acknowledgments
+
+This software is based in part on the work of the Independent JPEG Group.
+The acknowledgment applies to image-processing builds that include
+`jpeg-encoder`. The binary package carries the corresponding original IJG
+license and other third-party notices in `licenses/`.

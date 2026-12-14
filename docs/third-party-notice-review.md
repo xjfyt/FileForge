@@ -146,11 +146,20 @@ MIT bytes and both new source excerpts. Linux has 85 packages / 36 inline ranges
 macOS 85 / 76; Windows 84 / 31. Every combination has one upstream supplement.
 These are offline metadata/notice checks on Linux, not new native builds.
 
-## Outstanding evidence work
+## Source and feature review
 
-The following concrete provenance markers need further tracing and comparison
-with existing notices. Listing them is not a finding of infringement or a claim
-that the current package-level notices fail legally:
+The full build package notices now retain each distinct BSD license header
+found at the start of the locked `moxcms`, `pic-scale` and `pxfm` Rust source
+files. Identical headers are emitted once per package. This preserves the
+source-specific dates alongside the three-clause text. The registry `libm`
+package now also retains its separate Core-Math cube-root attribution.
+Both `vello_common` versions preserve the source references to Tiny-Skia and
+Kurbo. The Tiny-Skia license at the exact cited revision is independently
+pinned and matches the notice in the locked `tiny-skia-path` archive. The
+Kurbo package notices are retained. The copied Kurbo revision remains
+unspecified by the Vello source comment.
+
+The following markers record remaining provenance questions and feature checks:
 
 - `cc/src/lib.rs:2811,5522`, `indexmap/src/lib.rs:258`, `indexmap/src/util.rs:78`,
   `once_cell/src/imp_std.rs:1,172`, and
@@ -160,9 +169,13 @@ that the current package-level notices fail legally:
   `src/maybe_polyfill/no_std/`, `src/types.rs` and `src/weak.rs`. Its existing
   COPYRIGHT and license texts require comparison with that provenance; they
   must not be assumed missing merely because this scanner reports comments.
-- `chrono/src/offset/local/tz_data.rs:3` identifies an Android ZoneInfoDb source.
-- `quick-xml/src/escape.rs:883` identifies an imported W3C character-reference
-  table; provenance and any required notices need source-specific verification.
+- `chrono` 0.4.45 declares the ZoneInfoDb-derived `tz_data` module only for
+  Android, OHOS or tests with `clock`. The six GitLab release executables use
+  none of those target or test conditions. Recheck this source if one is added.
+- `quick-xml` 0.41.0 gates its imported W3C HTML entity table on `escape-html`.
+  The locked full-feature workspace's `cargo tree --target all -e features
+  -i quick-xml@0.41.0` has no `escape-html` edge. Recheck if a dependency
+  enables it or the table moves outside that feature.
 - `zlib-rs/src/crc32/acle.rs:13` now has its provenance excerpt retained; the
   exact stock-zlib source revision and notice comparison remain open, as above.
 - `zmij` now preserves its original attribution and the pinned C++ upstream MIT
@@ -200,15 +213,22 @@ contains only archive-relative source paths, not cache/home paths. It always
 labels itself `candidate_scan_only` and `distribution_approval: false`; a zero
 exit code means the scan completed, not that distribution is allowed.
 
-Ten synthetic scanner tests cover nested notices, covered/uncovered inline
+Eleven synthetic scanner tests cover nested notices, covered/uncovered inline
 hits, non-UTF-8 and size skips, tampered archives, lock mismatches, changed or
 missing notice/source files, invalid ranges, Unicode separator/byte-line consistency with the collector,
-and unsafe/duplicate tar members.
+unsafe/duplicate tar members, and selecting among mirror caches by lock checksum.
 Collector tests independently cover original-byte preservation and fail-closed
-policy behavior. Rerun the collector for all six targets and both flavors after
-inventory changes. Its current expected result is a nonzero exit, with owner
-approval, common source review and native-runtime review still blocking every
-combination. Do not convert these expected blockers into a successful release.
+policy behavior. Rerun the collector for all six targets and the feature flavors
+used for release after inventory changes. On 2026-12-01 all six full-flavor
+collections verified the locked 244 or 246 package records, including 24 Git
+records per target. Each report retained two blockers, for common source review
+and native-runtime review. Owner authorization for the reviewed six-platform
+FileForge distribution is recorded in the [release scope](license-packaging.md#owner-binary-distribution-scope).
+The current registry scan verified the 240 inventory entries from registry
+archives. It found zero unlisted named notices and 8,396 text marker candidates;
+this count includes tests, documentation and references without new obligations.
+Seven pinned Git sources are outside that scan and have a separate recorded
+notice inventory.
 
 Before the pinned-upstream follow-up, verified in this environment on 2026-11-04
 with Rust 1.98.1: all twelve collector

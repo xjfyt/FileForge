@@ -78,7 +78,7 @@ jobs:
             flavor: image-processing-mcp
             features: fileforge-cli/image-processing,fileforge-cli/mcp
     env:
-      RUST_VERSION: 1.98.1
+      RUST_VERSION: 1.99.0
       TARGET: ${{ matrix.target }}
       EXPECTED_ARCH: ${{ matrix.arch }}
       FEATURES: ${{ matrix.features }}
