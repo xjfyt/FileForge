@@ -1,16 +1,12 @@
 # Binary notice collection and distribution gate
 
-FileForge currently remains a private project, is not being released as open
-source, and has no project license selected or granted. The previous
-`MIT OR Apache-2.0` workspace declaration has been removed; every project crate
-uses `publish = false` directly or through workspace inheritance. No project
-license text is being added. GitHub reported `xjfyt/FileForge` as `PRIVATE` on
-2026-11-04; repository visibility is a service setting and must be rechecked
-before sharing rather than inferred from this document.
+FileForge's own source is licensed under the [MIT License](../LICENSE). The
+workspace crates inherit that license and keep `publish = false`.
 
-Third-party dependencies retain their own licenses and original notices. Private
-repository visibility does not remove those obligations or authorize binary
-distribution. Build/test success is likewise not distribution approval.
+Third-party dependencies and embedded assets retain their own licenses and
+original notices. GitHub's build can run without a distribution approval. A tag
+can publish binaries after the collector clears the applicable reviews. The
+historical GitLab deferrals below do not apply to GitHub releases.
 
 FileForge's native document conversion links [Weavon source](https://github.com/weavon/weavon/tree/a75dcb810c87777066983946a435a89c170ea650) with an MIT or Apache-2.0 workspace license. Its source includes [upstream notices](https://github.com/weavon/weavon/blob/a75dcb810c87777066983946a435a89c170ea650/THIRD_PARTY_NOTICES.md) for imported code and embedded data. The standard FileForge build pins Rust 1.99.0 and the selected Weavon graph is included in the original-notice collector. Exact resolved source and runtime notices inform the pending redistribution review of embedded code, assets and native components. The shared `flate2` pin moves to 1.1.11, with its crate checksum updated and the existing reviewed notices verified byte-for-byte.
 
@@ -23,8 +19,8 @@ the distribution gate.
 
 `licenses/distribution-review.json` records the outstanding decisions:
 
-- The project mode is `private-no-project-license`. The owner has requested
-  distribution of the reviewed binaries within the scope below.
+- The current project mode is `mit-source`. The historical GitLab approvals
+  below cover the recorded binary versions and targets.
 - Source-embedded notices and other bundled code need a complete review. Named
   license files alone are not proof of coverage. The December 1 inventory
   records 463 archive notice references, 447 Git notice references, 183 source

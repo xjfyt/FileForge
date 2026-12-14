@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "project": {
-    "mode": "private-no-project-license",
+    "mode": "mit-source",
     "distribution_approval": {
       "approved": true,
       "approval_record": "docs/license-packaging.md#owner-binary-distribution-scope"

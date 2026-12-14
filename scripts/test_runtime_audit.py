@@ -206,7 +206,9 @@ class RuntimeAuditTests(unittest.TestCase):
 
     def test_current_ci_only_uploads_explicit_runtime_json(self):
         text=(Path(__file__).resolve().parents[1]/'.github/workflows/six-target-build.yml').read_text()
-        self.assertIn('DISTRIBUTION_ENABLED: "false"',text)
+        self.assertIn('DISTRIBUTION_ENABLED: ${{ needs.plan.outputs.publish }}',text)
+        release_upload=text.split('      - name: Upload tested build archive\n')[1].split('\n  verify-assets:')[0]
+        self.assertIn("if: env.DISTRIBUTION_ENABLED == 'true'",release_upload)
         marker='      - name: Preserve runtime metadata only\n'
         self.assertEqual(text.count(marker),1)
         step=text.split(marker)[1].split('      - name:')[0]

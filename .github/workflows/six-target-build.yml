@@ -1,4 +1,4 @@
-name: Six-target native builds
+name: Six-target native builds and release
 
 on:
   push:
@@ -9,13 +9,41 @@ on:
 permissions:
   contents: read
 
-# Binary archives/uploads are paused; only license and bounded runtime diagnostics are uploaded.
-# After review, any enabled artifacts are not releases, installers or deployments.
+concurrency:
+  group: fileforge-native-${{ github.ref }}
+  cancel-in-progress: false
+
 # MiWork baseline: Windows 10 / macOS 12.0 / GNU Linux glibc <= 2.28.
 # Windows/macOS hosted tests run on the listed modern OS, NOT the minimum OS.
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      commit: ${{ steps.release.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - id: release
+        run: |
+          python scripts/github_release.py plan
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check release automation and documentation
+        run: |
+          python -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python -O scripts/check_workflows.py
+          python -O scripts/check_docs.py
+          python -B scripts/test_package_licenses.py
+          python -B scripts/test_github_release.py
+          python -B scripts/test_runtime_audit.py
+
   build:
     name: Native ${{ matrix.platform.target }} (${{ matrix.flavor.name }})
+    needs: plan
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 45
     strategy:
@@ -61,8 +89,8 @@ jobs:
             binary: fileforge.exe
     env:
       RUST_VERSION: 1.99.0
-      # Keep binary distribution paused until explicit owner distribution approval and review are complete.
-      DISTRIBUTION_ENABLED: "false"
+      DISTRIBUTION_ENABLED: ${{ needs.plan.outputs.publish }}
+      FILEFORGE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
       BUILD_FLAVOR: ${{ matrix.flavor.name }}
       ARTIFACT_PREFIX: ${{ matrix.flavor.artifact_prefix }}
       TARGET: ${{ matrix.platform.target }}
@@ -76,6 +104,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -83,6 +113,7 @@ jobs:
       - name: Require the native runner architecture
         run: |
           test "$RUNNER_ARCH" = "$EXPECTED_ARCH"
+          test "$(git rev-parse HEAD)" = "$FILEFORGE_SOURCE_COMMIT"
           mkdir -p dist
       - name: Build and test with the glibc 2.28 userspace (native Linux)
         if: runner.os == 'Linux'
@@ -98,7 +129,7 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work \
             --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
             -e TMPDIR=/tmp -e FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1 \
-            -e TARGET -e RUST_VERSION -e BUILD_FLAVOR -e GITHUB_SHA "$image" bash -euo pipefail -c '
+            -e TARGET -e RUST_VERSION -e BUILD_FLAVOR -e FILEFORGE_SOURCE_COMMIT "$image" bash -euo pipefail -c '
               test "$(stat -f -c %T "$TMPDIR")" = tmpfs
               stat -f -c "filesystem=%T block_size=%S blocks=%b" "$TMPDIR" > dist/test-filesystem.txt
               curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
@@ -122,7 +153,7 @@ jobs:
               license_status=0
               /opt/python/cp312-cp312/bin/python scripts/package_licenses.py --target "$TARGET" --flavor "$BUILD_FLAVOR" --output dist/licenses || license_status=$?
               printf "%s\n" "$license_status" > dist/license-status.txt
-              /opt/python/cp312-cp312/bin/python -O scripts/runtime_audit.py --binary "target/$TARGET/release/fileforge" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$GITHUB_SHA"
+              /opt/python/cp312-cp312/bin/python -O scripts/runtime_audit.py --binary "target/$TARGET/release/fileforge" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$FILEFORGE_SOURCE_COMMIT"
             '
           # The container runs as root; subsequent artifact staging uses the runner user.
           sudo chown -R "$(id -u):$(id -g)" dist target
@@ -243,7 +274,7 @@ jobs:
       - name: Collect runtime metadata (Windows and macOS)
         if: runner.os != 'Linux'
         run: |
-          python -O scripts/runtime_audit.py --binary "target/$TARGET/release/$BINARY" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$GITHUB_SHA"
+          python -O scripts/runtime_audit.py --binary "target/$TARGET/release/$BINARY" --target "$TARGET" --flavor "$BUILD_FLAVOR" --commit "$FILEFORGE_SOURCE_COMMIT"
       - name: Report binary distribution status
         if: always()
         shell: python
@@ -252,7 +283,7 @@ jobs:
           report_path = pathlib.Path('dist/licenses/license-audit.json')
           report = json.loads(report_path.read_text()) if report_path.is_file() else {}
           paused = os.environ['DISTRIBUTION_ENABLED'] != 'true'
-          lines = ['Binary archive/upload: PAUSED pending owner distribution approval and redistribution review.' if paused else 'Binary distribution requested; packaging still requires successful license verification.']
+          lines = ['Build validation only. Binary archives are reserved for version tags.' if paused else 'Tag build requested; packaging requires successful license verification.']
           lines += ['License review: ' + ('cleared' if report.get('distribution_allowed') is True else 'blocked or unavailable')]
           lines += ['- ' + item for item in report.get('blockers', [])]
           text = '\n'.join(lines) + '\n'
@@ -294,8 +325,11 @@ jobs:
           binary = pathlib.Path('target') / target / 'release' / os.environ['BINARY']
           shutil.copy2(binary, stage / binary.name)
           shutil.copytree('dist/licenses', stage / 'licenses')
-          (stage / 'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest() + '  ' + binary.name + '\n')
-          metadata = dict(commit=os.environ['GITHUB_SHA'], target=target, runner=os.environ['BUILD_RUNNER'],
+          (stage / 'SHA256SUMS').write_text(hashlib.sha256(binary.read_bytes()).hexdigest() + '  ' + binary.name + '\n', newline='\n')
+          metadata = dict(commit=os.environ['FILEFORGE_SOURCE_COMMIT'], target=target, runner=os.environ['BUILD_RUNNER'],
+                          tag=os.environ['GITHUB_REF_NAME'], run_id=os.environ['GITHUB_RUN_ID'],
+                          run_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
+                          cargo_lock_sha256=audit['cargo_lock_sha256'],
                           runner_arch=os.environ['RUNNER_ARCH'], runtime_platform=platform.platform(),
                           rust_version=os.environ['RUST_VERSION'], native_workspace_tests=True, native_corpus=True,
                           artifact_flavor=os.environ['BUILD_FLAVOR'],
@@ -321,9 +355,79 @@ jobs:
         if: env.DISTRIBUTION_ENABLED == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.flavor.artifact_prefix }}-${{ matrix.platform.target }}
+          name: fileforge-candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.flavor.artifact_prefix }}-${{ matrix.platform.target }}
           path: |
             dist/*.tar.gz
             dist/*.zip
           if-no-files-found: error
           retention-days: 14
+
+  verify-assets:
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      checksum_manifest: ${{ steps.manifest.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: fileforge-candidate-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: candidates
+      - name: Verify the matrix and assemble release assets
+        env:
+          FILEFORGE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python scripts/github_release.py assemble candidates release-assets
+      - id: manifest
+        run: echo "sha256=$(sha256sum release-assets/SHA256SUMS | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: fileforge-verified-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [plan, verify-assets]
+    if: github.repository == 'xjfyt/FileForge' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          artifact-ids: ${{ needs.verify-assets.outputs.artifact_id }}
+          path: release-assets
+          merge-multiple: true
+      - name: Verify, stage and publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKSUM_MANIFEST_SHA256: ${{ needs.verify-assets.outputs.checksum_manifest }}
+          FILEFORGE_SOURCE_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(sha256sum release-assets/SHA256SUMS | cut -d ' ' -f 1)" = "$CHECKSUM_MANIFEST_SHA256"
+          (cd release-assets && sha256sum --strict --check SHA256SUMS)
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$FILEFORGE_SOURCE_COMMIT"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'A Release already exists. Inspect its state before retrying.' >&2
+            exit 1
+          fi
+          options=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" release-assets/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --title "FileForge $GITHUB_REF_NAME" "${options[@]}" \
+            --notes 'Native unsigned CLI and MCP builds. Check SHA256SUMS and release-manifest.json for provenance.'
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir readback
+          diff -qr release-assets readback
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$FILEFORGE_SOURCE_COMMIT"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,url \
+            --jq 'if .isDraft then error("Release still a draft") else .url end'

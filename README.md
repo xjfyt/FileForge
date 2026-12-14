@@ -107,7 +107,7 @@ cargo build -p fileforge-cli --features mcp --locked
 cargo build -p fileforge-cli --features native-webp,mcp --locked
 ```
 
-`image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。GitHub 六目标流程定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。GitHub 当前流程暂停二进制归档和上传，检查通过不等于已有可下载发行包或已完成分发验收，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
+`image-processing` 已通过 oxipng → libdeflater → libdeflate-sys 编译 libdeflate C 代码，因此需要目标平台的 C 编译器/归档工具；“默认 WebP 编码器为纯 Rust”不等于整个图片构建无 C 依赖。`native-webp` 在此基础上再加入 libwebp/sharpyuv C 代码。MSVC 目标需要匹配架构的 C/C++ Build Tools 与 Windows SDK，macOS 需要 Xcode 命令行工具/SDK，Linux 需要相应 C 工具链；交叉编译仅安装 Rust target 不够。见[图片原生依赖与排查](docs/png-optimization.md#图片构建的原生依赖与排查)。运行 `capabilities` 核对当前二进制的能力。以上仅构建，不自动安装到 PATH；Linux/macOS 的 debug 路径是 `target/debug/fileforge`，Windows 为 `target/debug/fileforge.exe`。GitHub 六目标流程定义默认与 MCP 变体，均未启用图片特性；图片检查工作流单独构建 full-feature smoke。GitHub 支持手动构建六目标，匹配工作区版本的标签在第三方分发审查通过后生成 Release，见[六目标状态](docs/six-target-build.md)与[图片检查配置](.github/workflows/image-features.yml)。
 
 也可选择仅用于本地的小体积 `release-small` 构建。它继承默认 release，仅设置 `strip = "symbols"`，不额外启用 LTO，不改变优化级别、目标 CPU、panic 策略或输入/输出预算。它不会自动启用图片或 MCP；需要时在构建命令中添加上文相应的 `--features`。
 
@@ -252,7 +252,7 @@ cargo test --workspace --locked
 
 仓库提供的 Agent Skill 指导当前 CLI 用法，需要另行构建或安装 FileForge。可选 Python 样例验证器用于开发检查。
 
-FileForge 暂不作为开源项目，不授予项目开源许可证。第三方依赖及嵌入资产仍保留各自的许可与 notice 义务；项目安排不免除这些义务，二进制分发仍须通过[再分发审查](docs/license-packaging.md)。
+FileForge 自有源码采用 [MIT 许可证](LICENSE)。第三方依赖和嵌入资产各自保留原许可证及声明，二进制发布前执行[再分发审查](docs/license-packaging.md)。GitHub 的构建与下载入口见[发行指南](docs/github-release-design.md)。
 
 <a id="只读产物核对"></a>
 

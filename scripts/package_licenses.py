@@ -318,17 +318,25 @@ def collect(target: str, flavor: str, output: Path, *, release_tag: str | None =
         rust_upstream = rust_supplements(rustc, output)
     except (OSError, ValueError, KeyError, TypeError) as error:
         errors.append(f'Rust runtime supplemental notice verification failed: {error}')
-    # The owner chose a private project without an open-source license. Do not
-    # fabricate a project grant or require MIT/Apache files to clear this gate.
     if policy.get('schema') != 2:
         errors.append('Unsupported project distribution policy schema')
     project = policy.get('project', {})
-    if project.get('mode') != 'private-no-project-license':
-        errors.append('Project policy must reflect the private, no-project-license decision')
+    mode = project.get('mode')
+    if mode not in {'private-no-project-license', 'mit-source'}:
+        errors.append('Unsupported project license policy')
+    if mode == 'mit-source':
+        license_path = ROOT / 'LICENSE'
+        if not license_path.is_file() or license_path.read_bytes().splitlines()[:1] != [b'MIT License']:
+            errors.append('Project MIT license file is missing or invalid')
+        else:
+            (output / 'FILEFORGE-LICENSE.txt').write_bytes(license_path.read_bytes())
     for package in metadata['packages']:
         if package['id'] not in metadata['workspace_members']:
             continue
-        if package.get('license') or package.get('license_file'):
+        if mode == 'mit-source':
+            if package.get('license') != 'MIT' or package.get('license_file'):
+                errors.append(f'Expected MIT workspace license: {package["name"]}')
+        elif package.get('license') or package.get('license_file'):
             errors.append(f'Unexpected project license declaration: {package["name"]}')
         if package.get('publish') != []:
             errors.append(f'Project crate publication must remain disabled: {package["name"]}')
