@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import platform as host
 from pathlib import Path
 import shutil
 import tempfile
@@ -20,7 +21,16 @@ def main():
         raise ValueError('checkout does not match the Actions commit')
     version = tomllib.loads((native.ROOT / 'Cargo.toml').read_text('utf-8'))['workspace']['package']['version']
     scope = f'github-runtime-v{version}'
-    mode = native.runtime_mode(platform)
+    # The macos-15-intel runner does not expose hw.optional.arm64.
+    # Verify the host and interpreter independently of the Apple Silicon probe.
+    if platform == 'darwin-x64':
+        if (host.system() != 'Darwin' or host.machine() != 'x86_64'
+                or os.environ['RUNNER_ARCH'] != 'X64'
+                or native.run('/usr/sbin/sysctl', '-n', 'machdep.cpu.vendor', capture=True).strip() != 'GenuineIntel'):
+            raise ValueError('expected a native Intel macOS runner')
+        mode = 'native'
+    else:
+        mode = native.runtime_mode(platform)
     if mode not in ('native', 'glibc-2.28-container'):
         raise ValueError('host archive requires a native runner')
     os.environ.pop('CRAFT_FONTS_DIR', None)
