@@ -221,3 +221,21 @@ fields, invalid encoding, size and symlinks. Real metadata checks
 also run separately against all twelve target/flavor combinations. Expected
 failure while the review policy is unresolved is a successful safety test, not
 a completed distribution review.
+
+
+### FileForge 0.0.3 GitHub host runtime
+
+On 2026-12-15 the owner requested unsigned GitHub builds of the host runtime
+and delivery through Nexora after being informed of the open attribution
+reviews and the visibility of Actions artifacts. For this build the pending
+embedded source, bundled data and native runtime reviews are carried forward
+as explicit deferrals. Their status remains open in the audit. This scope is
+limited to the six full-feature 0.0.3 host archives and excludes the standard
+CLI and MCP Release workflow.
+
+Run the [host runtime workflow](../.github/workflows/host-runtime.yml) manually
+on main. The scope key is `github-runtime-v0.0.3`. The policy commit may only
+change the review record on top of its named source commit. Compiler, lockfile,
+platform, original notices and binary baseline checks still apply. The archive
+contains the license audit. Verify the Actions commit, run ID and package
+digest against build.json before selecting assets for Nexora.
