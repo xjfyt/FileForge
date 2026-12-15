@@ -48,7 +48,7 @@
     {
       "tag": "github-runtime-v0.0.3",
       "flavor": "full",
-      "source_commit": "2689be5228f2767a3eef7c312c41429970063bcc",
+      "source_commit": "e1598d76d61466f192f884ac403f0e664694dfd7",
       "cargo_lock_sha256": "ec4ae4ce1197ee937029f2b5bf02cf3484127983ad20ab28f5f03a2aae061fee",
       "rust_commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4",
       "targets": [
