@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = []
+runtime-notices = ["dep:brotli"]
 image-processing = ["fileforge-core/image-processing"]
 native-webp = ["image-processing", "fileforge-core/native-webp"]
 mcp = ["dep:fileforge-mcp"]
@@ -21,6 +22,7 @@ pptx-render-native = ["pdf-render-native", "dep:deckcraft-pptx", "dep:deckcraft-
 html-word-native = ["dep:base64", "dep:craft-docx", "dep:craft-doc-binary", "dep:image", "image/bmp", "dep:mermaid-rs-renderer", "dep:office_oxide", "dep:pdf_oxide", "dep:pulldown-latex", "dep:quick-xml", "dep:resvg", "dep:zip"]
 
 [dependencies]
+brotli = { version = "=8.0.4", optional = true }
 fileforge-mcp = { path = "../fileforge-mcp", optional = true }
 fileforge-core = { path = "../fileforge-core" }
 serde.workspace = true
@@ -61,3 +63,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 libc.workspace = true
+
+[build-dependencies]
+brotli = { version = "=8.0.4", optional = true }

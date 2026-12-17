@@ -1,6 +1,6 @@
 # FileForge 能力总览与调用指南
 
-这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-11-27。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
+这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-12-17。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
 
 **PPTX 可以整篇或选页导出 PNG/JPG，也可整篇导出 PDF；旧 PPT 也可以通过 LibreOffice 导出。入口是 `render`。** `convert --to png` 不受支持，不代表 FileForge 不能导图；`extract-image` 则导出文档内原有的图片，不能替代整页导图。
 
@@ -37,6 +37,7 @@
 | 确定性转换产物核对 | `verify` | 重新生成受支持的 `convert` 结果并逐字节比较已有产物；不比较任意等价文档 |
 | 转换前校验 | `plan` | 显式 text/CSV/TSV 的 10 条受限路线；不产生内容或文件，不规划所有其他命令 |
 | 能力与格式发现 | `capabilities` / `formats` | 当前构建的能力、路由、feature、限制；不是已安装外部引擎的探测 |
+| 读取发行声明 | `fileforge --licenses` | 仅带嵌入声明的宿主发行包，单独调用，标准输出为原始声明文本。用 `--help` 确认入口 |
 | MCP 接入 | `serve mcp` | 可选 `mcp` feature，十个只读工具，不能替代完整 CLI |
 
 ## 原生读取与结构解析
@@ -92,7 +93,7 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 `render` 在默认构建中已有上表的外部路线。`capabilities.rendering.available=true` 表示构建有接口，外部引擎需另外配置。外部路线默认调用 `pdfinfo` 检查 PDF，PNG/JPG 另调用 `pdftoppm`，所以 Office → PDF 也需配置 Poppler 目录。启用 `pdf-render-native` 后，LibreOffice 的 PNG/JPG 可传 `--rasterizer hayro`，使用同一任务的排版 PDF 直接出图，只需配置 LibreOffice。调用方显式选择后端。
 
-启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。批量入口 `batch-render --backend hayro` 由 `capabilities.batch_render.native_pdf.available` 发现。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
+启用 `pdf-render-native` 的构建增加 PDF → PNG/JPG 的进程内 `render --backend hayro`，由 `capabilities.rendering.native_pdf.available` 发现。该路线读取原 PDF，可限定原页并绑定源 SHA-256，运行时只需 FileForge。单份 PDF 默认按物理尺寸缩放。需要与基于页框坐标的 OCR 对齐时可选 `--pdf-box-units`，用 `--max-source-pages` 进一步限定整份源文件的页数。批量入口 `batch-render --backend hayro` 由 `capabilities.batch_render.native_pdf.available` 发现。 [原生 PDF 页图契约](integration-contract.md#原生-pdf-页图)
 
 以下 Rust Office 排版路线由 `capabilities.rendering.native_office` 列出，按需编译。PNG/JPG 共用进程内 Hayro。
 

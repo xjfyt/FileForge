@@ -121,6 +121,13 @@ fn default_policy_is_lossy_and_every_omission_is_declared() {
         .filter_map(|d| d["code"].as_str())
         .collect();
     assert!(codes.contains(&"ooxml_omitted_markup"), "{codes:?}");
+    let body_only = json(&run(
+        dir.path(),
+        &["--json", "document", "x", "--docx-body"],
+    ));
+    for key in ["fidelity", "losses", "warnings", "diagnostics"] {
+        assert_eq!(body_only[key], doc[key], "{key}");
+    }
     assert!(
         doc["warnings"]
             .as_array()

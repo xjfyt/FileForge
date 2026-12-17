@@ -129,6 +129,12 @@ pub(super) struct RenderArgs {
     /// One-based pages of the exported PDF, e.g. 1,3-5. Omit or use all for every page. PNG/JPG only.
     #[arg(long)]
     pages: Option<String>,
+    /// Hayro PDF input only. Size images in page-box coordinates, ignoring PDF UserUnit.
+    #[arg(long)]
+    pdf_box_units: bool,
+    /// Hayro PDF input only. Limit the full document before page selection (default 5000).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_SOURCE_PDF_PAGES)))]
+    max_source_pages: Option<u32>,
     /// DeckCraft native PNG/JPG only. Use original slide numbers, including hidden slides.
     #[arg(long)]
     original_slides: bool,
@@ -264,6 +270,8 @@ pub(super) fn capabilities() -> Value {
     report["poppler_max_png_workers_per_document"] = json!(POPPLER_PNG_WORKERS);
     report["native_pdf"]["max_pages_per_render_cache"] =
         json!(cfg!(feature = "pdf-render-native").then_some(NATIVE_CACHE_PAGES));
+    report["native_pdf"]["pdf_box_units_flag"] = json!("--pdf-box-units");
+    report["native_pdf"]["max_source_pages_flag"] = json!("--max-source-pages");
     report
 }
 
@@ -1100,6 +1108,11 @@ struct Rendered {
 pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Result<Value, Error> {
     if let Some(expected) = args.expect_sha256.as_deref() {
         fileforge_core::validate_expected_sha256(expected)?;
+    }
+    if args.backend != Backend::Hayro && (args.pdf_box_units || args.max_source_pages.is_some()) {
+        return Err(invalid(
+            "--pdf-box-units and --max-source-pages require --backend hayro",
+        ));
     }
     if args.backend != Backend::Hayro && !args.trusted_input {
         return Err(invalid(

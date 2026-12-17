@@ -87,6 +87,8 @@
 
 文档 → PNG/JPG/PDF 走 render，支持整篇、多页及 PNG/JPG 选页；PDF 目标始终整篇。PPTX 的 `--slides` 仅用于存储内容，render 的 `--pages` 指导出 PDF 页码，不是同一类选择。XLSX 渲染以打印页为单位，不以单元格或表索引替代页码。
 
+单份 PDF 的 `render --backend hayro` 默认按物理尺寸限制放大倍数。OCR 可用 `--pdf-box-units` 按页框坐标缩放，用 `--max-source-pages` 限制选页前的原始页数。选页、像素和字节限制仍生效。
+
 LibreOffice 页图默认经过 Poppler，带 `pdf-render-native` 的构建支持显式 `--rasterizer hayro`。输入和页码仍按 LibreOffice 的排版 PDF。
 
 macOS 上的 LibreOffice 演示渲染默认给微软雅黑增加本机黑体回退。多核 macOS 的 Poppler 多页 PNG 可并行处理并按源页序交付。Hayro 在同一文档内有限复用渲染缓存。字体选择与调度策略见[视觉导出合同](integration-contract.md#二页图与-pdf-渲染)。

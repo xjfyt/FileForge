@@ -68,6 +68,21 @@ fileforge --root /input --json render original.pdf --backend hayro \
 
 回执的 `engine` 和 `rasterizer` 均为 `hayro`。`input` 含源 SHA-256、格式、长度和输入参数路径。`page_count` 为原 PDF 页数，`pages_selected` 与 `outputs[].source_page` 使用升序的一基原页号。每页输出沿用 `page-0001.png` / `page-0001.jpg` 命名和尺寸、长度、摘要回执。最终 `manifest.json` 与成功 JSON 一致。预算或其他渲染错误清理本次临时目录。
 
+单份 PDF 的 `render --backend hayro` 还接受两个独立可选参数。宿主先核对 `capabilities.rendering.native_pdf.available` 和同对象下的参数名。其他后端、Office 中间 PDF 和批量渲染均不接受这两个参数。
+
+| 能力字段 | 参数 | 行为及成功回执根字段 |
+| --- | --- | --- |
+| `pdf_box_units_flag` | `--pdf-box-units` | 按旋转后的页框宽高计算缩放，忽略 `UserUnit`。以单精度计算 `min(max_side / max(width, height), 2)`，适合使用原始页框坐标的 OCR。返回 `pdf_box_units=true` |
+| `max_source_pages_flag` | `--max-source-pages N` | 允许 1 到 5000 页，解析页树后、选页和渲染前检查整份文档。超限返回 `security_rejected`，退出码 4。成功返回 `max_source_pages=N` |
+
+省略参数时省略对应回执字段。以下调用要求完整输出所有页面，源文件与累计 PNG 各限 20 MiB，最多 16 页，总预算 4000 万像素。预算按每页缩放后宽高分别向上取整的乘积累计，实际 PNG 尺寸由 Hayro 截断到整数。任一页失败时不发布部分结果。
+
+```sh
+fileforge --root /input --json --max-bytes 20971520 render original.pdf --backend hayro \
+  --pdf-box-units --max-source-pages 16 --max-side 1600 --max-total-pixels 40000000 \
+  --max-output-bytes 20971520 --to png --output-dir /output
+```
+
 默认白底、最长边 1600 像素、相对 PDF 物理尺寸放大最多 2 倍、JPEG 质量 90。Hayro 以页面的正 `UserUnit` 把裁切框坐标换算为物理点，再限制最长边和像素预算。JPEG 从光栅像素直接编码。每份源最多 64 MiB、5000 页、选中 256 页。默认总预算为 256M 像素和 128 MiB 产物。产物像素预算按配置缩放后向上取整计量。渲染缓存按文档隔离，每八个选中页重建，能力字段为 `rendering.native_pdf.max_pages_per_render_cache`。默认 90 秒，读取、解析及各页光栅化前后检查期限。单次同步调用结束前无法从 CLI 内中断，需要严格总期限的宿主应控制整个 worker 进程。
 - 字体和版式取决于实际引擎、安装版本和本地字库。macOS 上的 LibreOffice 渲染和重排在未指定 `FONTCONFIG_FILE` 时，使用系统、用户及系统字体资产目录。每次任务生成独立配置，Fontconfig 索引可跨任务复用，位于 Darwin 用户缓存目录的 `com.fileforge.fontconfig` 子目录。缓存目录必须由当前用户所有、权限为 0700 且为实际目录。无法使用时回退到任务内缓存。调用方已有的 `FONTCONFIG_FILE` 会保留。部署仍应固定字体并对照实际页图。DeckCraft 0.17.0 的 PDF 会跳过隐藏幻灯片，LibreOffice Impress 则显式请求导出隐藏页。DeckCraft 的 PDF 以栅格画面为主，提高输出像素数不会恢复矢量细节。报告中的哈希用于核对产物字节。
 - macOS 上的 LibreOffice 演示渲染默认按原字体、Hiragino Sans GB、PingFang SC 的顺序匹配 `Microsoft YaHei` 或 `微软雅黑`。适用的输入格式与候选列表由 `rendering.libreoffice_macos_yahei_fallbacks` 报告。

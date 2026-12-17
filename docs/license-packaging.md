@@ -75,10 +75,29 @@ The tagged commit must be the immediate child of the approved revision and may
 change only the distribution review record. Candidate tags and later increases
 of the version cannot use this decision.
 
-Each runtime archive carries one executable and the accompanying README and
-notices. Conversion and MCP commands run from the executable. Windows uses a
+The Nexora host workflow and full GitLab runtime builds ship only the
+executable inside the existing archive directory. Conversion and MCP commands run from the executable. Windows uses a
 statically linked MSVC runtime, macOS targets 12.0, and Linux targets glibc 2.28.
 The CI runtime mode identifies where the executable was actually exercised.
+
+### Embedded runtime notices
+
+The full build also enables `runtime-notices`. CI collects the target-specific
+materials before compiling the executable. Only the CI audit JSON stays out of
+the notice stream. The stream includes the IJG acknowledgment, project license,
+third-party notices, Rust copyright report, referenced licenses and supplemental
+materials with their paths and original bytes. Cargo receives the staged stream
+as `FILEFORGE_NOTICES`. The build script compresses it with Brotli, decodes it
+and checks byte equality before linking and signing. Local builds without that
+input expose no notice option, including builds using `--all-features`.
+
+Use `fileforge --licenses` by itself to print the embedded stream. CI checks
+the exact stdout digest on runnable targets and records `notices_sha256` and
+`notices_readback` in `build.json`. Compile-only targets record false and still
+require a target-machine check. ZIP and 7z packaging verify the single member
+and executable digest. The separate standard GitHub CLI/MCP workflow retains
+its own layout. The review exceptions for earlier commits remain scoped to
+those commits.
 
 ## Reproducible collector
 
@@ -101,8 +120,8 @@ The collector:
 
 1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
    `fileforge-cli/mcp` for the MCP flavor. The GitLab full flavor uses the same
-   explicit desktop feature list as its build (`native-webp`, `mcp`, and
-   `pptx-render-native`, which enables native PDF rendering). Native document
+   explicit desktop feature list as its build (`native-webp`, `mcp`,
+   `runtime-notices`, and `pptx-render-native`, which enables native PDF rendering). Native document
    conversion is compiled into the CLI and its dependencies are included by the
    locked graph. The audit records the selected features and collects the target-filtered
    workspace graph conservatively, including build/test dependencies. Thus the
@@ -162,7 +181,7 @@ cache the same package. Run the full collector for the combined graph.
 The locked upstream font records now include the Ubuntu, Hack, egui-icons and
 emoji-icon-font texts alongside the existing OFL notice. The libwebp records
 include the upstream patent grant as well as the copyright and license.
-The packaged README carries the executable distribution acknowledgment from
+The embedded notice stream carries the executable distribution acknowledgment from
 `jpeg-encoder`'s IJG license. The collector also retains the full original
 IJG license in the third-party notices.
 The GitLab full build excludes the optional external `CRAFT_FONTS_DIR` checkout
@@ -233,9 +252,9 @@ as explicit deferrals. Their status remains open in the audit. This scope is
 limited to the six full-feature 0.0.3 host archives and excludes the standard
 CLI and MCP Release workflow.
 
-Run the [host runtime workflow](../.github/workflows/host-runtime.yml) manually
-on main. The scope key is `github-runtime-v0.0.3`. The policy commit may only
+The [host runtime workflow](../.github/workflows/host-runtime.yml) ran manually
+on main. The scope key was `github-runtime-v0.0.3`. The policy commit may only
 change the review record on top of its named source commit. Compiler, lockfile,
-platform, original notices and binary baseline checks still apply. The archive
-contains the license audit. Verify the Actions commit, run ID and package
+platform, original notices and binary baseline checks still apply. The 0.0.3 archives
+contained the license audit. Verify the Actions commit, run ID and package
 digest against build.json before selecting assets for Nexora.

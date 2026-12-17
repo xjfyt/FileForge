@@ -246,6 +246,22 @@ fn document_docx_body_binds_the_ordinary_text_and_navigation_to_source_bytes() {
     }
     assert_eq!(receipt["status"], "success");
     assert_eq!(receipt["engine"], "fileforge-docx-subset");
+    let message = |value: &serde_json::Value| {
+        value["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["code"] == "docx_subset")
+            .unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let concise = message(&receipt);
+    assert!(concise.len() <= 384);
+    assert!(concise.contains("XML order") && concise.contains("Hidden text"));
+    assert!(!concise.contains("Markdown"));
+    assert!(message(&baseline).contains("Markdown"));
     assert_eq!(receipt["input"]["sha256"], digest);
     assert_eq!(receipt["input"]["bytes_hashed"], bytes.len());
     assert_eq!(receipt["input"]["size_bytes"], bytes.len());
@@ -274,6 +290,7 @@ fn document_docx_body_binds_the_ordinary_text_and_navigation_to_source_bytes() {
     assert_eq!(without_sections["sections"], serde_json::json!([]));
     assert_eq!(without_sections["text"], receipt["text"]);
     assert_eq!(without_sections["input"]["sha256"], digest);
+    assert_eq!(without_sections["notices"], receipt["notices"]);
 
     let blocks = run(
         directory.path(),
@@ -532,6 +549,15 @@ fn docx_hyperlinks_are_inert_metadata_in_both_modes() {
         fixture_with_relationships(body, relations),
     )
     .unwrap();
+    let body_only = json(&run(
+        dir.path(),
+        &["--json", "document", "x", "--docx-body"],
+    ));
+    assert!(body_only["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|warning| warning["code"] == "docx_hyperlinks"));
     for json_mode in [true, false] {
         let mut args = vec!["extract", "x", "--format", "docx"];
         if json_mode {

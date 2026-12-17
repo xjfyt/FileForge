@@ -1584,7 +1584,9 @@ fn utf16be_to_string(bytes: &[u8]) -> Result<String, Error> {
         return Err(budget("PDF CMap destination exceeds byte budget"));
     }
     let units = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_be_bytes([c[0], c[1]]));
     Ok(char::decode_utf16(units)
         .map(|c| c.unwrap_or('\u{fffd}'))

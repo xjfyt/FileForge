@@ -155,7 +155,12 @@ impl Cfb {
                 return Err(invalid("CFB DIFAT sector is outside the file"));
             };
             let per_sector = self.sector_size / 4;
-            for chunk in sector.chunks_exact(4).take(per_sector.saturating_sub(1)) {
+            for chunk in sector
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(per_sector.saturating_sub(1))
+            {
                 let value = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 if value == ENDOFCHAIN {
                     return Ok(sectors);
@@ -178,7 +183,7 @@ impl Cfb {
             let Some(sector) = self.sector(*index) else {
                 return Err(invalid("CFB FAT sector is outside the file"));
             };
-            for chunk in sector.chunks_exact(4) {
+            for chunk in sector.as_chunks::<4>().0 {
                 fat.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
             }
         }
@@ -191,7 +196,9 @@ impl Cfb {
         }
         let bytes = self.read_chain(first, count.saturating_mul(self.sector_size))?;
         Ok(bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect())
     }
@@ -208,7 +215,7 @@ impl Cfb {
             let Some(bytes) = self.sector(sector) else {
                 return Err(invalid("CFB directory sector is outside the file"));
             };
-            for chunk in bytes.chunks_exact(128) {
+            for chunk in bytes.as_chunks::<128>().0 {
                 if entries.len() >= MAX_DIR_ENTRIES {
                     return Err(Error {
                         code: "security_rejected",
@@ -223,7 +230,9 @@ impl Cfb {
                 }
                 let name = if (2..=64).contains(&name_len) {
                     let units: Vec<u16> = chunk[..name_len - 2]
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|p| u16::from_le_bytes([p[0], p[1]]))
                         .collect();
                     String::from_utf16_lossy(&units)

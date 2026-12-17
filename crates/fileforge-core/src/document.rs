@@ -618,12 +618,25 @@ pub fn extract_docx_body(
     expected_sha256: Option<&str>,
 ) -> DocumentText {
     let start = Instant::now();
-    assemble_word(
-        docx::extract_body_with_revision(policy, path, expected_sha256),
-        None,
-        start,
-        omit_sections,
-    )
+    let mut result = docx::extract_body_with_revision(policy, path, expected_sha256);
+    // This projection emits neither Markdown nor the rich extraction metadata.
+    // Keep the original notice code and every source-specific diagnostic.
+    if let Some(notice) = result
+        .report
+        .notices
+        .iter_mut()
+        .find(|notice| notice.code == "docx_subset")
+    {
+        notice.message = concat!(
+            "Stored DOCX body in XML order (input.sha256). Paragraphs and simple tables ",
+            "only. Tabs separate cells, explicit page/column breaks become LF. ",
+            "No headers, footers, generated list labels, formatting or rendered layout. ",
+            "Hidden text may appear. Link labels only, targets never fetched. ",
+            "Check losses for omissions."
+        )
+        .into();
+    }
+    assemble_word(result, None, start, omit_sections)
 }
 
 /// Include a checked PPTX's active speaker notes alongside stored slide-local body text.

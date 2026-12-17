@@ -62,7 +62,7 @@ MiWork 的显式 PDF 页图在本机按 Hayro 0.8.0、白底、最长边 1600 �
 | `ocr(mode=file)` | 扫描 PDF Agent OCR 调用咪鼠 `fileOcr`，multipart 上限 20 MiB。`pdf` 别名或 PDF 路径可切入该模式。ModelHub 的 Agent 图片 OCR 不直接收 PDF；允许咪鼠回退且具备权限时由咪鼠处理 | **宿主**。FileForge 报告缺少文本层的页，可按页输出 PNG/JPG，宿主决定是否以及如何执行文字识别 | M7 |
 | `web_fetch` 下载文档分支 | 对完整且有界的 HTTP 文档响应本地抽取，返回 `needsOcr`、页数和覆盖信息。HTML 抓取、Jina 与中文市场 webParser 是独立的网络路由 | **部分**。已准入的本地文档可交给 FileForge。网络请求、重定向、凭据、下载大小和 HTML 正文抽取仍归宿主 | M8 |
 
-显式 DOCX 读取上限为 64 MiB 源字节及 30 秒 worker 运行时间。MiWork `maxBytes` 计量最终 JSON，默认 48 KiB，可设 4096–524288 字节。遇到兼容性省略，回执以 `lossy_partial_content` 和 `losses` 标明，普通正文返回 `body_text_only`。正文回执超限时返回显式错误。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文)
+显式 DOCX 读取上限为 64 MiB 源字节及 30 秒 worker 运行时间。MiWork `maxBytes` 计量最终 JSON，默认 48 KiB，可设 4096–524288 字节。`--docx-body` 的 `docx_subset` 提示限于正文投影，源摘要和实际诊断保留。遇到兼容性省略，回执以 `lossy_partial_content` 和 `losses` 标明，普通正文返回 `body_text_only`。正文回执超限时返回显式错误。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文)
 
 显式 XLSX 查询也受 64 MiB 源字节和 30 秒 worker 时限限制。定义名称和表名区分大小写，均限 1024 UTF-8 字节。指定表时先查该表局部作用域，再查工作簿作用域并核对目标表。省略表时名称须在所有作用域中唯一。CLI 每页可选 1–2000 个存储格，零基偏移最大 100000，每页复查完整工作簿，工作簿存储格上限也是 100000，JSON 上限为 16 MiB。
 
@@ -82,7 +82,7 @@ MiWork 的 `doc_read` 传 `include_notes=false`，知识抽取传 `true`。现�
 | --- | --- | --- | --- |
 | 工作台原件观察、原生 profile、结构化 table query | 宿主分别安装 text-window、profile、CSV/TSV table-query 端口，先按来源 ID 与当前权限准入，再从原件读取。结构 profile 和查询结果各有预算 | **部分**。FileForge 可提供原件类型、SHA-256、UTF-8 字节窗口、字面量查找、表格和文档结构。MiWork 对同一打开对象的复核、来源授权、表格查询合同和证据 ID 仍需保留 | M9 |
 | 知识正文抽取与缓存 | 文字文件按 UTF-8 读取，二进制经宿主注入 `HostDocExtractor`。资源超限、无文字、无效文件与需 OCR 分开处理。证据按原件哈希、抽取器身份和来源修订结算 | **部分**。FileForge 可为文档抽取端口供给正文和可审计诊断。调用方需将 `needs_ocr`、输入损失、合法空正文及无效文档分别映射，并使用新的抽取器缓存身份 | M9、M10 |
-| 知识工作台显式 PDF OCR | 处理策略与来源权限准许时，调用单独的 OCR 端口。咪鼠可发原 PDF，ModelHub 先由本地 Hayro 完整生成有界 PNG，再要求逐页、按序、完整 OCR。自动/规划处理遇到需 OCR 时可只保存基础处理状态 | **部分**。FileForge 提供页码证据和可信文件的本地栅格。识别执行、权限、传输授权、账号一致性及证据归档继续归 MiWork | M9、M10 |
+| 知识工作台显式 PDF OCR | 处理策略与来源权限准许时，调用单独的 OCR 端口。咪鼠可发原 PDF，ModelHub 先由本地 Hayro 完整生成有界 PNG，再要求逐页、按序、完整 OCR。自动/规划处理遇到需 OCR 时可只保存基础处理状态 | **部分**。FileForge 的单份 PDF 原生渲染可显式传 `--pdf-box-units --max-source-pages 16`，匹配按页框坐标缩放的 OCR 输入，并在选页前限制源页数。仍需传最长边、累计像素和字节预算，核对[回执和全页顺序](integration-contract.md#原生-pdf-页图)。识别执行、权限、传输授权、账号一致性及证据归档继续归 MiWork | M9、M10 |
 | 知识索引、检索、摘要生成与远程知识 | 本地工作台管理项目、租户、来源分类、证据、索引、引用及模型策略。旧 `local_wiki_*` 依宿主许可暴露，远程知识另有 Cognexus MCP 和市场/feature 路由 | **宿主**。FileForge 的文件级读取、搜索和转换可供这些服务消费。租户隔离、知识持久化、向量/图检索、模型调用、配额和引用语义留在知识服务 | M9、M10、M11 |
 
 ## 接入优先级

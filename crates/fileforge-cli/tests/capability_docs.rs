@@ -4,6 +4,28 @@ use std::collections::BTreeSet;
 use std::process::Command;
 
 const GUIDE: &str = include_str!("../../../docs/capabilities.md");
+
+#[test]
+fn notice_option_matches_the_embedded_distribution() {
+    let exe = env!("CARGO_BIN_EXE_fileforge");
+    let help = Command::new(exe).arg("--help").output().unwrap();
+    assert!(help.status.success());
+    let advertised = String::from_utf8(help.stdout)
+        .unwrap()
+        .contains("--licenses");
+    let notices = Command::new(exe).arg("--licenses").output().unwrap();
+    match option_env!("FILEFORGE_NOTICES") {
+        Some(bundle) => {
+            assert!(advertised && notices.status.success());
+            assert!(notices.stdout == std::fs::read(bundle).unwrap());
+        }
+        None => {
+            assert!(!advertised && !notices.status.success());
+            assert!(notices.stdout.is_empty());
+        }
+    }
+}
+
 fn run(args: &[&str]) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .args(args)
@@ -119,7 +141,11 @@ fn task_guide_has_exact_render_and_reformat_backend_routes() {
         "render"
     );
     assert_eq!(caps["rendering"]["page_selection"]["default"], "all");
-    let office_hayro = &caps["rendering"]["native_pdf"]["office_exports"];
+    let native_pdf = &caps["rendering"]["native_pdf"];
+    for key in ["pdf_box_units_flag", "max_source_pages_flag"] {
+        assert!(GUIDE.contains(native_pdf[key].as_str().unwrap()));
+    }
+    let office_hayro = &native_pdf["office_exports"];
     assert_eq!(
         office_hayro["available"],
         cfg!(feature = "pdf-render-native")

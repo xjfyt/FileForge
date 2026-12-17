@@ -79,7 +79,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     let max_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
     let max_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
     let suffix = args.to.extension();
-    let report = json!({
+    let mut report = json!({
         "schema_version": fileforge_core::SCHEMA_VERSION,
         "job_id": fileforge_core::new_job_id(),
         "status": "success",
@@ -113,6 +113,12 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "duration_ms": started.elapsed().as_millis(),
         "exit_code": 0
     });
+    if args.pdf_box_units {
+        report["pdf_box_units"] = json!(true);
+    }
+    if let Some(limit) = args.max_source_pages {
+        report["max_source_pages"] = json!(limit);
+    }
     keep_manifest(output, &report)?;
     Ok(report)
 }
@@ -143,7 +149,7 @@ pub(super) fn render_pdf(
     if count == 0 {
         return Err(error("native_pdf_parse_failed", "PDF has no pages", 2));
     }
-    if count > MAX_SOURCE_PDF_PAGES as usize {
+    if count > args.max_source_pages.unwrap_or(MAX_SOURCE_PDF_PAGES) as usize {
         return Err(limit("Source PDF exceeds its page count budget"));
     }
     let count = count as u32;
@@ -194,14 +200,19 @@ pub(super) fn render_pdf(
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return Err(bad_artifact("PDF page dimensions are invalid"));
         }
-        let user_unit = source_page.raw().get::<f32>(USER_UNIT).unwrap_or(1.0);
-        if !user_unit.is_finite() || user_unit <= 0.0 {
-            return Err(bad_artifact("PDF page UserUnit is invalid"));
-        }
         // Hayro 0.8 reports page-box coordinates in unscaled user units.
-        // Apply the two-pixels-per-point limit to the physical page dimensions.
-        let scale = (f64::from(max_side) / f64::from(width.max(height)))
-            .min(2.0 * f64::from(user_unit)) as f32;
+        let scale = if args.pdf_box_units {
+            // OCR coordinates refer to this box, including the f32 rounding
+            // used for the conservative pixel budget and the actual raster.
+            (max_side as f32 / width.max(height)).min(2.0)
+        } else {
+            let user_unit = source_page.raw().get::<f32>(USER_UNIT).unwrap_or(1.0);
+            if !user_unit.is_finite() || user_unit <= 0.0 {
+                return Err(bad_artifact("PDF page UserUnit is invalid"));
+            }
+            (f64::from(max_side) / f64::from(width.max(height))).min(2.0 * f64::from(user_unit))
+                as f32
+        };
         if !scale.is_finite() {
             return Err(bad_artifact("PDF page scale is invalid"));
         }

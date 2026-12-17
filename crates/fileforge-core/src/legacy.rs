@@ -206,7 +206,9 @@ fn word_text(word: &[u8], table: &[u8]) -> Result<String, Error> {
                 .get(offset..end)
                 .ok_or_else(|| invalid("Text piece is outside the WordDocument stream"))?;
             let units: Vec<u16> = slice
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             out.push_str(&String::from_utf16_lossy(&units));
@@ -259,7 +261,9 @@ fn sheet_name(record: &[u8]) -> String {
     let count = len as usize;
     if wide {
         let units: Vec<u16> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(count)
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
@@ -432,7 +436,9 @@ impl FormulaString<'_> {
             } else {
                 units.extend(
                     chars
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]])),
                 );
             }
@@ -626,7 +632,9 @@ fn read_xls(
                     let data = &body[9..];
                     let text = if flags & 0x01 != 0 {
                         let units: Vec<u16> = data
-                            .chunks_exact(2)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
                             .take(len)
                             .map(|c| u16::from_le_bytes([c[0], c[1]]))
                             .collect();
@@ -884,7 +892,9 @@ fn walk_records(
             RT_TEXT_CHARS if previous_type == RT_TEXT_HEADER => {
                 if let Some(current) = out.current.as_mut() {
                     let units: Vec<u16> = data[body..end]
-                        .chunks_exact(2)
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
                         .map(|c| u16::from_le_bytes([c[0], c[1]]))
                         .collect();
                     current.push_str(&String::from_utf16_lossy(&units));

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import github_runtime
 import gitlab_build as build
 import release_archive
 from gitlab_registry import GitLab
@@ -36,7 +37,8 @@ class PipelineTests(unittest.TestCase):
 
     def test_full_distribution_keeps_the_desktop_feature_set(self):
         self.assertEqual(build.package_licenses.feature_args('full'), (
-            '--features', 'fileforge-cli/native-webp,fileforge-cli/mcp,fileforge-cli/pptx-render-native',
+            '--features', 'fileforge-cli/native-webp,fileforge-cli/mcp,fileforge-cli/pptx-render-native,'
+                          'fileforge-cli/runtime-notices',
         ))
 
     def test_standard_profile_prepares_pinned_rust_only_inside_the_ci_checkout(self):
@@ -84,15 +86,25 @@ class PipelineTests(unittest.TestCase):
 
     def test_standard_package_requires_native_markdown_json_as_default(self):
         route = dict(backend='native', **{'from': 'md'}, to='json', available=True)
+        render = dict(native_pdf=dict(available=True, backend='hayro'),
+                      native_office=[dict(available=True, name='deckcraft-native',
+                                          original_slide_flag='--original-slides')])
         for backend, routes, succeeds in (('native', [route], True), ('pandoc', [route], False),
                                           ('native', [], False)):
             with self.subTest(backend=backend, routes=routes), patch.object(build, 'run', return_value=json.dumps({
+                    'rendering': render,
                     'reformat': {'default_backend': backend, 'routes': [], 'optional_routes': routes}})):
                 if succeeds:
                     build.audit_conversion_capability(Path('fileforge.exe'))
                 else:
                     with self.assertRaisesRegex(ValueError, 'missing native Markdown-to-JSON'):
                         build.audit_conversion_capability(Path('fileforge.exe'))
+        for field, missing, issue in (('native_office', [], 'PPTX'), ('native_pdf', {}, 'PDF')):
+            with self.subTest(field=field), patch.object(build, 'run', return_value=json.dumps({
+                    'rendering': {**render, field: missing},
+                    'reformat': {'default_backend': 'native', 'routes': [route], 'optional_routes': []}})):
+                with self.assertRaisesRegex(ValueError, f'missing native {issue}'):
+                    build.audit_conversion_capability(Path('fileforge.exe'))
 
     def test_local_profile_receipt_has_pinned_features_and_no_publication(self):
         target = 'win32-x64'
@@ -162,6 +174,94 @@ class PipelineTests(unittest.TestCase):
                     build.release()
                 gitlab.assert_not_called()
 
+    def write_notices(self, output):
+        for name in ('FILEFORGE-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'rust/COPYRIGHT-library.html',
+                     'rust/licenses/license.txt', 'rust/upstream/original.txt'):
+            path = output / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(name.encode() + b'\r\n\xe4\xb8\xad\r\n')
+        (output / 'license-audit.json').write_text('{"distribution_allowed":false}', encoding='utf-8')
+
+    def test_notices_preserve_original_bytes_and_omit_audit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.write_notices(root)
+            data = build.package_licenses.runtime_notices(root)
+            self.assertIn(b'Independent JPEG Group.', data)
+            self.assertNotIn(b'distribution_allowed', data)
+            for path in root.rglob('*'):
+                if path.is_file() and path.suffix != '.json':
+                    self.assertIn(path.read_bytes(), data)
+            (root / 'rust/upstream/original.txt').unlink()
+            with self.assertRaisesRegex(ValueError, 'Incomplete'):
+                build.package_licenses.runtime_notices(root)
+
+    def test_runtime_notices_reject_changed_executable_output(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(subprocess, 'check_output') as read:
+            bundle = Path(temp) / 'bundle'
+            bundle.write_bytes(b'original\r\n')
+            binary = Path('fileforge.exe')
+            self.assertFalse(build.verify_runtime_notices(binary, bundle, 'compile-only')['notices_readback'])
+            read.assert_not_called()
+            read.return_value = bundle.read_bytes()
+            self.assertTrue(build.verify_runtime_notices(binary, bundle, 'native')['notices_readback'])
+            self.assertEqual(read.call_args.args[0], [str(binary), '--licenses'])
+            read.return_value = b'original\n'
+            with self.assertRaisesRegex(ValueError, 'notices changed'):
+                build.verify_runtime_notices(binary, bundle, 'glibc-2.28-container')
+
+    def test_host_archive_requires_prepared_and_readable_notices(self):
+        env = dict(FILEFORGE_PLATFORM='linux-x64', GITHUB_SHA='b' * 40, GITHUB_RUN_ID='123')
+        for state in ('blocked', 'stale-audit', 'mismatch', 'ok'):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, env):
+                root = Path(temp)
+                (root / 'Cargo.toml').write_text('[workspace.package]\nversion = "1.2.3"\n')
+                (root / 'Cargo.lock').write_bytes(b'lock fixture')
+
+                def collect(_triple, _flavor, directory, **kwargs):
+                    self.assertEqual(kwargs['release_tag'], 'github-runtime-v1.2.3')
+                    self.write_notices(directory)
+                    if state not in ('blocked', 'stale-audit'):
+                        audit = dict(distribution_allowed=True, blockers=[], target=_triple, flavor=_flavor,
+                                     cargo_features=build.build_profile()['cargo_features'],
+                                     cargo_lock_sha256=hashlib.sha256(b'lock fixture').hexdigest())
+                        (directory / 'license-audit.json').write_text(json.dumps(audit), encoding='utf-8')
+                    return ['blocked'] if state == 'blocked' else []
+
+                def compile_worker(common, triple, work):
+                    self.assertIn('fileforge-cli/runtime-notices', common[2])
+                    self.assertTrue(Path(os.environ['FILEFORGE_NOTICES']).is_file())
+                    binary = root / 'build' / triple / 'release/fileforge'
+                    binary.parent.mkdir(parents=True)
+                    binary.write_bytes(b'host fixture')
+
+                def readback(*_args, **_kwargs):
+                    return (b'incomplete' if state == 'mismatch'
+                            else Path(os.environ['FILEFORGE_NOTICES']).read_bytes())
+
+                output = root / 'dist/runtime'
+                with patch.object(build, 'ROOT', root), patch.object(build, 'OUTPUT', root), \
+                        patch.object(build, 'run', return_value=env['GITHUB_SHA']), \
+                        patch.object(build, 'runtime_mode', return_value='glibc-2.28-container'), \
+                        patch.object(build.package_licenses, 'collect', side_effect=collect), \
+                        patch.object(build, 'build_candidate', side_effect=compile_worker) as compile_step, \
+                        patch.object(build, 'audit_runtime'), patch.object(build, 'audit_conversion_capability'), \
+                        patch.object(subprocess, 'check_output', side_effect=readback):
+                    if state != 'ok':
+                        with self.assertRaisesRegex(ValueError, 'blocked|notices changed|audit does not match'):
+                            github_runtime.main()
+                        if state in ('blocked', 'stale-audit'):
+                            compile_step.assert_not_called()
+                        self.assertFalse(list(output.glob('*.zip')))
+                        continue
+                    github_runtime.main()
+                self.assertTrue((output / 'license-audit.json').is_file())
+                receipt = json.loads((output / 'build.json').read_text())
+                self.assertTrue(receipt['notices_readback'])
+                package = output / receipt['file']
+                with ZipFile(package) as archive:
+                    self.assertEqual(archive.namelist(), [f'{package.stem}/fileforge'])
+
     def test_blocked_protected_package_keeps_receipt_without_uploading(self):
         tag = 'v0.0.1'
         target = 'linux-x64'
@@ -173,8 +273,7 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(flavor, 'full')
             self.assertEqual(release_tag, tag)
             self.assertEqual(release_commit, env['CI_COMMIT_SHA'])
-            output.mkdir()
-            (output / 'license-audit.json').write_text('{"distribution_allowed":false}', encoding='utf-8')
+            self.write_notices(output)
             return ['Original distribution review pending']
 
         with tempfile.TemporaryDirectory() as temp:
@@ -325,44 +424,39 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(release_archive.prepare_archiver(root).read_bytes(), data)
                 download.assert_called_with(f'{release_archive.SEVEN_ZIP_BASE}/7zr.exe', timeout=45)
 
-    def test_archive_verifies_executable_and_nested_notices(self):
+    def test_archive_verifies_only_one_executable_and_rejects_corruption(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             binary = root / 'fileforge.exe'
             binary.write_bytes(b'example')
-            notices = root / 'licenses'
-            (notices / 'rust/licenses').mkdir(parents=True)
-            (notices / 'rust/licenses/notice.txt').write_bytes(b'license')
             name = build.archive_name('v0.0.1', 'win32-x64', 'unsigned')
             archive = root / name
-            readme = root / 'README.md'
-            readme.write_bytes(b'example README')
             staging = None
-            corrupt_notice = False
+            corrupt_binary = False
 
             def archiver(args, cwd, **_):
                 nonlocal staging
                 self.assertEqual(args[0], '7z-test')
                 if args[1] == 'a':
+                    self.assertIn('-mx=7', args)
                     self.assertIn('-m0=LZMA2:d=16m', args)
                     self.assertIn('-mf=off', args)
                     self.assertEqual(args[-1], archive.stem)
                     staging = cwd / archive.stem
-                    self.assertEqual((staging / 'README.md').read_bytes(), b'example README')
-                    self.assertEqual((staging / 'licenses/rust/licenses/notice.txt').read_bytes(), b'license')
+                    self.assertEqual(list(staging.iterdir()), [staging / 'fileforge.exe'])
                 else:
                     self.assertEqual(args[1], 'x')
                     destination = Path(next(arg[2:] for arg in args if arg.startswith('-o')))
                     shutil.copytree(staging, destination / staging.name)
-                    if corrupt_notice:
-                        (destination / staging.name / 'licenses/rust/licenses/notice.txt').write_bytes(b'wrong')
+                    if corrupt_binary:
+                        (destination / staging.name / 'fileforge.exe').write_bytes(b'wrong')
 
             with patch.object(release_archive.subprocess, 'run', side_effect=archiver) as command:
-                build.make_archive(archive, binary, readme, notices, '7z-test')
+                build.make_archive(archive, binary, '7z-test')
                 self.assertEqual(command.call_count, 2)
-                corrupt_notice = True
-                with self.assertRaisesRegex(ValueError, 'archive changed licenses'):
-                    build.make_archive(archive, binary, readme, notices, '7z-test')
+                corrupt_binary = True
+                with self.assertRaisesRegex(ValueError, 'archive changed fileforge.exe'):
+                    build.make_archive(archive, binary, '7z-test')
 
     def test_archive_format_is_7z_only_for_windows(self):
         for target in build.TARGETS:
@@ -377,9 +471,10 @@ class PipelineTests(unittest.TestCase):
             binary = root / 'fileforge'
             binary.write_bytes(b'legacy')
             archive = root / build.archive_name('v0.0.1', 'darwin-x64', 'signed')
-            build.make_archive(archive, binary, build.ROOT / 'README.md', root / 'empty-notices')
+            build.make_archive(archive, binary)
             with ZipFile(archive) as bundle:
                 file = f'{archive.stem}/fileforge'
+                self.assertEqual(bundle.namelist(), [file])
                 self.assertEqual(bundle.read(file), b'legacy')
                 self.assertEqual(bundle.getinfo(file).external_attr >> 16, 0o100755)
 

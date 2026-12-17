@@ -4,12 +4,11 @@ import json
 import os
 import platform as host
 from pathlib import Path
-import shutil
 import tempfile
 import tomllib
 
 import gitlab_build as native
-from package_licenses import collect, feature_args
+from package_licenses import feature_args
 from release_archive import archive_format, make_archive, prepare_archiver
 
 
@@ -46,27 +45,27 @@ def main():
         work = Path(temp)
         archive_type = archive_format(platform)
         archiver = prepare_archiver(work) if archive_type == '7z' else None
+        blockers, bundle = native.prepare_runtime_notices(triple, work, output, scope, commit)
+        if blockers:
+            raise ValueError(f'FileForge runtime distribution blocked: {blockers}')
         link = native.build_candidate(common, triple, work)
         binary = build / triple / 'release' / ('fileforge.exe' if platform.startswith('win32-') else 'fileforge')
         native.audit_runtime(binary, triple, commit, output, work)
+        native.audit_conversion_capability(binary)
+        evidence = native.verify_runtime_notices(binary, bundle, mode)
         with binary.open('rb') as stream:
             binary_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
         if link:
             link.update(commit=commit, binary_sha256=binary_hash)
             (output / 'msvc-link.json').write_text(json.dumps(link, indent=2) + '\n', encoding='utf-8')
-        licenses = work / 'licenses'
-        blockers = collect(triple, native.FLAVOR, licenses, release_tag=scope, release_commit=commit)
-        shutil.copyfile(licenses / 'license-audit.json', output / 'license-audit.json')
-        if blockers:
-            raise ValueError(f'FileForge runtime distribution blocked: {blockers}')
         name = native.archive_name(version, platform, 'unsigned')
         archive = output / name
-        make_archive(archive, binary, native.ROOT / 'README.md', licenses, archiver)
+        make_archive(archive, binary, archiver)
         with archive.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         receipt = dict(version=version, commit=commit, platform=platform, target=triple,
                        workflow_run=os.environ['GITHUB_RUN_ID'], signing='unsigned',
-                       **native.build_profile(), runtime=mode, file=name, archive_format=archive_type,
+                       **native.build_profile(), **evidence, runtime=mode, file=name, archive_format=archive_type,
                        sha256=digest, size=archive.stat().st_size, binary_sha256=binary_hash)
         (output / 'build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
 

@@ -30,6 +30,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
+#[cfg_attr(
+    embedded_notices,
+    command(after_help = "fileforge --licenses   Print bundled third-party and project notices")
+)]
 #[command(
     name = "fileforge",
     version,
@@ -3829,6 +3833,18 @@ fn invokes_mcp(args: &[std::ffi::OsString]) -> bool {
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(embedded_notices)]
+    if args.len() == 2 && args[1] == "--licenses" {
+        let mut bytes = &include_bytes!(concat!(env!("OUT_DIR"), "/notices.br"))[..];
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        return match brotli::BrotliDecompress(&mut bytes, &mut out).and_then(|_| out.flush()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("output_error: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let wants_json = args.iter().any(|arg| arg == "--json");
     let mcp_requested = invokes_mcp(&args);
     let parsed = Cli::command()

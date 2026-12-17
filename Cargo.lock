@@ -1447,6 +1447,7 @@ name = "fileforge-cli"
 version = "0.0.3"
 dependencies = [
  "base64 0.23.1",
+ "brotli 8.0.4",
  "clap",
  "craft-doc-binary",
  "craft-docx",

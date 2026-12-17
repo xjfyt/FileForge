@@ -404,6 +404,41 @@ def audit_conversion_capability(binary):
                   and route.get('available', True) is True for route in routes)
     if reformat.get('default_backend') != 'native' or not md_json:
         raise ValueError('FileForge package is missing native Markdown-to-JSON capability')
+    rendering = capabilities['rendering']
+    pdf = rendering['native_pdf']
+    if pdf.get('available') is not True or pdf.get('backend') != 'hayro':
+        raise ValueError('FileForge package is missing native PDF rendering')
+    if not any(route.get('available') is True and route.get('name') == 'deckcraft-native'
+               and route.get('original_slide_flag') == '--original-slides'
+               for route in rendering['native_office']):
+        raise ValueError('FileForge package is missing native PPTX rendering')
+
+
+def prepare_runtime_notices(triple, work, reports, release_tag, commit):
+    directory = work / 'licenses'
+    blockers = package_licenses.collect(triple, FLAVOR, directory, release_tag=release_tag,
+                                        release_commit=commit if release_tag else None)
+    shutil.copyfile(directory / 'license-audit.json', reports / 'license-audit.json')
+    audit = json.loads((reports / 'license-audit.json').read_text(encoding='utf-8'))
+    if not blockers and (audit.get('distribution_allowed') is not True or audit.get('blockers') != []
+                         or audit.get('target') != triple or audit.get('flavor') != FLAVOR
+                         or audit.get('cargo_features') != build_profile()['cargo_features']
+                         or audit.get('cargo_lock_sha256') != package_licenses.sha((ROOT / 'Cargo.lock').read_bytes())):
+        raise ValueError('Runtime audit does not match package inputs')
+    bundle = work / 'runtime-notices.txt'
+    bundle.write_bytes(package_licenses.runtime_notices(directory))
+    os.environ['FILEFORGE_NOTICES'] = str(bundle.resolve())
+    return blockers, bundle
+
+
+def verify_runtime_notices(binary, bundle, mode):
+    expected = package_licenses.sha(bundle.read_bytes())
+    if mode != 'compile-only':
+        # Binary I/O keeps CRLF and Unicode bytes exactly as the collector saw them.
+        actual = subprocess.check_output([str(binary), '--licenses'], cwd=ROOT, timeout=30)
+        if package_licenses.sha(actual) != expected:
+            raise ValueError('Embedded FileForge notices changed')
+    return dict(notices_sha256=expected, notices_readback=mode != 'compile-only')
 
 
 def package():
@@ -443,6 +478,8 @@ def package():
         work = Path(temp)
         file_format = archive_format(target)
         archiver = prepare_archiver(work) if file_format == '7z' else None
+        release_tag = tag if os.environ.get('CI_COMMIT_REF_PROTECTED') == 'true' else None
+        blockers, bundle = prepare_runtime_notices(triple, work, reports, release_tag, commit)
         link_report = build_candidate(common, triple, work)
         name = 'fileforge.exe' if target.startswith('win32') else 'fileforge'
         binary = work / name
@@ -464,17 +501,13 @@ def package():
             run(sys.executable, '-B', 'tests/corpus/corpus.py', '--binary', str(binary),
                 '--timeout', '15', '--report', str(reports / 'corpus.json'))
 
-        notices = work / 'licenses'
-        release_tag = tag if os.environ.get('CI_COMMIT_REF_PROTECTED') == 'true' else None
-        blockers = package_licenses.collect(triple, FLAVOR, notices, release_tag=release_tag,
-                                            release_commit=commit if release_tag else None)
-        shutil.copyfile(notices / 'license-audit.json', reports / 'license-audit.json')
+        evidence = verify_runtime_notices(binary, bundle, mode)
         archive = work / archive_name(tag, target, signing)
-        make_archive(archive, binary, ROOT / 'README.md', notices, archiver)
+        make_archive(archive, binary, archiver)
         with archive.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
         receipt = dict(tag=tag, commit=commit, platform=target, target=triple, signing=signing,
-                       **build_profile(),
+                       **build_profile(), **evidence,
                        runtime=mode, file=archive.name, archive_format=file_format,
                        sha256=digest, size=archive.stat().st_size,
                        distribution='blocked' if blockers else 'pending-upload')

@@ -11,6 +11,11 @@ fn fixture(count: usize) -> Vec<u8> {
 }
 
 fn fixture_with_page_entries(count: usize, page_entries: &str) -> Vec<u8> {
+    fixture_pages(&vec![("100 100", page_entries); count])
+}
+
+fn fixture_pages(specs: &[(&str, &str)]) -> Vec<u8> {
+    let count = specs.len();
     let kids = (0..count)
         .map(|index| format!("{} 0 R", index * 2 + 4))
         .collect::<Vec<_>>()
@@ -20,9 +25,9 @@ fn fixture_with_page_entries(count: usize, page_entries: &str) -> Vec<u8> {
         format!("<< /Type /Pages /Count {count} /Kids [{kids}] >>"),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned(),
     ];
-    for index in 0..count {
+    for (index, (size, page_entries)) in specs.iter().enumerate() {
         let stream = index * 2 + 5;
-        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream} 0 R {page_entries}>>"));
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] /Resources << /Font << /F1 3 0 R >> >> /Contents {stream} 0 R {page_entries}>>"));
         let content = format!(
             "BT /F1 12 Tf 2 25 Td (SOURCE-PAGE-{:03}) Tj ET\n",
             index + 1
@@ -32,7 +37,7 @@ fn fixture_with_page_entries(count: usize, page_entries: &str) -> Vec<u8> {
             content.len()
         ));
     }
-    let mut pdf = if page_entries.is_empty() {
+    let mut pdf = if specs.iter().all(|(_, entries)| entries.is_empty()) {
         b"%PDF-1.4\n".to_vec()
     } else {
         b"%PDF-1.7\n".to_vec()
@@ -105,6 +110,8 @@ fn page_artifact_limits_and_slice_are_discoverable() {
     );
     assert_eq!(native["backend_version"], "0.8.0");
     assert_eq!(native["external_processes"], false);
+    assert_eq!(native["pdf_box_units_flag"], "--pdf-box-units");
+    assert_eq!(native["max_source_pages_flag"], "--max-source-pages");
     let office = &native["office_exports"];
     assert_eq!(office["available"], cfg!(feature = "pdf-render-native"));
     assert_eq!(office["rasterizer_flag"], "--rasterizer");
@@ -327,6 +334,8 @@ fn native_render_accounts_for_physical_user_units_inside_bounds() {
         let value = report(&output);
         assert_eq!(value["outputs"][0]["width"], size);
         assert_eq!(value["outputs"][0]["height"], size);
+        assert!(value.get("pdf_box_units").is_none());
+        assert!(value.get("max_source_pages").is_none());
     }
     let output = render(&["--max-total-pixels", "159999"]);
     assert_eq!(output.status.code(), Some(4));
@@ -335,6 +344,115 @@ fn native_render_accounts_for_physical_user_units_inside_bounds() {
         "security_rejected"
     );
     assert_eq!(fs::read_dir(output_dir).unwrap().count(), 2);
+}
+
+#[test]
+fn pdf_box_and_source_limits_are_exclusive_to_direct_hayro() {
+    let root = tempfile::tempdir().unwrap();
+    for flags in [&["--pdf-box-units"][..], &["--max-source-pages", "16"]] {
+        let output = cli(root.path())
+            .args([
+                "render",
+                "input.docx",
+                "--backend",
+                "libreoffice",
+                "--trusted-input",
+                "--output-dir",
+            ])
+            .arg(root.path())
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            report(&output)["diagnostics"][0]["code"],
+            "invalid_arguments"
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "pdf-render-native")]
+fn box_units_keep_ocr_rasters_and_enforce_whole_document_limits() {
+    use hayro::{
+        hayro_interpret::InterpreterSettings, hayro_syntax::Pdf,
+        vello_cpu::color::palette::css::WHITE, PixmapSettings, RenderCache, RenderSettings,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let bytes = fixture_pages(&[
+        ("200 300", "/UserUnit 2 "),
+        ("183.25 313.875", "/UserUnit 3 /Rotate 90 "),
+        ("1120.25 598.875", "/Rotate 270 "),
+    ]);
+    fs::write(root.path().join("input.pdf"), &bytes).unwrap();
+    let pdf = Pdf::new(std::sync::Arc::new(bytes)).unwrap();
+    let cache = RenderCache::new();
+    let mut budget = 0;
+    let mut expected = Vec::new();
+    for page in pdf.pages().iter() {
+        let (w, h) = page.render_dimensions();
+        let scale = (1600.0 / w.max(h)).min(2.0);
+        budget += (w * scale).ceil() as u64 * (h * scale).ceil() as u64;
+        expected.push(
+            hayro::render(
+                page,
+                &cache,
+                &InterpreterSettings::default(),
+                &RenderSettings::default(),
+                &PixmapSettings {
+                    x_scale: scale,
+                    y_scale: scale,
+                    bg_color: WHITE,
+                },
+            )
+            .into_png()
+            .unwrap(),
+        );
+    }
+    let render = |limit: &str, pixels: u64, selection: &str| {
+        cli(root.path())
+            .args(["render", "input.pdf", "--backend", "hayro", "--output-dir"])
+            .arg(&out)
+            .args([
+                "--pdf-box-units",
+                "--max-source-pages",
+                limit,
+                "--pages",
+                selection,
+                "--max-total-pixels",
+                &pixels.to_string(),
+            ])
+            .output()
+            .unwrap()
+    };
+    let success = render("16", budget, "all");
+    assert!(success.status.success(), "{}", report(&success));
+    let receipt = report(&success);
+    assert_eq!(receipt["pdf_box_units"], true);
+    assert_eq!(receipt["max_source_pages"], 16);
+    assert_eq!(receipt["page_count"], 3);
+    assert_eq!(receipt["outputs"][0]["width"], 400);
+    assert_eq!(receipt["outputs"][0]["height"], 600);
+    let manifest = Path::new(receipt["output_dir"].as_str().unwrap()).join("manifest.json");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(manifest).unwrap()).unwrap(),
+        receipt
+    );
+    for (index, png) in expected.iter().enumerate() {
+        let artifact = &receipt["outputs"][index];
+        assert_eq!(artifact["source_page"], index + 1);
+        assert_eq!(&fs::read(artifact["path"].as_str().unwrap()).unwrap(), png);
+    }
+    for failed in [render("2", budget, "1"), render("16", budget - 1, "all")] {
+        assert_eq!(failed.status.code(), Some(4));
+        assert_eq!(
+            report(&failed)["diagnostics"][0]["code"],
+            "security_rejected"
+        );
+    }
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
 }
 
 #[test]

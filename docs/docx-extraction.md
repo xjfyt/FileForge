@@ -21,6 +21,8 @@ fileforge --root /input --json document contract.docx --docx-body \
 
 成功回执的 `input.sha256` 是小写摘要，`input.size_bytes` 与 `input.bytes_hashed` 都是已解析源字节长度。正文范围由 `format=docx`、`source=stored_body_text`、`engine=fileforge-docx-subset` 标识。普通正文的 `fidelity` 为 `body_text_only`，有兼容省略时为 `lossy_partial_content` 并保留 `losses`。正文以 `text` 返回，`sections` 含一个同文本的 `Body` 节，包括空正文。传 `--no-sections` 时节列表为空。用同一摘要可调用 `document-outline` 或 `document-blocks` 检验后续读取的原件。
 
+本选项的 `docx_subset` 常规提示只说明正文范围。段落和简单表格按 XML 顺序返回，单元格之间用制表符分隔，显式分页或分栏符记为换行。正文可能包含隐藏文本，不含页眉页脚和生成的列表编号，不提供版式或可见性保证。链接仅保留标签，不访问目标。核对原件使用 `input.sha256`，核对实际缺失和风险使用 `losses`、`warnings`、`diagnostics`。普通 `document` 和富文本提取保留各自的说明。
+
 本选项需要全局 `--json`，可与 `--no-sections` 组合。PDF 选页及 PPTX 备注选项使用各自的模式。直接调用 `document` 时继续自动识别格式。
 
 CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。

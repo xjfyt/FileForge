@@ -22,7 +22,8 @@ TARGETS = {
     'x86_64-apple-darwin', 'aarch64-apple-darwin',
     'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
 }
-FULL_FEATURES = ('fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pptx-render-native')
+FULL_FEATURES = ('fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pptx-render-native',
+                 'fileforge-cli/runtime-notices')
 FLAVOR_FEATURES = {
     'default': (),
     'mcp': ('fileforge-cli/mcp',),
@@ -221,7 +222,7 @@ def collect(target: str, flavor: str, output: Path, *, release_tag: str | None =
     notices = [b'FileForge third-party notices\n\n'
                b'Conservative target-filtered workspace coverage includes build and test dependencies.\n'
                b'License declarations are descriptive; original license texts below govern.\n'
-               b'This document alone is NOT distribution approval; see license-audit.json.\n']
+               b'This document alone is NOT distribution approval; see the CI license audit.\n']
     report_packages = []
     for p in packages:
         if p['id'] in metadata['workspace_members']:
@@ -367,6 +368,25 @@ def collect(target: str, flavor: str, output: Path, *, release_tag: str | None =
                   deferred_reviews=deferred_reviews)
     (output / 'license-audit.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     return errors
+
+
+def runtime_notices(directory: Path) -> bytes:
+    """Combine original texts in a stable order. Keep internal audit data in CI only."""
+    contents = {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob('*') if path.is_file() and path != directory / 'license-audit.json'
+    }
+    if (not all(contents.get(name) for name in (
+            'FILEFORGE-LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'rust/COPYRIGHT-library.html'))
+            or not any(name.startswith('rust/licenses/') for name in contents)
+            or not any(name.startswith('rust/upstream/') for name in contents)):
+        raise ValueError('Incomplete FileForge runtime notices')
+    parts = [b'This software is based in part on the work of the Independent JPEG Group.\n']
+    for name, data in sorted(contents.items()):
+        if not data:
+            raise ValueError(f'Empty notice: {name}')
+        parts.extend((f'\n===== {name} =====\n'.encode(), data))
+    return b''.join(parts)
 
 
 def main() -> int:

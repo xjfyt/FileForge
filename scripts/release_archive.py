@@ -41,10 +41,8 @@ def prepare_archiver(directory):
     return binary.resolve()
 
 
-def make_archive(archive, binary, readme, notices, archiver=None):
-    files = {binary.name: (binary, 0o755), 'README.md': (readme, 0o644)}
-    files.update((f'licenses/{path.relative_to(notices).as_posix()}', (path, 0o644))
-                 for path in sorted(notices.rglob('*')) if path.is_file())
+def make_archive(archive, binary, archiver=None):
+    files = {binary.name: (binary, 0o755)}
     if archive.suffix == '.zip':
         make_zip_archive(archive, files)
         return
@@ -54,16 +52,22 @@ def make_archive(archive, binary, readme, notices, archiver=None):
 
 
 def make_zip_archive(archive, files):
-    # Retain the original ZIP layout, timestamps, mode bits and Deflate preset.
+    # Keep the existing root and executable mode for installed MiWork consumers.
     with ZipFile(archive, 'x', ZIP_DEFLATED) as output:
         for name, (source, mode) in files.items():
             entry = ZipInfo(f'{archive.stem}/{name}')
             entry.create_system = 3
             entry.external_attr = (0o100000 | mode) << 16
-            output.writestr(entry, source.read_bytes(), compress_type=ZIP_DEFLATED)
+            output.writestr(entry, source.read_bytes(), compress_type=ZIP_DEFLATED, compresslevel=9)
     with ZipFile(archive) as output:
-        if output.testzip() is not None:
-            raise ValueError('ZIP verification failed')
+        if output.namelist() != [f'{archive.stem}/{name}' for name in files]:
+            raise ValueError('FileForge ZIP membership differs after extraction')
+        for name, (source, mode) in files.items():
+            entry = output.getinfo(f'{archive.stem}/{name}')
+            with source.open('rb') as expected, output.open(entry) as actual:
+                if (entry.external_attr >> 16 != 0o100000 | mode or
+                        hashlib.file_digest(expected, 'sha256').digest() != hashlib.file_digest(actual, 'sha256').digest()):
+                    raise ValueError(f'FileForge ZIP changed {name}')
 
 
 def make_7z_archive(archive, files, archiver):
@@ -81,7 +85,7 @@ def make_7z_archive(archive, files, archiver):
         # Plain LZMA2 is available in MiWork on all targets. Avoid an executable
         # architecture filter and bound dictionary memory during installation.
         subprocess.run(
-            (archiver, 'a', '-t7z', '-mx=5', '-m0=LZMA2:d=16m', '-mmt=1', '-ms=16m',
+            (archiver, 'a', '-t7z', '-mx=7', '-m0=LZMA2:d=16m', '-mmt=1', '-ms=16m',
              '-mf=off', '-mtm=off', '-mta=off', '-mtc=off', '-bd', '-bb0', str(archive),
              '--', archive.stem),
             cwd=staging, check=True, timeout=ARCHIVER_TIMEOUT,

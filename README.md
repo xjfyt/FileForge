@@ -381,5 +381,6 @@ benchmarks or perceptual guarantees.
 
 This software is based in part on the work of the Independent JPEG Group.
 The acknowledgment applies to image-processing builds that include
-`jpeg-encoder`. The binary package carries the corresponding original IJG
-license and other third-party notices in `licenses/`.
+`jpeg-encoder`. In the Nexora host runtime and full GitLab packages, run
+`fileforge --licenses` to read the original IJG license and other notices.
+Older packages keep these files in `licenses/`.
