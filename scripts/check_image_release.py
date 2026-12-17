@@ -34,9 +34,9 @@ def main():
     with manifest.open("rb") as source:
         expected_version = tomllib.load(source)["workspace"]["package"]["version"]
     version = subprocess.run([str(binary), "--version"], check=True,
-                             capture_output=True, text=True, timeout=30).stdout
+                             capture_output=True, encoding="utf-8", timeout=30).stdout
     result = subprocess.run([str(binary), "--json", "capabilities"], check=True,
-                            capture_output=True, text=True, timeout=30)
+                            capture_output=True, encoding="utf-8", timeout=30)
     validate(version, json.loads(result.stdout), expected_version)
     print(f"PASS: {binary.name} {expected_version}; PNG/JPEG/WebP, native WebP, MCP enabled")
     print("Smoke check only: no packaging, upload, or distribution approval.")

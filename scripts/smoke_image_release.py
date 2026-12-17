@@ -146,7 +146,7 @@ def run_smoke(binary, fixture, platform=None):
             nonlocal calls
             calls += 1
             result = subprocess.run([str(binary), "--root", str(root), "--json", "image", "transcode", *args],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, encoding="utf-8", timeout=30)
             return result, json.loads(result.stdout)
 
         def transcode(source, source_format, target, name, *options):
