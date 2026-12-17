@@ -31,6 +31,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(set(data["on"]), MODULE.REQUIRED_EVENTS)
         self.assertNotIn(True, data)
 
+    def test_host_runtime_requires_manual_dispatch_only(self):
+        name = ".github/workflows/host-runtime.yml"
+        manual = VALID.replace('  push:\n    tags:\n      - "**"\n', '')
+        self.assertEqual(MODULE.validate(name, manual), [])
+        self.assertIn("missing required trigger 'push'", MODULE.validate("ci.yml", manual)[0])
+        for text in (VALID, manual.replace("workflow_dispatch:", "push:"),
+                     manual.replace("workflow_dispatch:", "workflow_dispatch:\n  schedule:"),
+                     manual.replace("on:\n  workflow_dispatch:", "on: push")):
+            with self.subTest(text=text):
+                self.assertIn("manual dispatch only", MODULE.validate(name, text)[0])
+        self.assertTrue(MODULE.validate(name, manual.replace("runs-on:", "no-runner:")))
+
     def test_actual_unquoted_output_colon_regression_fails(self):
         text = VALID.replace("python -O script.py", "cargo test -p fileforge-core --locked output:: -- --nocapture")
         errors = MODULE.validate("ci.yml", text)

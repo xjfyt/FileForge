@@ -3,8 +3,8 @@
 
 Requires PyYAML==6.0.3. This is not a full GitHub Actions schema validator:
 Trigger policy and runner context in job-level env are checked; other expressions,
-action inputs, and runner execution still require native CI. All scanned workflows
-must automatically run only on tag pushes, with manual dispatch for testing.
+action inputs, and runner execution still require native CI. CI runs only on tag pushes or manual dispatch.
+The host runtime packaging workflow is manual-only.
 BaseLoader deliberately preserves `on` as text (YAML 1.1 boolean coercion would
 otherwise silently rename this GitHub Actions key). No YAML objects execute.
 """
@@ -77,7 +77,10 @@ def validate(name: str, text: str) -> list[str]:
     if not isinstance(document, dict):
         return [f"{name}: workflow must be a mapping"]
     events = document.get("on")
-    if not isinstance(events, dict):
+    if name == ".github/workflows/host-runtime.yml":
+        if not isinstance(events, dict) or set(events) != {"workflow_dispatch"}:
+            errors.append(f"{name}: host runtime packaging requires manual dispatch only")
+    elif not isinstance(events, dict):
         errors.append(f"{name}: 'on' must map tag-only push and workflow_dispatch triggers")
     else:
         for event in sorted(REQUIRED_EVENTS - events.keys()):
