@@ -84,9 +84,10 @@ class PipelineTests(unittest.TestCase):
                 patch.object(build, 'urlopen', side_effect=map(contextlib.nullcontext, (wrong, good))):
             self.assertEqual(build.pinned_rust_distribution('1.99.0'), 'https://static.rust-lang.org')
 
-    def test_standard_package_requires_native_markdown_json_as_default(self):
+    def test_host_candidate_requires_native_markdown_json_as_default(self):
         route = dict(backend='native', **{'from': 'md'}, to='json', available=True)
-        render = dict(native_pdf=dict(available=True, backend='hayro'),
+        render = dict(native_pdf=dict(available=True, backend='hayro', pdf_box_units_flag='--pdf-box-units',
+                                      max_source_pages_flag='--max-source-pages'),
                       native_office=[dict(available=True, name='deckcraft-native',
                                           original_slide_flag='--original-slides')])
         for backend, routes, succeeds in (('native', [route], True), ('pandoc', [route], False),
@@ -105,6 +106,27 @@ class PipelineTests(unittest.TestCase):
                     'reformat': {'default_backend': 'native', 'routes': [route], 'optional_routes': []}})):
                 with self.assertRaisesRegex(ValueError, f'missing native {issue}'):
                     build.audit_conversion_capability(Path('fileforge.exe'))
+
+    def test_host_candidate_requires_exact_ocr_flags(self):
+        route = dict(backend='native', **{'from': 'md'}, to='json')
+        pdf = dict(available=True, backend='hayro', pdf_box_units_flag='--pdf-box-units',
+                   max_source_pages_flag='--max-source-pages')
+        for key in ('pdf_box_units_flag', 'max_source_pages_flag'):
+            for value in (None, '--other-flag'):
+                reported = pdf.copy()
+                if value is None:
+                    del reported[key]
+                else:
+                    reported[key] = value
+                capabilities = {
+                    'reformat': {'default_backend': 'native', 'routes': [route], 'optional_routes': []},
+                    'rendering': {'native_pdf': reported, 'native_office': [
+                        dict(available=True, name='deckcraft-native', original_slide_flag='--original-slides')]},
+                }
+                with self.subTest(key=key, value=value), \
+                        patch.object(build, 'run', return_value=json.dumps(capabilities)):
+                    with self.assertRaisesRegex(ValueError, pdf[key]):
+                        build.audit_conversion_capability(Path('fileforge.exe'))
 
     def test_local_profile_receipt_has_pinned_features_and_no_publication(self):
         target = 'win32-x64'

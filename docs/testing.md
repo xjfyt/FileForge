@@ -75,6 +75,8 @@ PDF Agent 回归覆盖元信息与内容流解码分离、选页及局部错误�
 
 `cargo test --locked -p fileforge-cli --features pdf-render-native --test pdf_page_artifacts` 验证进程内 Hayro 页图及 LibreOffice 排版到 Hayro 的接线。用合成 PDF 比对同配置 Hayro PNG 字节，校验 JPEG 可解码、页映射、源及产物摘要、`UserUnit` 与像素预算、清单和失败时的目录清理。
 
+全功能宿主候选在原生平台运行 `capabilities --json`，逐项核对 `rendering.native_pdf` 中的 Hayro 可用性、`pdf_box_units_flag=--pdf-box-units` 和 `max_source_pages_flag=--max-source-pages`。用 `python -B scripts/test_gitlab_build.py` 验证缺项和错误参数名均能阻止候选通过。此项只约束新建宿主包，常规 CLI、MCP 与 MiWork 已安装旧版的准入规则不变。
+
 可编辑 PPTX 选页验证幻灯片源序号、主题与布局依赖、输出 CRC、排除未选幻灯片和保留源摘要。真实对照还可用排版引擎分别渲染源页及选页产物。
 
 本轮 macOS 复测包含关系 XML 带 UTF-8 BOM 的真实 PPTX。选取源第 1、3 页后，产物的目录回读确认两页，LibreOffice 和 Poppler 渲染所得两张 PNG 分别与源页字节一致。另一份真实 DOC 经 LibreOffice 重排为 DOCX 后，兼容模式成功返回正文，节内页码设置的省略归入 `ooxml_omitted_markup`。

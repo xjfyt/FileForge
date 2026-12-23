@@ -397,6 +397,7 @@ def build_candidate(common, triple, work):
 
 
 def audit_conversion_capability(binary):
+    """Check the full host candidate, independently of installed worker compatibility."""
     capabilities = json.loads(run(str(binary), 'capabilities', '--json', capture=True, timeout=10))
     reformat = capabilities['reformat']
     routes = [*reformat['routes'], *reformat['optional_routes']]
@@ -408,6 +409,10 @@ def audit_conversion_capability(binary):
     pdf = rendering['native_pdf']
     if pdf.get('available') is not True or pdf.get('backend') != 'hayro':
         raise ValueError('FileForge package is missing native PDF rendering')
+    for field, flag in (('pdf_box_units_flag', '--pdf-box-units'),
+                        ('max_source_pages_flag', '--max-source-pages')):
+        if pdf.get(field) != flag:
+            raise ValueError(f'FileForge host package is missing the PDF OCR option {flag}')
     if not any(route.get('available') is True and route.get('name') == 'deckcraft-native'
                and route.get('original_slide_flag') == '--original-slides'
                for route in rendering['native_office']):
