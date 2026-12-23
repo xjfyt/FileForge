@@ -258,3 +258,23 @@ change the review record on top of its named source commit. Compiler, lockfile,
 platform, original notices and binary baseline checks still apply. The 0.0.3 archives
 contained the license audit. Verify the Actions commit, run ID and package
 digest against build.json before selecting assets for Nexora.
+
+### FileForge 0.0.4 GitHub host runtime
+
+On 2026-12-23 the owner authorized publishing the host update after
+verification without waiting for the outstanding reviews. This deferral
+covers the six unsigned full-feature 0.0.4 archives built by the manual
+[host runtime workflow](../.github/workflows/host-runtime.yml) on GitHub
+and distributed through Nexora. Actions artifacts may be publicly accessible.
+The standard CLI and MCP Release workflow is outside this scope.
+
+The scope key is `github-runtime-v0.0.4`. A separate policy-only commit binds
+the exact source commit, lockfile digest, Rust compiler commit and targets.
+The audit keeps the embedded source and bundled data review, Weavon and Rust
+1.99.0 attribution review, and native runtime review open. Original notices,
+binary baseline checks and installed capability checks remain required.
+
+Each archive contains one executable. Compare its digest and the archive
+digest with `build.json`, check the source commit and workflow run, and
+verify the bundled notices through `fileforge --licenses` before selecting
+the package for Nexora. Retain `license-audit.json` with the build evidence.
