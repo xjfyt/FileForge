@@ -67,6 +67,29 @@
       "native": [
         "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
       ]
+    },
+    {
+      "tag": "github-runtime-v0.0.4",
+      "flavor": "full",
+      "source_commit": "567631e2b75051de8178322de4f07cd51793a525",
+      "cargo_lock_sha256": "0b592abda82d435473e4bc886d95c6ad6cc6760ea355519f5ce7eaae766798d1",
+      "rust_commit": "b940084d7eb6a299eb4bfeb8e34901bc051e7ac4",
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "aarch64-pc-windows-msvc"
+      ],
+      "approval_record": "docs/license-packaging.md#fileforge-004-github-host-runtime",
+      "common": [
+        "Source inventory is checksum-verified, but embedded source attribution and non-Cargo bundled-code coverage have not received a complete redistribution review.",
+        "The current FileForge distribution requires review of newly integrated Weavon embedded code and data and of the Rust 1.99.0 runtime attribution."
+      ],
+      "native": [
+        "Native runtime redistribution review is pending (including statically linked runtime/compiler components)."
+      ]
     }
   ],
   "unresolved_common": [
