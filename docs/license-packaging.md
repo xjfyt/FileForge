@@ -193,6 +193,16 @@ Named notice collection and byte verification establish provenance. The embedded
 source and asset audit and the native runtime distribution decisions remain
 separate entries in `licenses/distribution-review.json`.
 
+The [JPEG encoder](../crates/fileforge-core/src/jpeg_processing.rs) embeds
+[srgb.icc](../crates/fileforge-core/src/srgb.icc). Its 588 bytes match the
+[Pillow ImageCms fixture](../crates/fileforge-core/tests/fixtures/pillow-srgb.icc)
+described in the [fixture notes](../crates/fileforge-core/tests/fixtures/README.md).
+Both files have SHA-256
+`950f5f28411f2133c93b87293400092b11758bf538ced362addccf79630045a2`.
+The [ICC experiment](../experiments/jpeg-icc-review.json) records the test
+executable's digest separately. Record any replacement profile's origin and
+digest alongside its [conversion contract](jpeg-processing.md).
+
 The initial inventory covered 109 registry archives, all SHA-256 verified against
 the workspace Cargo.lock. Target-filtered checks for both flavors resolved 85
 third-party packages on Linux/macOS and 84 on Windows. These are metadata checks
@@ -225,10 +235,27 @@ archives. Native runtime decisions are target-specific; approval on Linux is
 not Windows/macOS approval. No current policy grants permission to publish the
 repository or Cargo packages.
 
+## Offline host inventory comparison
+
+With Python 3.11+, the pinned toolchain and the dependencies already cached,
+run `python -B scripts/check_license_inventory.py` from the repository root.
+The command runs locked, offline Cargo metadata for each of the six full host
+targets. It writes JSON to stdout. Each missing package lists its targets,
+name, version and complete Cargo source. Keep separate records for distinct
+Git revisions even when the name and version match. An entry with no notice
+references also counts as missing. Entries unused across these six graphs may
+still serve other configurations.
+
+Exit 1 reports gaps. Exit 2 means the comparison could not finish, for example
+when an offline source is unavailable. Exit 0 covers inventory presence only.
+The graphs include build and test dependencies. Use the collector for original
+notice verification and the separate distribution review for release decisions.
+
 ## Tests
 
 ```sh
 python scripts/test_package_licenses.py
+python -B scripts/test_check_license_inventory.py
 ```
 
 The offline synthetic tests cover original-byte preservation and rejection of
