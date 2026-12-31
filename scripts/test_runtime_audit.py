@@ -101,6 +101,21 @@ class RuntimeAuditTests(unittest.TestCase):
             self.assertTrue(r['delay_imports_present'])
             self.assertFalse(r['distribution_allowed'])
 
+    def test_core_text_recognizes_only_the_system_install_name_on_both_architectures(self):
+        system = '/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText'
+        for arch, machine in [('aarch64', 0x0100000c), ('x86_64', 0x01000007)]:
+            for name in (system, system.replace('/A/', '/B/'), '@rpath/CoreText.framework/CoreText',
+                         '/Library/Frameworks/CoreText.framework/Versions/A/CoreText'):
+                with self.subTest(arch=arch, name=name):
+                    report = self.collect(arch + '-apple-darwin', macho(machine, name))
+                    self.assertEqual(report['direct_dependencies'], [system] if name == system else [])
+                    self.assertEqual(report['unrecognized_dependency_count'], int(name != system))
+                    self.assertEqual(report['deployment_version'], '12.0.0')
+                    self.assertEqual(report['rpath_count'], 1)
+                    self.assertFalse(report['distribution_allowed'])
+                    if name != system:
+                        self.assertNotIn(name, json.dumps(report))
+
     def test_unknown_private_dependency_is_counted_not_exported(self):
         r=self.collect(data=pe(name='C:/Users/private/secret.dll'))
         self.assertEqual(r['direct_dependencies'],[])

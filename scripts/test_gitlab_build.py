@@ -19,6 +19,28 @@ from gitlab_registry import GitLab
 
 
 class PipelineTests(unittest.TestCase):
+    def test_mach_o_uses_exact_deployment_no_unknowns_and_no_search_paths(self):
+        target = 'aarch64-apple-darwin'
+        system = '/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText'
+        good = dict(format='macho', rust_version=build.RUST_VERSION, deployment_version='12.0.0',
+                    direct_dependencies=[system], unrecognized_dependency_count=0, rpath_count=0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(build, 'run', return_value='rustc'), \
+                patch.object(build.runtime_audit, 'collect') as collect, \
+                patch.object(build.runtime_audit, 'write_report') as write:
+            root = Path(tmp)
+            collect.return_value = good
+            build.audit_runtime(root / 'fileforge', target, 'a' * 40, root, root)
+            write.assert_called_once()
+            for key, value in [('deployment_version', '13.0.0'), ('unrecognized_dependency_count', 1),
+                               ('rpath_count', 1)]:
+                with self.subTest(key=key):
+                    collect.return_value = {**good, key: value}
+                    with self.assertRaises(ValueError) as caught:
+                        build.audit_runtime(root / 'fileforge', target, 'a' * 40, root, root)
+                    self.assertIn(f'{key}={value}', str(caught.exception))
+                    self.assertNotIn(str(root), str(caught.exception))
+            write.assert_called_once()
+
     def test_locked_git_seed_accepts_only_bare_repository_data(self):
         repository = 'repo-' + 'a' * 16
         with tempfile.TemporaryDirectory() as folder:

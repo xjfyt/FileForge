@@ -314,7 +314,10 @@ def audit_runtime(binary, target, commit, reports, work):
             raise ValueError('ELF glibc 2.28 or library baseline failed')
     if report['format'] == 'macho' and (report['deployment_version'] != '12.0.0'
                                         or report['unrecognized_dependency_count'] or report['rpath_count']):
-        raise ValueError('Mach-O macOS 12.0 or system-only library baseline failed')
+        # Report only aggregate facts. Unknown load paths may include a developer's home directory.
+        fields = ('deployment_version', 'unrecognized_dependency_count', 'rpath_count')
+        facts = ', '.join(f'{key}={report[key]}' for key in fields)
+        raise ValueError(f'Mach-O macOS 12.0 or system-only library baseline failed ({facts})')
     if report['format'] == 'pe':
         if (report['unrecognized_dependency_count'] or report['delay_imports_present']
                 or any(re.match(r'^(?:vcruntime|msvcp|concrt)', item)

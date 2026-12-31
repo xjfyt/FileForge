@@ -31,7 +31,7 @@ WINDOWS_LATE_IMPORTS = {'SetProcessDpiAwarenessContext', 'DeriveCapabilitySidsFr
 MAC_LIBS = {'/usr/lib/libSystem.B.dylib', '/usr/lib/libiconv.2.dylib', '/usr/lib/libc++.1.dylib',
     '/usr/lib/libobjc.A.dylib', '/usr/lib/libresolv.9.dylib'}
 MAC_LIBS |= {'/System/Library/Frameworks/' + x + '.framework/Versions/A/' + x
-            for x in ('CoreFoundation', 'Security', 'SystemConfiguration', 'Foundation', 'AppKit')}
+            for x in ('CoreFoundation', 'Security', 'SystemConfiguration', 'Foundation', 'AppKit', 'CoreText')}
 KNOWN_LIBS = {'elf': LINUX_LIBS, 'pe': WINDOWS_LIBS, 'macho': MAC_LIBS}
 MAX_BINARY = 128 * 1024 * 1024
 MAX_REPORT = 32 * 1024
