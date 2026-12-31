@@ -117,6 +117,12 @@ fn task_guide_has_exact_render_and_reformat_backend_routes() {
         native_office[1]["available"],
         cfg!(feature = "pptx-render-native")
     );
+    assert!(native_office[0].get("font_check").is_none());
+    let fonts = &native_office[1]["font_check"];
+    assert_eq!(fonts["max_missing_families"], 16);
+    assert_eq!(fonts["max_family_chars"], 100);
+    assert_eq!(fonts["glyph_coverage_checked"], false);
+    assert!(GUIDE.contains("font_check"));
     let optional_reformats = &caps["reformat"]["optional_routes"];
     assert_eq!(
         documented("optional-reformat", true),
@@ -205,6 +211,34 @@ fn format_discovery_includes_actual_non_ooxml_probe_results() {
     let caps = run(&["--json", "capabilities"]);
     for field in ["notices", "losses", "warnings", "diagnostics"] {
         assert!(list(&caps["document"]["envelope"]).contains(&field));
+    }
+}
+
+#[test]
+fn docx_revision_views_are_explicit_body_only_projections() {
+    let caps = run(&["--json", "capabilities"]);
+    let body = &caps["document"]["docx_body"];
+    assert_eq!(body["flag"], "--docx-body");
+    assert_eq!(body["requires_json"], true);
+    let view = &body["revision_view"];
+    assert_eq!(view["flag"], "--revision-view");
+    assert_eq!(list(&view["values"]), ["accepted", "rejected"]);
+    assert_eq!(view["default"], false);
+    assert_eq!(
+        view["scope"],
+        "simple_inline_w_ins_w_del_in_body_paragraphs"
+    );
+    assert_eq!(view["unsupported_revisions"], "fail_entire_extraction");
+    assert_eq!(view["result_field"], "revision_view");
+    assert_eq!(view["writes_source"], false);
+    let help = Command::new(env!("CARGO_BIN_EXE_fileforge"))
+        .args(["document", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    for term in ["--docx-body", "--revision-view", "accepted", "rejected"] {
+        assert!(text.contains(term) && GUIDE.contains(term), "{term}");
     }
 }
 

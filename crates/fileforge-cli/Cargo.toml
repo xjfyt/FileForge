@@ -18,7 +18,7 @@ native-webp = ["image-processing", "fileforge-core/native-webp"]
 mcp = ["dep:fileforge-mcp"]
 pdf-render-native = ["dep:hayro", "dep:image"]
 word-render-native = ["pdf-render-native", "dep:wordcraft-engine", "dep:craft-docx", "dep:craft-doc-binary"]
-pptx-render-native = ["pdf-render-native", "dep:deckcraft-pptx", "dep:deckcraft-format", "dep:deckcraft-pdf"]
+pptx-render-native = ["pdf-render-native", "dep:deckcraft-pptx", "dep:deckcraft-format", "dep:deckcraft-pdf", "dep:deckcraft-fonts", "dep:deckcraft-model"]
 html-word-native = ["dep:base64", "dep:craft-docx", "dep:craft-doc-binary", "dep:image", "image/bmp", "dep:mermaid-rs-renderer", "dep:office_oxide", "dep:pdf_oxide", "dep:pulldown-latex", "dep:quick-xml", "dep:resvg", "dep:zip"]
 
 [dependencies]
@@ -38,6 +38,8 @@ craft-doc-binary = { git = "https://github.com/storytold/craft-libs", rev = "93d
 deckcraft-pptx = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
 deckcraft-format = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
 deckcraft-pdf = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
+deckcraft-fonts = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
+deckcraft-model = { git = "https://github.com/storytold/deckcraft", rev = "4a980c33ddf37eb64157777fcaeab6d19baa5878", optional = true }
 base64 = { version = "=0.23.1", optional = true }
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false, optional = true }
 office_oxide = { version = "=0.1.17", optional = true }

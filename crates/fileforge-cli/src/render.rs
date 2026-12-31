@@ -1,5 +1,7 @@
 //! Explicit, operator-managed local rendering. This is not a sandbox.
 pub(super) mod batch;
+#[cfg(feature = "pptx-render-native")]
+mod font_check;
 #[cfg(any(feature = "word-render-native", feature = "pptx-render-native"))]
 pub(super) mod native_office;
 #[cfg(feature = "pdf-render-native")]
@@ -37,6 +39,8 @@ const POPPLER_PNG_WORKERS: u8 = if cfg!(target_os = "macos") { 2 } else { 1 };
 const MACOS_YAHEI_FALLBACKS: [&str; 2] = ["Hiragino Sans GB", "PingFang SC"];
 const PRESENTATION_FONT_FORMATS: [&str; 3] = ["ppt", "pptx", "odp"];
 const NATIVE_CACHE_PAGES: usize = 8;
+const MAX_MISSING_FAMILIES: usize = 16;
+const MAX_FAMILY_CHARS: usize = 100;
 const DEFAULT_PDF_TIMEOUT_SECS: u64 = 90;
 const DEFAULT_OFFICE_TIMEOUT_SECS: u64 = 120;
 
@@ -245,7 +249,8 @@ pub(super) fn capabilities() -> Value {
         },
         "native_office": [
             {"name": "wordcraft-native", "feature": "word-render-native", "available": cfg!(feature = "word-render-native"), "from": ["doc", "docx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input"},
-            {"name": "deckcraft-native", "feature": "pptx-render-native", "available": cfg!(feature = "pptx-render-native"), "from": ["pptx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input", "original_slide_flag": "--original-slides"}
+            {"name": "deckcraft-native", "feature": "pptx-render-native", "available": cfg!(feature = "pptx-render-native"), "from": ["pptx"], "to": ["png", "jpg", "pdf"], "external_processes": false, "required_flag": "--trusted-input", "original_slide_flag": "--original-slides",
+             "font_check": {"scope": "selected_slide_text_and_tables", "max_missing_families": MAX_MISSING_FAMILIES, "max_family_chars": MAX_FAMILY_CHARS, "glyph_coverage_checked": false}}
         ],
         "dependency_probe_performed": false,
         "mcp_available": false,
@@ -1326,6 +1331,10 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
     let max_total_pixels = args.limits.max_total_pixels.unwrap_or(DEFAULT_TOTAL_PIXELS);
     let max_output_bytes = args.limits.max_output_bytes.unwrap_or(DEFAULT_OUTPUT_BYTES);
     let mut warnings = Vec::new();
+    #[cfg(feature = "pptx-render-native")]
+    let mut font_check = None;
+    #[cfg(not(feature = "pptx-render-native"))]
+    let font_check = Value::Null;
     let Rendered {
         count,
         pages,
@@ -1419,11 +1428,15 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
                     None,
                 ),
                 #[cfg(feature = "pptx-render-native")]
-                Backend::DeckcraftNative => native_office::presentation_pdf(
-                    &read_bounded(artifact_file(&input)?, input_cap)?,
-                    &args,
-                    &mut warnings,
-                )?,
+                Backend::DeckcraftNative => {
+                    let rendered = native_office::presentation_pdf(
+                        &read_bounded(artifact_file(&input)?, input_cap)?,
+                        &args,
+                        &mut warnings,
+                    )?;
+                    font_check = Some(rendered.font_check);
+                    (rendered.pdf, rendered.mapping)
+                }
                 _ => (read_bounded(artifact_file(&pdf)?, MAX_PDF_BYTES)?, None),
             };
             if bytes.len() as u64 > MAX_PDF_BYTES {
@@ -1469,6 +1482,7 @@ pub(super) fn execute(args: RenderArgs, policy: &Policy, max_bytes: u64) -> Resu
         "rasterizer": (args.to != Target::Pdf).then_some(if office_hayro { "hayro" } else { "poppler" }),
         "input": {"path": args.input, "format": format, "sha256": input_sha256},
         "xlsx_print_selection": selection,
+        "font_check": font_check,
         "output_format": args.to.extension(),
         "output_controls": {
             "max_side": (args.to != Target::Pdf).then_some(max_side),

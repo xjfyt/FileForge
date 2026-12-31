@@ -16,8 +16,10 @@ pub mod images;
 pub mod merged_cells;
 pub mod navigation;
 pub mod numbering;
+mod revisions;
 mod sections;
 pub mod stories;
+pub use revisions::RevisionView;
 pub const MAX_INPUT_BYTES: u64 = xlsx::MAX_INPUT_BYTES;
 pub const MAX_JSON_BYTES: usize = xlsx::MAX_JSON_BYTES;
 pub const MAX_BLOCKS: usize = 10_000;
@@ -1140,6 +1142,7 @@ pub(crate) fn parse_parts_mode_with_options(
         compat,
         log,
         None,
+        None,
     )
 }
 
@@ -1153,6 +1156,7 @@ fn parse_body(
     compat: OoxmlCompatibility,
     log: &mut OmissionLog,
     mut navigation: Option<&mut navigation::Metadata>,
+    revision_view: Option<RevisionView>,
 ) -> Result<Document, Error> {
     if include_merges && (include_stories || include_pictures) {
         return Err(unsupported(
@@ -1306,6 +1310,14 @@ fn parse_body(
         return Err(unsupported(
             "Only Transitional WordprocessingML is supported",
         ));
+    }
+    if let Some(view) = revision_view {
+        // Validate both sides against the original tree. Lossy normalization
+        // can otherwise hide unsupported revisions in formatting or drawings.
+        revisions::project(&mut root, view)?;
+        if compat.is_lossy() {
+            crate::ooxml_compat::normalize_projected_docx(&mut root, log).map_err(mapped)?;
+        }
     }
     only(&root, &["body"])?;
     unique(&root, "body")?.ok_or_else(invalid)?;
@@ -1493,6 +1505,15 @@ pub fn extract_body_with_revision(
     path: &Path,
     expected_sha256: Option<&str>,
 ) -> ExtractionReport {
+    extract_body_view(policy, path, expected_sha256, None)
+}
+
+pub(crate) fn extract_body_view(
+    policy: &Policy,
+    path: &Path,
+    expected_sha256: Option<&str>,
+    view: Option<RevisionView>,
+) -> ExtractionReport {
     // Validate before opening the source. Keep a failed open as a report diagnostic.
     let source = (|| {
         if let Some(expected) = expected_sha256 {
@@ -1504,7 +1525,10 @@ pub fn extract_body_with_revision(
         policy,
         path,
         ExtractionMode {
-            revision: Some(SourceRevision { expected_sha256 }),
+            revision: Some(SourceRevision {
+                expected_sha256,
+                view,
+            }),
             ..ExtractionMode::default()
         },
         source,
@@ -1615,6 +1639,7 @@ pub fn extract_with_merged_cells(policy: &Policy, path: &Path) -> ExtractionRepo
 
 struct SourceRevision<'a> {
     expected_sha256: Option<&'a str>,
+    view: Option<RevisionView>,
 }
 
 #[derive(Default)]
@@ -1651,7 +1676,7 @@ fn extract_opened_mode(
     let mut log = OmissionLog::default();
     let result = (|| {
         let bytes = read_input(file?, options.max_input_bytes, &mut report)?;
-        if let Some(revision) = revision {
+        if let Some(revision) = &revision {
             let digest = crate::sha256_bytes(&bytes);
             if let Some(expected) = revision.expected_sha256 {
                 crate::check_expected_sha256(expected, &digest)?;
@@ -1659,6 +1684,20 @@ fn extract_opened_mode(
             report.input.size_bytes = Some(bytes.len() as u64);
             report.input.bytes_hashed = report.input.size_bytes;
             report.input.sha256 = Some(digest);
+        }
+        if let Some(view) = revision.and_then(|r| r.view) {
+            let parts = revisions::decode_parts(&bytes, &options, &mut log)?;
+            return parse_body(
+                &parts,
+                false,
+                false,
+                None,
+                false,
+                options.compatibility,
+                &mut log,
+                None,
+                Some(view),
+            );
         }
         let parts = xlsx::decode_parts_with_options(&bytes, &options, &mut log).map_err(mapped)?;
         parse_parts_mode_with_options(
@@ -1739,6 +1778,7 @@ fn read_input(file: std::fs::File, limit: u64, report: &mut Report) -> Result<Ve
 mod tests {
     use super::*;
     use std::io::Write;
+    mod revision_views;
     fn archive(parts: &[(String, String)], deflated: bool) -> Vec<u8> {
         let mut out = Vec::new();
         let mut directory = Vec::new();

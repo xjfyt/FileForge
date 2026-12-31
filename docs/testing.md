@@ -4,6 +4,10 @@
 
 ## 一、标准检查
 
+0.0.5 宿主候选在既有 Markdown、PDF 页框和 PPTX 原页检查之外，还要核对机器能力中的 DOCX 接受和拒绝视图、只读标记、返回字段及 PPTX 字体族诊断范围和上限。运行 `python -B scripts/test_gitlab_build.py` 检查缺字段、错误声明和通过路径，再用编译出的宿主程序执行 `scripts/gitlab_build.py` 中的 `audit_conversion_capability`。标准 CLI 和 MCP 构建无需具备选装的 PPTX 渲染引擎。
+
+从 `27a2822` 保留 PDF 转 JPEG 和图片测量的定长像素切片。运行 `cargo test --locked -p fileforge-cli --features image-processing,pdf-render-native --test image_measurement --test pdf_page_artifacts`，核对透明像素合成、页图颜色、尺寸和 JPEG 输出。
+
 在仓库根目录执行：
 
 ```sh
@@ -26,6 +30,8 @@ python3 scripts/check_docs.py
 它核对[能力总览](capabilities.md)的 convert/verify、render、reformat 路线，并用实际 ODF/EPUB/RTF/OLE2 探测结果检查格式发现是否漏报。文档说明与能力报告一致仍不替代真实输入或外部引擎的行为测试。
 
 可选 Office 组件使用 `cargo test --locked -p fileforge-cli --features word-render-native,pptx-render-native,html-word-native --test native_office` 验证。HTML 写入的样式、列表、公式与 SVG 单测随同一 feature 运行。运行目录版 x2t 可用实际旧 DOC/XLS/PPT 对照测试，命令见 [桌面 Office 转换组件](desktop-office-runtime.md)。
+
+`native_office` 用同一份 PPTX 本地夹具验证打印页、包含隐藏页的原页选择和 PDF 导出的字体诊断，对照标准输出及清单。`cargo test --locked -p fileforge-cli --features pptx-render-native --bin fileforge font_check` 核对隐藏形状、表格、东亚字体、去重和截断。
 
 双仓适配可使用 [CLI v1 共享夹具与向量](../contracts/cli-consumer-v1/README.md)。`consumer_contract` 运行实际 CLI，检验可稳定消费的字段、退出码和原件/产物约束。Linux 发布专项使用支持原子发布的文件系统。最低系统验收设置 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1`，避免将平台不支持误判为通过。
 
@@ -128,6 +134,8 @@ XLSX 合成包测试覆盖 stored/deflated、共享/内联文本和转义、命�
 ## 五、DOCX 正文子集检查
 
 核心测试位于 `crates/fileforge-core/src/docx.rs`，CLI 测试位于 `crates/fileforge-cli/tests/docx.rs`。
+
+正文修订视图回归覆盖 `strict` 和 `lossy` 两种策略。对同一原件核对默认拒绝、接受和拒绝视图的不同正文、源摘要及字节不变、兼容省略和诊断保留。另检查修订嵌套与移动、源摘要失配、未知视图以及混用其他路线时的拒绝。能力发现和帮助文字由 `capability_docs` 核对。
 
 ```sh
 cargo test --locked -p fileforge-core docx

@@ -38,7 +38,9 @@ fn encode_page(pixmap: Pixmap, target: Target, quality: u8) -> Result<Vec<u8>, E
     let rgb = match pixmap.try_take_rgb8(ImageAlphaType::Alpha) {
         Pixels::Rgb8(rgb) => rgb,
         Pixels::Rgba8(rgba) => rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
             .collect(),
     };

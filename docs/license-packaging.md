@@ -278,3 +278,46 @@ Each archive contains one executable. Compare its digest and the archive
 digest with `build.json`, check the source commit and workflow run, and
 verify the bundled notices through `fileforge --licenses` before selecting
 the package for Nexora. Retain `license-audit.json` with the build evidence.
+
+#### Offline evidence for run 51283354239
+
+The six saved Nexora archives and their single executables matched the
+GitHub artifacts and recorded SHA-256 values. The source parent was
+`567631e2b75051de8178322de4f07cd51793a525`. Its sole change in the build
+commit was the distribution review record. Within each OS, both architectures
+had identical package inventories, Rust file lists and recorded notice hashes.
+
+| OS | Packages per target | Source excerpts | Direct dependencies x64 / ARM64 | Notice SHA-256 prefix |
+| --- | ---: | ---: | ---: | --- |
+| macOS | 288 | 183 | 3 / 3 | `bc4918ee70a4` |
+| Linux | 287 | 143 | 6 / 5 | `c6c346d21b15` |
+| Windows | 285 | 139 | 4 / 4 | `0a64866abbdc` |
+
+Reproduce with Python 3.11+, 7z on PATH and both Git commits locally.
+The evidence directory holds six `fileforge-runtime-<platform>.zip` Actions
+artifacts, the Nexora copies under `assets/` and a saved `verified.json`
+array with `os`, `arch`, `format`, `file`, `size_bytes`, `sha256`,
+`exe_rel_path` and `worker` (executable SHA-256) per copy.
+
+```sh
+python -B scripts/verify_host_evidence.py /path/to/evidence --run 51283354239 --commit 05c2e7daa95c1cf70eb993407544e76480c1c6ca
+```
+
+This check assumes trusted receipts and Git history. It reads the CI
+`--licenses` results without executing the binaries or fetching sources.
+Each audit still carries all three deferred entries.
+
+1. **Embedded source and data.** Reported package rows matched the pinned
+   inventory and lockfile. Nine upstream references resolved to six local
+   notice files. Independently scan the actual source trees and non-Cargo
+   assets for omissions, including code copied into other files.
+2. **Weavon and Rust.** Each audit lists 36 Weavon packages at the revision
+   linked above, 13 Rust files including `COPYRIGHT-library.html` and two
+   pinned Rust supplemental notices. Trace the embedded Weavon datasets and
+   included Rust library components to their original attributions.
+3. **Native components.** No direct import was marked unknown. Linux reported
+   glibc 2.28 and macOS reported a 12.0 deployment target. Windows link
+   summaries identify libcmt and libvcruntime 14.44.35207 on x64 and
+   14.52.37025 on ARM64, both with libucrt 10.0.26100.0. Retain original
+   linker maps and compare selected objects against toolchain provenance
+   and notices. Static and transitive coverage remains open.

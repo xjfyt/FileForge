@@ -390,6 +390,7 @@ pub fn outline(policy: &Policy, path: &Path, options: OutlineOptions<'_>) -> Out
             policy.ooxml_options().compatibility,
             log,
             Some(&mut metadata),
+            None,
         )?;
         if options.start_block > metadata.block_count.max(1) {
             return Err(invalid_request(
@@ -438,6 +439,7 @@ pub fn blocks(policy: &Policy, path: &Path, options: WindowOptions<'_>) -> Block
             policy.ooxml_options().compatibility,
             log,
             Some(&mut metadata),
+            None,
         )?;
         if options.start_block > metadata.block_count.max(1) {
             return Err(invalid_request(

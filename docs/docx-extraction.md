@@ -25,6 +25,27 @@ fileforge --root /input --json document contract.docx --docx-body \
 
 本选项需要全局 `--json`，可与 `--no-sections` 组合。PDF 选页及 PPTX 备注选项使用各自的模式。直接调用 `document` 时继续自动识别格式。
 
+### 选择正文修订视图
+
+只有 `--json document INPUT --docx-body` 可以指定 `--revision-view`。先检查 `capabilities.document.docx_body.revision_view.values`。省略此选项时，正文读取器仍拒绝含段内插入或删除的文档。指定视图只读取正文，不会接受、拒绝或写回原件中的任何修订。
+
+```sh
+fileforge --root /input --json document contract.docx --docx-body --revision-view accepted
+# 将第一次成功回执的 input.sha256 赋给 SOURCE_SHA256 后，再读取同一版本。
+fileforge --root /input --json document contract.docx --docx-body \
+  --revision-view rejected --no-sections --expect-sha256 "$SOURCE_SHA256"
+```
+
+两种视图都保留未修订的正文。`accepted` 保留段内 `w:ins` 的新增文本，排除 `w:del` 的删除文本。`rejected` 保留 `w:del` 中的 `w:delText`，排除新增文本。例如“交付”后删除“周一”、插入“周三”，两次分别得到“交付周三”和“交付周一”。
+
+修订元素须为正文段落的直接子元素，具有数字 `w:id`，可带 `w:author` 和 `w:date`。每个修订元素还可带一个[微软规范定义的 `w16du:dateUtc`](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/d760867e-6bc3-43c7-ac53-b32247e1b7e6)，按命名空间 URI 和属性名识别，仅作为 UTC 时间元数据，不影响正文取舍。只接收含文字的 `w:r` 及受支持的 `w:rPr` 属性。纯插入或纯删除的段落在某个视图下可能为空。缺失编号、空修订、错误的子元素和复杂修订（如嵌套、移动）即使出现在将被排除的内容中也会导致读取失败，`strict` 和 `lossy` 均不返回部分正文。
+
+成功回执新增顶层字符串 `revision_view`，值与请求一致，`notices` 中包含 `docx_revision_view`。`text` 和可选的 `Body` 节均对应所选视图。`input.sha256` 仍标识完整原件，不同视图的正文缓存应分别保存。默认读取和失败回执均省略 `revision_view`。仍需检查兼容性损失和诊断。
+
+修订视图在 `lossy` 模式下可省略文档根部仅声明 `w:background` 颜色的 `mc:AlternateContent`，省略写入 `losses`。`strict` 仍拒绝该包装。任一分支若含正文、修订或关系引用，读取失败。[Word 2010 冲突修订和冲突范围标记](https://learn.microsoft.com/en-us/dotnet/api/documentformat.openxml.office2010.word?view=openxml-3.0.1)在兼容处理前即被拒绝。
+
+### 正文和结构提取的通用限制
+
 CLI 默认使用 OOXML `lossy` 兼容策略；库的 `Policy::new()` 默认 `strict`。下文未特别注明的 4 MiB 输入、8 MiB 单部件和 32 MiB 解压预算描述严格模式；兼容模式分别为 64 MiB、32 MiB、128 MiB，仍受 `--max-bytes` 和 XML/文本/结构预算限制。实际发生兼容省略时，所有表示与图片导出保留 `lossy_partial_content` 和逐项 `losses`。常规范围说明在 `notices`，实际风险仍在 `warnings`。参见[兼容策略](ooxml-compatibility.md)与[诊断分类](integration-contract.md#诊断分类与消费方迁移)。
 
 `extract <input> --format docx` 显式读取受限 Transitional DOCX 的**已存储正文文字**，按 XML 顺序返回段落和简单矩形表格。它不是 Word 可见文本提取、布局渲染、完整 DOCX 转换或 OOXML 验证器；扩展名不参与选择，`inspect` 的 Word 家族候选也不调用此提取器。
@@ -57,7 +78,7 @@ cargo run --locked -p fileforge-cli -- --root /path/to/files --json extract samp
 遇到不支持的正文元素或非允许的关系，整个提取失败，不返回前面已成功解析的段落。典型拒绝项包括：
 
 - 图片、绘图、嵌入对象、文本框、公式对象、altChunk 和内容控件。
-- 修订、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注；默认也拒绝页眉/页脚，显式可选子集见下节。
+- 修订（仅上述正文修订视图允许段内简单插入和删除）、字段（包括 HYPERLINK 字段）、嵌套超链接、批注、脚注/尾注；默认也拒绝页眉/页脚，显式可选子集见下节。
 - 直接隐藏属性、超出子集的编号/编号修订、未知换行类型、嵌套表格和不规则行；合并单元格默认拒绝，只有下述显式正文子集例外。
 - 不在有限允许列表中的格式树、Strict OOXML、宏启用主部件和 VBA 项目、正文超链接以外的外部关系。
 - 加密、ZIP64、不支持的压缩/ZIP 特性、非 UTF-8/XML 1.0、DTD 和处理指令。

@@ -12,7 +12,7 @@
 | 多文件探测 | `batch` | 显式文件列表、有限并发、保持输入顺序；不是批量读取/转换 |
 | 查询 PDF 页数与按需抽样 | `document-info` | 验证页树后返回总页数。默认不解码页面内容，可抽样最多八页或通过 `--sha256` 取得源版本 |
 | 自动读取文档正文 | `document` | 存储文本、来源、节/页与 OCR 信号。`--no-sections` 只保留合并正文，PDF 可用 `--json --sections-only` 只保留逐页正文 |
-| 核对来源后读取 DOCX 正文 | `document --docx-body` | 显式 JSON 路线返回源 SHA-256。可用 `--expect-sha256` 在解析 ZIP 前核对原件。发现字段为 `capabilities.document.docx_body`。[DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
+| 核对来源后读取 DOCX 正文 | `document --docx-body` | 显式 JSON 路线返回源 SHA-256。可用 `--expect-sha256` 在解析 ZIP 前核对原件。可选 `--revision-view accepted` 或 `--revision-view rejected` 只读投影段内简单插入和删除。默认关闭，发现字段为 `capabilities.document.docx_body.revision_view`。[DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
 | Word 标题与区块阅读 | `document-outline` / `document-blocks` | DOCX 逻辑标题及一基正文区块。续读可校验原件 SHA-256 |
 | 微信桌面聊天导出 ZIP | `wechat-export` | 显式读取命名文本条目，保留会话边界、消息与源 SHA-256。见[聊天导出合同](wechat-export.md) |
 | 工作簿或演示目录 | `office-inventory` | XLSX 工作表名称、顺序、可见性（`--include-defined-names` 可读取定义名称），或 PPTX 幻灯片顺序、隐藏状态 |
@@ -105,7 +105,7 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 
 DeckCraft 页图仅排版选中的可见页，页码与整篇打印 PDF 一致。选择版本、环境和运行时分发见 [桌面 Office 转换组件](desktop-office-runtime.md)。
 
-原生 DeckCraft 加 `--original-slides` 后，PNG/JPG 改用 PPTX 原始页码并可渲染隐藏页。
+原生 DeckCraft 加 `--original-slides` 后，PNG/JPG 改用 PPTX 原始页码并可渲染隐藏页。该后端在成功回执和清单的 `font_check` 中列出所选页文字及表格中未找到的字体族。根据 `truncated` 判断检查是否受限，版式仍需检查页图。
 
 运行 `fileforge --json engine-preflight --from pptx --to png` 检查本机候选路线。默认只查询文件系统，按显式路径、配置环境变量、绝对 PATH 目录及平台标准安装位置发现。`--probe-versions` 会执行所找到的引擎，请使用可信路径。`supported` 表示构建支持，`dependencies_ready` 表示本次预检找到所需依赖。实际文档准入和执行由对应命令检查。Demo 复用预检结果。
 

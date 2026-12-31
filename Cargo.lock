@@ -1444,14 +1444,16 @@ checksum = "629c9d6b6f30b5604089e0980f4d924a013aacb1654a6cdf5d3d852224f68651"
 
 [[package]]
 name = "fileforge-cli"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "base64 0.23.1",
  "brotli 8.0.4",
  "clap",
  "craft-doc-binary",
  "craft-docx",
+ "deckcraft-fonts",
  "deckcraft-format",
+ "deckcraft-model",
  "deckcraft-pdf",
  "deckcraft-pptx",
  "fileforge-core",
@@ -1478,7 +1480,7 @@ dependencies = [
 
 [[package]]
 name = "fileforge-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "crc32fast",
  "encoding_rs",
@@ -1505,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "fileforge-mcp"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "fileforge-core",
  "rmcp",

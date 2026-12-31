@@ -31,6 +31,7 @@ fileforge --json --root "$INPUT_ROOT" reformat meeting.html \
 - WordCraft 使用文件快照的字节调用 Rust 库。整篇 PDF 和 PNG/JPG 的页序以该排版结果为准。旧 DOC 兼容性取决于 WordCraft 本身。旧 DOC 的 FileConvert 专用版式补写未移植。
 - DeckCraft 加载整份包并修复演示模型。PNG/JPG 只把选定的可见页写入中间 PDF，再交给 Hayro。清单延续整篇导出 PDF 的页号。遇到隐藏幻灯片时回执记录实际省略页数，打印页序只包含可见页。PDF 输出为整篇。
 - `render --backend deckcraft-native --original-slides` 为 PNG/JPG 启用原始幻灯片编号，将隐藏页计入总数及可选范围。清单 `page_numbering=one_based_original_slide`，适用于宿主根据 PPTX 原页比对产物。省略该选项时使用打印页编号。
+- `font_check` 使用同一份导出页选择和 DeckCraft 的字体库。检查非隐藏形状及表格中非空文字的主字体族，遇到东亚或复杂文字也检查对应的显式字体设置。跳过隐藏形状及其子形状、合并覆盖格和演讲者备注。只解析文字样式继承，不另行遍历母版、图表或图片文字。此步骤不安装字体，不判断逐字回退。诊断遍历上限为 5 万个节点、2 MiB 文字、32 层组合和 256 个不同字体族查询。
 - HTML 路线复用了 FileConvert 的样式层叠、可编辑列表和表格、原生 Word 公式、SVG 和 Mermaid 转换。接受至多 8 MiB 静态 UTF-8 HTML，图片资源以内嵌数据为范围。外链图可保留替代文字，动态页面需先导出静态 HTML。可为图形标签设置 `FILEFORGE_HTML_FONT` 指向本机字体文件，默认尝试 Windows 微软雅黑或 Linux Noto Sans CJK。成品的复杂格式优先使用 DOCX。
 - 所有 Office 路线要求操作者授权 `--trusted-input`。`--expect-sha256` 可绑定输入快照。宿主可在进程外终止卡住的任务。CLI 内部的 Rust 同步计算在各处理阶段前后核对超时。
 

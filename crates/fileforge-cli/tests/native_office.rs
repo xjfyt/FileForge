@@ -87,6 +87,7 @@ fn exports_editable_html_and_rejects_active_documents() {
         );
         assert!(ok, "{pdf}");
         assert_eq!(pdf["page_count"], 1);
+        assert!(pdf["font_check"].is_null());
         assert!(published(&pdf, 0).starts_with(b"%PDF-"));
     }
 
@@ -129,6 +130,15 @@ fn selected_visible_presentation_page_matches_whole_render() {
     ];
     let (ok, all) = run(root, &all_args);
     assert!(ok, "{all}");
+    assert_eq!(
+        all["font_check"],
+        serde_json::json!({"missing_families":[],"truncated":false})
+    );
+    assert!(!all["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|w| w["code"] == "deckcraft_missing_font_family"));
     assert_eq!(all["pages_selected"], serde_json::json!([1, 2]));
     assert_eq!(
         all["warnings"]
@@ -159,4 +169,65 @@ fn selected_visible_presentation_page_matches_whole_render() {
     assert_eq!(original["outputs"][1]["source_page"], 3);
     assert_ne!(published(&original, 0), published(&original, 1));
     assert_eq!(published(&all, 1), published(&original, 1));
+}
+
+#[cfg(feature = "pptx-render-native")]
+#[test]
+fn font_check_matches_exported_slides_and_manifest() {
+    use deckcraft_model::text::TextBody;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut deck, _, _) =
+        deckcraft_pptx::import_report(include_bytes!("fixtures/native-office-visible-slides.pptx"))
+            .unwrap();
+    deckcraft_format::repair(&mut deck);
+    for (i, slide) in deck.slides.iter_mut().enumerate() {
+        let mut body = TextBody::from_text("Test");
+        body.paragraphs[0].runs[0].props.font = Some(format!("FileForgeMissingTestFont{}", i + 1));
+        std::sync::Arc::make_mut(slide).shapes[0].text = Some(body);
+    }
+    fs::write(
+        dir.path().join("deck.pptx"),
+        deckcraft_pptx::export(&deck).unwrap(),
+    )
+    .unwrap();
+    for (args, expected) in [
+        (vec!["--max-side", "128", "--pages", "2"], vec![3]),
+        (
+            vec!["--max-side", "128", "--original-slides", "--pages", "2"],
+            vec![2],
+        ),
+        (vec!["--to", "pdf"], vec![1, 3]),
+    ] {
+        let mut command = vec![
+            "render",
+            "deck.pptx",
+            "--backend",
+            "deckcraft-native",
+            "--trusted-input",
+        ];
+        command.extend(args);
+        let (ok, report) = run(dir.path(), &command);
+        assert!(ok, "{report}");
+        let families: Vec<_> = expected
+            .iter()
+            .map(|n| format!("FileForgeMissingTestFont{n}"))
+            .collect();
+        assert_eq!(
+            report["font_check"],
+            serde_json::json!({"missing_families": families, "truncated": false})
+        );
+        assert_eq!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|w| w["code"] == "deckcraft_missing_font_family")
+                .count(),
+            1
+        );
+        let manifest = Path::new(report["output_dir"].as_str().unwrap()).join("manifest.json");
+        let saved: Value = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(saved["font_check"], report["font_check"]);
+        assert_eq!(saved["warnings"], report["warnings"]);
+    }
 }

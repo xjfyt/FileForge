@@ -413,10 +413,30 @@ def audit_conversion_capability(binary):
                         ('max_source_pages_flag', '--max-source-pages')):
         if pdf.get(field) != flag:
             raise ValueError(f'FileForge host package is missing the PDF OCR option {flag}')
-    if not any(route.get('available') is True and route.get('name') == 'deckcraft-native'
-               and route.get('original_slide_flag') == '--original-slides'
-               for route in rendering['native_office']):
+    deck = next((route for route in rendering['native_office']
+                 if route.get('available') is True and route.get('name') == 'deckcraft-native'
+                 and route.get('original_slide_flag') == '--original-slides'), None)
+    if deck is None:
         raise ValueError('FileForge package is missing native PPTX rendering')
+    fonts = deck.get('font_check')
+    if (not isinstance(fonts, dict) or fonts.get('scope') != 'selected_slide_text_and_tables'
+            or fonts.get('max_missing_families') != 16 or fonts.get('max_family_chars') != 100
+            or fonts.get('glyph_coverage_checked') is not False):
+        raise ValueError('FileForge host package is missing bounded PPTX font diagnostics')
+    document = capabilities.get('document')
+    body = document.get('docx_body') if isinstance(document, dict) else None
+    if (not isinstance(body, dict) or body.get('flag') != '--docx-body'
+            or body.get('includes_source_sha256') is not True
+            or body.get('expected_source_sha256_flag') != '--expect-sha256'):
+        raise ValueError('FileForge host package is missing source-bound DOCX body extraction')
+    view = body.get('revision_view')
+    if (not isinstance(view, dict) or view.get('flag') != '--revision-view'
+            or not isinstance(view.get('values'), list)
+            or not all(name in view['values'] for name in ('accepted', 'rejected'))
+            or view.get('default') is not False
+            or view.get('result_field') != 'revision_view' or view.get('writes_source') is not False
+            or view.get('unsupported_revisions') != 'fail_entire_extraction'):
+        raise ValueError('FileForge host package is missing read-only DOCX revision views')
 
 
 def prepare_runtime_notices(triple, work, reports, release_tag, commit):

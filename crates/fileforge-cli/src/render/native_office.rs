@@ -18,11 +18,18 @@ pub(crate) fn word_export(
 }
 
 #[cfg(feature = "pptx-render-native")]
+pub(super) struct PresentationRender {
+    pub pdf: Vec<u8>,
+    pub mapping: Option<super::native_pdf::PageSelection>,
+    pub font_check: super::font_check::FontCheck,
+}
+
+#[cfg(feature = "pptx-render-native")]
 pub(super) fn presentation_pdf(
     source: &[u8],
     args: &super::RenderArgs,
     warnings: &mut Vec<serde_json::Value>,
-) -> Result<(Vec<u8>, Option<super::native_pdf::PageSelection>), super::Error> {
+) -> Result<PresentationRender, super::Error> {
     let load_error = |message| super::error("native_office_render_failed", message, 3);
     let (mut deck, lost_slides, import_warnings) =
         deckcraft_pptx::import_report(source).map_err(|err| load_error(err.to_string()))?;
@@ -78,5 +85,16 @@ pub(super) fn presentation_pdf(
         None
     };
     let pdf = deckcraft_pdf::export(&deck, &options).map_err(|err| load_error(err.to_string()))?;
-    Ok((pdf, mapping))
+    let font_check = super::font_check::inspect(&deck, options.slides.as_deref());
+    if !font_check.missing_families.is_empty() {
+        warnings.push(serde_json::json!({
+            "code": "deckcraft_missing_font_family",
+            "message": "DeckCraft could not find one or more requested text font families. Review the rendered pages for layout changes."
+        }));
+    }
+    Ok(PresentationRender {
+        pdf,
+        mapping,
+        font_check,
+    })
 }

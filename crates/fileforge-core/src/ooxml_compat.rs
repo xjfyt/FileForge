@@ -691,6 +691,22 @@ pub(crate) fn normalize_parts_with_protection(
     normalize_parts_inner(parts, log, preserve_names, false);
 }
 
+/// The revision-aware DOCX reader owns the original main-story tree until
+/// both accepted and rejected content have passed its structural checks.
+pub(crate) fn normalize_projected_docx(
+    node: &mut xlsx::Node,
+    log: &mut OmissionLog,
+) -> Result<(), crate::Error> {
+    let before = log.total();
+    prune(node, "word/document.xml", log, "", "", &[]);
+    if log.total() != before {
+        // Retain the same XML limits as normalize_parts_inner, including text
+        // produced by the compatibility reader's textbox linearization.
+        *node = xlsx::xml(&serialize(node))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn normalize_pptx_with_speaker_notes(
     parts: &mut BTreeMap<String, Vec<u8>>,
     log: &mut OmissionLog,

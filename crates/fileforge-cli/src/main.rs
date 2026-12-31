@@ -84,6 +84,21 @@ impl OoxmlCompatibilityArg {
     }
 }
 #[derive(Clone, Copy, ValueEnum)]
+enum RevisionViewArg {
+    /// Include inserted text and omit deleted text.
+    Accepted,
+    /// Include deleted text and omit inserted text.
+    Rejected,
+}
+impl RevisionViewArg {
+    fn into_core(self) -> docx::RevisionView {
+        match self {
+            Self::Accepted => docx::RevisionView::Accepted,
+            Self::Rejected => docx::RevisionView::Rejected,
+        }
+    }
+}
+#[derive(Clone, Copy, ValueEnum)]
 enum ExtractionFormat {
     Text,
     Csv,
@@ -391,6 +406,10 @@ enum Command {
         /// DOCX only: read stored body text with its exact source SHA-256. Requires --json.
         #[arg(long, conflicts_with_all = ["include_speaker_notes", "sections_only", "pages", "allow_partial_pdf_pages"])]
         docx_body: bool,
+        /// Read simple inline w:ins/w:del text in body paragraphs without editing the source.
+        /// Requires --docx-body and --json. Complex revisions are rejected.
+        #[arg(long, value_enum, requires = "docx_body")]
+        revision_view: Option<RevisionViewArg>,
         /// PPTX only: include checked active speaker note paragraphs with slide-local text. Requires --json.
         #[arg(long, conflicts_with_all = ["sections_only", "pages", "allow_partial_pdf_pages"])]
         include_speaker_notes: bool,
@@ -825,7 +844,13 @@ fn emit_capabilities(as_json: bool) -> io::Result<u8> {
             "flag": "--docx-body", "requires_json": true, "default": false,
             "source": "stored_body_text", "includes_source_sha256": true,
             "expected_source_sha256_flag": "--expect-sha256", "section_name": "Body",
-            "validation_order": "source_digest_before_package_inspection_or_decode"
+            "validation_order": "source_digest_before_package_inspection_or_decode",
+            "revision_view": {
+                "flag": "--revision-view", "values": ["accepted", "rejected"], "default": false,
+                "scope": "simple_inline_w_ins_w_del_in_body_paragraphs",
+                "unsupported_revisions": "fail_entire_extraction",
+                "result_field": "revision_view", "writes_source": false
+            }
         },
         "pptx_speaker_notes": {"flag":"--include-speaker-notes","requires_json":true,"default":false,"source":"stored_slide_text_with_speaker_notes","part_scope_field":"speaker_notes","includes_source_sha256":true,"expected_source_sha256_flag":"--expect-sha256","raw_notes_validated_before_lossy_normalization":true,"slide_selection": {"flag":"--slides","index_base":1,"source_count_field":"source_slide_count","max_bytes":pptx::MAX_SELECTION_BYTES,"max_terms":pptx::MAX_SELECTION_TERMS,"scope":"output_only_after_full_presentation_admission"}},
         "pdf_sections_only": {"flag":"--sections-only","requires_json":true,"text_representation":"sections_only","expected_source_sha256_flag":"--expect-sha256"},
@@ -3498,6 +3523,7 @@ fn run(cli: Cli) -> io::Result<u8> {
             to,
             no_sections,
             docx_body,
+            revision_view,
             include_speaker_notes,
             slides,
             sections_only,
@@ -3551,11 +3577,12 @@ fn run(cli: Cli) -> io::Result<u8> {
                 pages: pages.as_deref(),
             };
             let result = if docx_body {
-                fileforge_core::document::extract_docx_body(
+                fileforge_core::document::extract_docx_body_with_view(
                     &policy,
                     &input,
                     no_sections,
                     expect_sha256.as_deref(),
+                    revision_view.map(RevisionViewArg::into_core),
                 )
             } else if include_speaker_notes {
                 fileforge_core::document::extract_selected_pptx_with_speaker_notes(

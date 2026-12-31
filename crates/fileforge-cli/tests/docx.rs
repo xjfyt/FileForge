@@ -4,11 +4,14 @@ fn run(root: &std::path::Path, args: &[&str]) -> Output {
     // This suite pins the historical fail-closed DOCX subset. The CLI default
     // is the explicitly-declared `lossy` policy, so opt back into `strict`
     // here; lossy behaviour has its own dedicated tests below.
+    run_with_policy(root, "strict", args)
+}
+fn run_with_policy(root: &std::path::Path, policy: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fileforge"))
         .arg("--root")
         .arg(root)
         .arg("--ooxml-compatibility")
-        .arg("strict")
+        .arg(policy)
         .args(args)
         .output()
         .unwrap()
@@ -225,12 +228,14 @@ fn document_docx_body_binds_the_ordinary_text_and_navigation_to_source_bytes() {
     std::fs::write(&input, &bytes).unwrap();
     let baseline = json(&run(directory.path(), &["--json", "document", "guide.bin"]));
     assert!(baseline["input"].get("sha256").is_none());
+    assert!(baseline.get("revision_view").is_none());
     let digest = fileforge_core::sha256_bytes(&bytes);
     let receipt = json(&run(
         directory.path(),
         &["--json", "document", "guide.bin", "--docx-body"],
     ));
     assert_eq!(receipt["schema_version"], "1.0");
+    assert!(receipt.get("revision_view").is_none());
     for field in [
         "format",
         "source",
@@ -314,6 +319,166 @@ fn document_docx_body_binds_the_ordinary_text_and_navigation_to_source_bytes() {
         ])
     );
     assert_eq!(std::fs::read(input).unwrap(), bytes);
+}
+
+#[test]
+fn document_docx_body_revision_view_is_read_only_and_bound_to_the_original() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("tracked.docx");
+    let bytes = fixture(concat!(
+        "<w:p><w:r><w:t>交付</w:t></w:r>",
+        r#"<w:del w:id="1" w:author="A"><w:r><w:delText>周一</w:delText></w:r></w:del>"#,
+        r#"<w:ins w:id="2" w:author="B"><w:r><w:t>周三</w:t></w:r></w:ins>"#,
+        "<w:r><w:t>。</w:t></w:r></w:p>"
+    ));
+    std::fs::write(&source, &bytes).unwrap();
+    let digest = fileforge_core::sha256_bytes(&bytes);
+    let args = ["--json", "document", "tracked.docx", "--docx-body"];
+    for policy in ["strict", "lossy"] {
+        let original = run_with_policy(directory.path(), policy, &args);
+        assert_eq!(original.status.code(), Some(3));
+        let original = json(&original);
+        assert_eq!(original["diagnostics"][0]["code"], "unsupported_docx");
+        assert_eq!(original["text"], "");
+        assert!(original.get("revision_view").is_none());
+        for (view, expected) in [("accepted", "交付周三。"), ("rejected", "交付周一。")] {
+            let mut selected = args.to_vec();
+            selected.extend(["--revision-view", view, "--expect-sha256", &digest]);
+            if policy == "lossy" {
+                selected.push("--no-sections");
+            }
+            let output = run_with_policy(directory.path(), policy, &selected);
+            assert!(output.status.success(), "{output:?}");
+            let report = json(&output);
+            assert_eq!(report["revision_view"], view);
+            assert!(report["notices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["code"] == "docx_revision_view"));
+            assert_eq!(report["text"], expected);
+            assert_eq!(report["text_chars"], expected.chars().count());
+            assert_eq!(report["input"]["sha256"], digest);
+            assert_eq!(report["input"]["bytes_hashed"], bytes.len());
+            let sections = if policy == "lossy" {
+                serde_json::json!([])
+            } else {
+                serde_json::json!([{"name":"Body", "text":expected}])
+            };
+            assert_eq!(report["sections"], sections);
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        }
+    }
+    let mut stale = args.to_vec();
+    let wrong = "0".repeat(64);
+    stale.extend(["--revision-view", "accepted", "--expect-sha256", &wrong]);
+    let output = run(directory.path(), &stale);
+    assert_eq!(output.status.code(), Some(2));
+    let report = json(&output);
+    assert_eq!(report["diagnostics"][0]["code"], "document_source_changed");
+    assert_eq!(report["text"], "");
+    assert!(report.get("revision_view").is_none());
+}
+
+#[test]
+fn revision_view_keeps_compatibility_losses_and_rejects_complex_hidden_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("x");
+    let args = ["--json", "document", "x", "--docx-body", "--revision-view"];
+    let mut selected = args.to_vec();
+    selected.push("accepted");
+    let body = r#"<w:p><w:pPr><w:rPr/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>新增</w:t></w:r></w:ins></w:p>"#;
+    std::fs::write(&source, fixture(body)).unwrap();
+    let output = run_with_policy(directory.path(), "lossy", &selected);
+    assert!(output.status.success(), "{output:?}");
+    let report = json(&output);
+    assert_eq!(report["text"], "新增");
+    assert_eq!(report["revision_view"], "accepted");
+    assert_eq!(report["fidelity"], "lossy_partial_content");
+    for (field, code) in [
+        ("losses", "ooxml_omitted_markup"),
+        ("warnings", "ooxml_compatibility_policy"),
+    ] {
+        assert!(report[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["code"] == code));
+    }
+
+    for (change, exit) in [
+        (
+            r#"<w:del w:id="1" w:author="A"><w:ins w:id="2" w:author="B"><w:r><w:t>nested</w:t></w:r></w:ins></w:del>"#,
+            3,
+        ),
+        (
+            r#"<w:moveTo w:id="3" w:author="A"><w:r><w:t>moved</w:t></w:r></w:moveTo>"#,
+            3,
+        ),
+        (
+            r#"<w:del w:id="4"><w:r><w:t>wrong-deletion-child</w:t></w:r></w:del>"#,
+            3,
+        ),
+        (r#"<w:ins><w:r><w:t>missing-id</w:t></w:r></w:ins>"#, 2),
+        (r#"<w:ins w:id="5"/>"#, 3),
+        (
+            r#"<w:r><w:rPr><w:rPrChange w:id="6"><w:rPr/></w:rPrChange></w:rPr><w:t>format</w:t></w:r>"#,
+            3,
+        ),
+    ] {
+        let complex = fixture(&format!("<w:p><w:r><w:t>prefix</w:t></w:r>{change}</w:p>"));
+        std::fs::write(&source, complex).unwrap();
+        for policy in ["strict", "lossy"] {
+            for view in ["accepted", "rejected"] {
+                let mut selected = args.to_vec();
+                selected.push(view);
+                let output = run_with_policy(directory.path(), policy, &selected);
+                assert_eq!(output.status.code(), Some(exit), "{change}: {output:?}");
+                let report = json(&output);
+                assert_eq!(report["text"], "");
+                assert_eq!(report["sections"], serde_json::json!([]));
+                let code = if exit == 2 {
+                    "invalid_docx"
+                } else {
+                    "unsupported_docx"
+                };
+                assert_eq!(report["diagnostics"][0]["code"], code);
+                assert!(report.get("revision_view").is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn revision_view_requires_json_docx_body_and_an_explicit_known_value() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("x"), fixture("<w:p/>")).unwrap();
+    for args in [
+        &["document", "x", "--docx-body"][..],
+        &["--json", "document", "x"],
+        &["--json", "document", "x", "--include-speaker-notes"],
+        &["--json", "document", "x", "--sections-only"],
+        &["--json", "document", "x", "--docx-body", "--pages", "1"],
+        &["--json", "extract", "x", "--format", "docx"],
+        &["--json", "document-blocks", "x"],
+    ] {
+        let mut invalid = args.to_vec();
+        invalid.extend(["--revision-view", "accepted"]);
+        let output = run(dir.path(), &invalid);
+        assert_eq!(output.status.code(), Some(2), "{invalid:?}");
+    }
+    let output = run(
+        dir.path(),
+        &[
+            "--json",
+            "document",
+            "x",
+            "--docx-body",
+            "--revision-view",
+            "both",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]

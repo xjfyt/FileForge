@@ -1,5 +1,15 @@
 # GitHub 构建和发行
 
+## 0.0.5 源码候选说明
+
+2026-12-31 准备源码和构建验证。已生成的 0.0.4 宿主包保持原样。0.0.5 不沿用旧版本的再分发审查延期，仅在审查通过后才可分发二进制。普通分支推送不会启动十二项原生构建，使用下方手动验证流程，暂不推送版本标签。
+
+- `document --docx-body --revision-view accepted|rejected` 可按同一原件摘要读取正文段落中简单插入和删除的两种视图，不改动源文件。遇到不支持的修订整次拒绝。省略视图仍按原有规则读取。[修订边界](docx-extraction.md)
+- 带 `pptx-render-native` 的宿主构建在渲染时提供 `font_check`，报告所选幻灯片文本和表格缺少的字体族，标明检查是否截断。未检查字形覆盖和最终排版，旧程序缺少该字段时无法证明字体齐备。[桌面组件](desktop-office-runtime.md)
+- 宿主候选的能力检查新增上述两项。标准 GitHub CLI 和 MCP 的十二项原生验证与六个宿主包分别执行。宿主包仍需先通过[分发审查](license-packaging.md)，不因本地能力检查通过而自动发布。
+
+Windows x64 本地验证使用 Rust 1.99.0 和 `native-webp,mcp,pptx-render-native`，未打包。CLI、DOCX、原生幻灯片、图片测量和 PDF 页图专项共 99 项通过，另行运行的 3 项 Poppler 检查全部通过。缺少 qpdf，未验证外部拆页。隔离的 MiWork 核心与合成数据验证了两种修订视图、过期摘要拒绝、缺少字体的幻灯片回执，以及组件已安装和未安装时的 PDF 读取与选页。此记录只覆盖本地测试，不代表其他平台的 CI 或许可审查结论。
+
 GitHub Actions 使用[六目标原生工作流](../.github/workflows/six-target-build.yml)完成构建、验收和发行。`main` 当前的 FileForge 自有源码使用 [MIT 许可证](../LICENSE)。归档包含第三方组件时，仍须通过[二进制再分发审查](license-packaging.md)。尚未完成的通用或目标专属审查会阻止上传归档和发布 Release。旧版 GitLab/Nexora 的审查延期只适用于各自授权范围。
 
 ## 一、触发构建

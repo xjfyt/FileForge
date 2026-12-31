@@ -27,7 +27,7 @@
 | `inspect` | 可识别前缀和哈希与文档结构验证是独立事实。`prefix_only` 不提供页数或正文。 |
 | `document-info` | 页树验证后的 `pagination.count` 用于查页数。`metadata_only` 未查任何页正文，`sample_only` 只返回所选页的状态。抽样页局部失败可返回 `partial` / 5，仍有可信页数，按每页状态区分文字、待 OCR 和解码失败。 |
 | `document --sections-only` | `pages_selected` 是升序的一基原页号。`sections` 只包含成功检查的选中页，空页也有对应节。以 `pages_needing_ocr` 标记已检查但无可读文字的页，以 `pages_undecodable` 标记失败页。`partial` / 5 仅在显式允许部分正文时接受。选页范围外页面未知，聚合 `text` 为空符合该表示。 |
-| `document --docx-body` | 成功时源 SHA-256 及计数均对应已解析的字节。核对 `source`、`engine` 和 `fidelity` 后使用 `text`、`Body` 节和 `losses`。指定的摘要失配时返回 `document_source_changed` 及退出码 2。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
+| `document --docx-body` | 成功时源 SHA-256 及计数均对应已解析的字节。核对 `source`、`engine` 和 `fidelity` 后使用 `text`、`Body` 节和 `losses`。若传入 `--revision-view`，成功回执的 `revision_view` 必须与请求一致。源摘要失配时返回 `document_source_changed` 及退出码 2。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文) |
 | `pptx-notes` | `presentation_notes.slides` 按原始一基页号，匹配当前源演示。无备注的 `notes_part:null` 与已绑定部件的空正文有独立含义。兼容模式省略现存的未引用备注并记录损失，严格模式拒绝。参见 [PPTX 备注范围](pptx-extraction.md#演讲者备注)。 |
 | `read-text` | `start_byte`、`end_byte` 和 `next_offset` 是物理字节位置，可跨行或拆 CRLF。`entire_source_validated:false` 明确限制检查范围；续读不承诺跨调用源快照一致。 |
 | 原子发布 | 以 `publication.state`、产物路径、字节数及哈希对账。`published_not_durable` / 1 可伴随完整已发布产物；`publication_unknown` / 1 先核验再决定下一步。`not_published` 的碰撞保留现存文件。 |
@@ -41,6 +41,9 @@
 | `libreoffice` | DOC / DOCX / PPT / PPTX / XLS / XLSX / ODT / ODS / ODP / RTF | PDF / PNG / JPG |
 | `poppler` | PDF | PNG / JPG |
 | `hayro`（构建 feature `pdf-render-native`） | PDF | PNG / JPG |
+| `deckcraft-native`（构建 feature `pptx-render-native`） | PPTX | PDF / PNG / JPG |
+
+`deckcraft-native` 成功回执与 `manifest.json` 顶层均含 `font_check`。`missing_families` 按导出页扫描顺序列出最多 16 个缺失字体族名，每个最多 100 个字符。非空时 `warnings` 含 `deckcraft_missing_font_family`。超出检查预算、无法解析幻灯片上下文或略过超长及含控制符的名称时 `truncated=true`。其他后端或旧版可省略该字段或返回 null。空列表仅表示在检查范围内未发现缺失字体族，不验证字形覆盖、实际替代字体或视觉保真。详见[检查范围](desktop-office-runtime.md)。
 
 ```sh
 fileforge --root /trusted/in --json render deck.pptx --backend deckcraft \

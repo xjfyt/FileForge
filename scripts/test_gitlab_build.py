@@ -84,16 +84,29 @@ class PipelineTests(unittest.TestCase):
                 patch.object(build, 'urlopen', side_effect=map(contextlib.nullcontext, (wrong, good))):
             self.assertEqual(build.pinned_rust_distribution('1.99.0'), 'https://static.rust-lang.org')
 
-    def test_host_candidate_requires_native_markdown_json_as_default(self):
+    @staticmethod
+    def host_capabilities():
         route = dict(backend='native', **{'from': 'md'}, to='json', available=True)
+        fonts = dict(scope='selected_slide_text_and_tables', max_missing_families=16,
+                     max_family_chars=100, glyph_coverage_checked=False)
+        view = dict(flag='--revision-view', values=['accepted', 'rejected'], default=False,
+                    result_field='revision_view', writes_source=False, unsupported_revisions='fail_entire_extraction')
         render = dict(native_pdf=dict(available=True, backend='hayro', pdf_box_units_flag='--pdf-box-units',
                                       max_source_pages_flag='--max-source-pages'),
                       native_office=[dict(available=True, name='deckcraft-native',
-                                          original_slide_flag='--original-slides')])
+                                          original_slide_flag='--original-slides', font_check=fonts)])
+        body = dict(flag='--docx-body', includes_source_sha256=True,
+                    expected_source_sha256_flag='--expect-sha256', revision_view=view)
+        return dict(document=dict(docx_body=body),
+                    rendering=render, reformat=dict(default_backend='native', routes=[], optional_routes=[route]))
+
+    def test_host_candidate_requires_native_markdown_json_as_default(self):
+        capabilities = self.host_capabilities()
+        route = capabilities['reformat']['optional_routes'][0]
         for backend, routes, succeeds in (('native', [route], True), ('pandoc', [route], False),
                                           ('native', [], False)):
             with self.subTest(backend=backend, routes=routes), patch.object(build, 'run', return_value=json.dumps({
-                    'rendering': render,
+                    **capabilities,
                     'reformat': {'default_backend': backend, 'routes': [], 'optional_routes': routes}})):
                 if succeeds:
                     build.audit_conversion_capability(Path('fileforge.exe'))
@@ -102,9 +115,32 @@ class PipelineTests(unittest.TestCase):
                         build.audit_conversion_capability(Path('fileforge.exe'))
         for field, missing, issue in (('native_office', [], 'PPTX'), ('native_pdf', {}, 'PDF')):
             with self.subTest(field=field), patch.object(build, 'run', return_value=json.dumps({
-                    'rendering': {**render, field: missing},
-                    'reformat': {'default_backend': 'native', 'routes': [route], 'optional_routes': []}})):
+                    **capabilities, 'rendering': {**capabilities['rendering'], field: missing}})):
                 with self.assertRaisesRegex(ValueError, f'missing native {issue}'):
+                    build.audit_conversion_capability(Path('fileforge.exe'))
+
+    def test_host_candidate_requires_font_evidence_and_read_only_docx_views(self):
+        for scope, field, value in [
+                ('PPTX', 'font_check', None), ('PPTX', 'scope', 'all_slides'),
+                ('PPTX', 'glyph_coverage_checked', True), ('PPTX', 'max_missing_families', 17),
+                ('PPTX', 'max_family_chars', 101), ('DOCX', 'revision_view', None),
+                ('DOCX', 'values', ['accepted']), ('DOCX', 'default', True),
+                ('DOCX', 'writes_source', True), ('DOCX', 'result_field', 'unknown'),
+                ('DOCX', 'unsupported_revisions', 'ignore'), ('DOCX', 'flag', '--legacy'),
+                ('DOCX', 'includes_source_sha256', False), ('DOCX', 'expected_source_sha256_flag', None)]:
+            capabilities = self.host_capabilities()
+            if scope == 'PPTX':
+                parent, key = capabilities['rendering']['native_office'][0], 'font_check'
+            else:
+                parent, key = capabilities['document']['docx_body'], 'revision_view'
+            if field == key:
+                del parent[key]
+            elif field in ('includes_source_sha256', 'expected_source_sha256_flag'):
+                parent[field] = value
+            else:
+                parent[key][field] = value
+            with self.subTest(scope=scope, field=field), patch.object(build, 'run', return_value=json.dumps(capabilities)):
+                with self.assertRaisesRegex(ValueError, scope):
                     build.audit_conversion_capability(Path('fileforge.exe'))
 
     def test_host_candidate_requires_exact_ocr_flags(self):

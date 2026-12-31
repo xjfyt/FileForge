@@ -10,6 +10,8 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 
 2026-11-30 的 Windows x64 开发核心已验证 PPTX 页图。`auto` 和 `local` 优先调用支持 `render --backend deckcraft-native --original-slides` 的 FileForge。`local` 在无可用 FileForge 时可走本机 PowerPoint COM 和 Hayro。真实模型任务在两个隔离实例均交付了原第 2 页（隐藏）与第 4 页 PNG，并核对了回执映射、产物 SHA-256 和源文件未改。FileForge 与 PowerPoint 的图表字体和自动刻度有差异。MiWork 的自动安装目录需要通过分发审查的平台资产。
 
+MiWork 对接 `deckcraft-native` 时可核对回执和清单的 `font_check`。遇到缺失字体族请复查对应批次的页图，留意断行和遮挡。字段缺省或为 null 表示没有该项诊断，兼容旧 worker 时不要据此报告字体齐全。
+
 FileForge CLI 新增可选的 Rust Word/PPTX 排版、静态 HTML 到 Word、以及 Linux x2t 旧 Office 升级。它们可按能力报告显式选用，当前 MiWork 的 `MIWORK_FILEFORGE_EXE` 调用列表仍以实际宿主代码为准。x2t 应由宿主另行管理安装目录和进程权限。 [桌面 Office 转换组件](desktop-office-runtime.md)
 
 FileForge 的常规构建提供原生文档转换、MiWork 兼容 profile 和 Markdown → Pandoc JSON。直接调用 `fileforge reformat`。部署、宿主切换和跨平台验收见 [实施计划](proposals/2026-12-07-weavon-pandoc-migration.md)。
@@ -63,6 +65,8 @@ MiWork 的显式 PDF 页图在本机按 Hayro 0.8.0、白底、最长边 1600 �
 | `web_fetch` 下载文档分支 | 对完整且有界的 HTTP 文档响应本地抽取，返回 `needsOcr`、页数和覆盖信息。HTML 抓取、Jina 与中文市场 webParser 是独立的网络路由 | **部分**。已准入的本地文档可交给 FileForge。网络请求、重定向、凭据、下载大小和 HTML 正文抽取仍归宿主 | M8 |
 
 显式 DOCX 读取上限为 64 MiB 源字节及 30 秒 worker 运行时间。MiWork `maxBytes` 计量最终 JSON，默认 48 KiB，可设 4096–524288 字节。`--docx-body` 的 `docx_subset` 提示限于正文投影，源摘要和实际诊断保留。遇到兼容性省略，回执以 `lossy_partial_content` 和 `losses` 标明，普通正文返回 `body_text_only`。正文回执超限时返回显式错误。 [DOCX 正文契约](docx-extraction.md#校验来源后读取正文)
+
+当宿主和 worker 均支持[正文修订视图](docx-extraction.md#选择正文修订视图)时，`doc_read(mode=text,backend=fileforge)` 的 `revisionView` 对应 CLI 的 `--revision-view accepted` 或 `--revision-view rejected`。核对返回的 `revision_view`，用同一 `expectedSha256` 比较两次投影。此参数只读段内简单插入和删除，不能用于写回修订。省略参数时沿用原正文读取合同。
 
 显式 XLSX 查询也受 64 MiB 源字节和 30 秒 worker 时限限制。定义名称和表名区分大小写，均限 1024 UTF-8 字节。指定表时先查该表局部作用域，再查工作簿作用域并核对目标表。省略表时名称须在所有作用域中唯一。CLI 每页可选 1–2000 个存储格，零基偏移最大 100000，每页复查完整工作簿，工作簿存储格上限也是 100000，JSON 上限为 16 MiB。
 

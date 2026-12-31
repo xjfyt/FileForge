@@ -31,6 +31,9 @@ pub struct DocumentText {
     pub format: &'static str,
     /// Which reader produced the text; never a network or OCR fallback.
     pub source: &'static str,
+    /// Present only for a successfully projected, explicitly selected DOCX body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision_view: Option<&'static str>,
     pub text: String,
     pub text_chars: usize,
     /// Present when the aggregate text is intentionally omitted.
@@ -115,6 +118,7 @@ fn assemble(probe: Option<Input>, report: Report, parts: Parts, start: Instant) 
         status: report.status,
         format: parts.format,
         source: parts.source,
+        revision_view: None,
         text_chars: parts.text.chars().count(),
         text_representation: None,
         text: parts.text,
@@ -160,6 +164,7 @@ fn rejected(
         },
         format: "unknown",
         source: "none",
+        revision_view: None,
         text: String::new(),
         text_chars: 0,
         text_representation: None,
@@ -617,8 +622,20 @@ pub fn extract_docx_body(
     omit_sections: bool,
     expected_sha256: Option<&str>,
 ) -> DocumentText {
+    extract_docx_body_with_view(policy, path, omit_sections, expected_sha256, None)
+}
+
+/// Read the same source-bound body, optionally projecting simple inline changes.
+/// The source remains untouched and its digest is checked before ZIP decoding.
+pub fn extract_docx_body_with_view(
+    policy: &Policy,
+    path: &Path,
+    omit_sections: bool,
+    expected_sha256: Option<&str>,
+    revision_view: Option<docx::RevisionView>,
+) -> DocumentText {
     let start = Instant::now();
-    let mut result = docx::extract_body_with_revision(policy, path, expected_sha256);
+    let mut result = docx::extract_body_view(policy, path, expected_sha256, revision_view);
     // This projection emits neither Markdown nor the rich extraction metadata.
     // Keep the original notice code and every source-specific diagnostic.
     if let Some(notice) = result
@@ -636,7 +653,23 @@ pub fn extract_docx_body(
         )
         .into();
     }
-    assemble_word(result, None, start, omit_sections)
+    let projected = revision_view.filter(|_| result.document.is_some());
+    let mut response = assemble_word(result, None, start, omit_sections);
+    if let Some(view) = projected {
+        response.revision_view = Some(view.as_str());
+        response.notices.push(Diagnostic {
+            code: "docx_revision_view".into(),
+            message: format!(
+                concat!(
+                    "Read-only {} view of simple text insertions and deletions in word/document.xml. ",
+                    "No source bytes changed. Other stories are outside this view. ",
+                    "Existing body limitations and reported omissions still apply."
+                ),
+                view.as_str()
+            ),
+        });
+    }
+    response
 }
 
 /// Include a checked PPTX's active speaker notes alongside stored slide-local body text.
