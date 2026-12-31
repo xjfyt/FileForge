@@ -12,6 +12,8 @@ FileForge 当前能力见[能力总览](capabilities.md)以及当前构建的 `c
 
 MiWork 对接 `deckcraft-native` 时可核对回执和清单的 `font_check`。遇到缺失字体族请复查对应批次的页图，留意断行和遮挡。字段缺省或为 null 表示没有该项诊断，兼容旧 worker 时不要据此报告字体齐全。
 
+0.0.5 的宿主 `full` 源码候选为 MiWork 的 DOCX → PDF 调用启用 `word-render-native`。接入时在实际 worker 的 `capabilities.rendering.native_office` 中核对 `wordcraft-native`、`available=true` 及对应的 `from`、`to`。仅有外部 `wordcraft` 或可用的 DOCX 正文读取仍可能收到 `render_backend_unavailable`。用 [原生渲染合同](integration-contract.md#二页图与-pdf-渲染) 核对清单、源摘要与 PDF，中文字体和分页另行验收。源码候选不改变已安装程序或分发状态。
+
 FileForge CLI 新增可选的 Rust Word/PPTX 排版、静态 HTML 到 Word、以及 Linux x2t 旧 Office 升级。它们可按能力报告显式选用，当前 MiWork 的 `MIWORK_FILEFORGE_EXE` 调用列表仍以实际宿主代码为准。x2t 应由宿主另行管理安装目录和进程权限。 [桌面 Office 转换组件](desktop-office-runtime.md)
 
 FileForge 的常规构建提供原生文档转换、MiWork 兼容 profile 和 Markdown → Pandoc JSON。直接调用 `fileforge reformat`。部署、宿主切换和跨平台验收见 [实施计划](proposals/2026-12-07-weavon-pandoc-migration.md)。

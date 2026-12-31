@@ -24,7 +24,9 @@ GitHub Actions 六目标矩阵分别检查默认与 `mcp` 特性，共 12 个隔
 
 Linux 作业均运行于 glibc 2.28 容器和强制输出检查的 tmpfs 环境，Windows 均使用静态 CRT，macOS 均保持部署目标 12.0。依赖在准备阶段显式获取，构建与测试使用 Cargo `--offline`。独立的 Rust CI 使用 Rust 1.99.0 运行特性 Clippy 检查。最低系统实机验证仍须补做。
 
-GitLab 六平台发行继续使用标准 FileForge 包名和完整桌面 feature 集，Rust 固定为 `1.99.0`，原生文档转换随普通 CLI 构建。用下列本地入口查看配置以及生成仅用于验证的构建回执。编译依赖须已进入 Cargo 缓存，输出目录须为新目录。`--check-only` 执行 Cargo 检查，省略时生成可执行文件。同架构的本机候选会核对默认原生 Markdown → JSON 能力。GitLab 签名、归档、许可门禁和上传均走独立的受保护流程。
+宿主 `full` 使用 `native-webp,mcp,pptx-render-native,word-render-native,runtime-notices`，Rust 固定为 `1.99.0`。GitHub 的[手动宿主验证](github-release-design.md#一触发构建)与标准矩阵独立。它先按目标执行 `cargo fetch --locked`，再离线编译。离线环境须预备当前锁文件包含的 WordCraft、Craft Libs 各提交及目标的 registry 包。旧锁摘要对应的 Git 缓存无法证明依赖已齐备。
+
+用下列本地入口查看配置以及生成仅用于验证的构建回执。编译依赖须已进入 Cargo 缓存，输出目录须为新目录。`--check-only` 执行 Cargo 检查，省略时生成可执行文件。同架构的本机候选会核对[宿主能力并试转 DOCX](testing.md#标准检查)。GitLab 签名、归档、许可门禁和上传均走独立的受保护流程。
 
 ```powershell
 python -B scripts/gitlab_build.py profile

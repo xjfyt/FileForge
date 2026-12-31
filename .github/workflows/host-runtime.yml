@@ -2,6 +2,12 @@ name: Nexora host runtime
 on:
   workflow_dispatch:
     inputs:
+      operation:
+        description: Validate on the runner or package after distribution approval
+        type: choice
+        default: validate
+        required: true
+        options: [validate, package]
       target:
         description: Host runtime platform
         type: choice
@@ -14,7 +20,7 @@ permissions:
 jobs:
   native:
     if: github.ref == 'refs/heads/main'
-    name: Unsigned ${{ matrix.platform }}
+    name: ${{ inputs.operation }} ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
@@ -22,6 +28,7 @@ jobs:
     runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-22.04","linux-arm64":"ubuntu-22.04-arm","darwin-x64":"macos-15-intel","darwin-arm64":"macos-15","win32-x64":"windows-2022","win32-arm64":"windows-11-arm"}')[matrix.platform] }}
     timeout-minutes: 60
     env:
+      FILEFORGE_HOST_OPERATION: ${{ inputs.operation }}
       FILEFORGE_PLATFORM: ${{ matrix.platform }}
       CPU: ${{ fromJSON('{"linux-x64":"x86_64","linux-arm64":"aarch64","darwin-x64":"x64","darwin-arm64":"arm64","win32-x64":"x64","win32-arm64":"arm64"}')[matrix.platform] }}
       MACOSX_DEPLOYMENT_TARGET: '12.0'
@@ -46,7 +53,7 @@ jobs:
           docker pull "$image:latest"
           digest="$(docker image inspect "$image:latest" --format '{{index .RepoDigests 0}}')"
           docker run --rm -v "$PWD:/work" -w /work \
-            -e GITHUB_SHA -e GITHUB_RUN_ID -e FILEFORGE_PLATFORM -e CARGO_NET_RETRY \
+            -e GITHUB_SHA -e GITHUB_RUN_ID -e FILEFORGE_PLATFORM -e FILEFORGE_HOST_OPERATION -e CARGO_NET_RETRY \
             -e FILEFORGE_LINUX_IMAGE="$image" -e FILEFORGE_LINUX_IMAGE_ID="${digest#*@}" \
             "$digest" bash -euo pipefail -c '
               git config --global --add safe.directory /work
@@ -76,6 +83,7 @@ jobs:
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           & $python -B scripts/github_runtime.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.operation == 'package'
         with:
           name: fileforge-runtime-${{ matrix.platform }}
           path: dist/runtime/

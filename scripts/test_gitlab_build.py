@@ -14,6 +14,7 @@ from zipfile import ZipFile
 import github_runtime
 import gitlab_build as build
 import release_archive
+import verify_host_evidence
 from gitlab_registry import GitLab
 
 
@@ -38,8 +39,14 @@ class PipelineTests(unittest.TestCase):
     def test_full_distribution_keeps_the_desktop_feature_set(self):
         self.assertEqual(build.package_licenses.feature_args('full'), (
             '--features', 'fileforge-cli/native-webp,fileforge-cli/mcp,fileforge-cli/pptx-render-native,'
-                          'fileforge-cli/runtime-notices',
+                          'fileforge-cli/word-render-native,fileforge-cli/runtime-notices',
         ))
+        self.assertEqual(build.package_licenses.feature_args('default'), ())
+        self.assertEqual(build.package_licenses.feature_args('mcp'), ('--features', 'fileforge-cli/mcp'))
+        self.assertEqual(verify_host_evidence.expected_features('0.0.4'), [
+            'fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pptx-render-native',
+            'fileforge-cli/runtime-notices'])
+        self.assertEqual(verify_host_evidence.expected_features('0.0.5'), build.build_profile()['cargo_features'])
 
     def test_standard_profile_prepares_pinned_rust_only_inside_the_ci_checkout(self):
         profile = build.build_profile()
@@ -91,10 +98,13 @@ class PipelineTests(unittest.TestCase):
                      max_family_chars=100, glyph_coverage_checked=False)
         view = dict(flag='--revision-view', values=['accepted', 'rejected'], default=False,
                     result_field='revision_view', writes_source=False, unsupported_revisions='fail_entire_extraction')
+        word = dict(available=True, name='wordcraft-native', feature='word-render-native',
+                    external_processes=False, required_flag='--trusted-input',
+                    **{'from': ['doc', 'docx'], 'to': ['png', 'jpg', 'pdf']})
         render = dict(native_pdf=dict(available=True, backend='hayro', pdf_box_units_flag='--pdf-box-units',
                                       max_source_pages_flag='--max-source-pages'),
                       native_office=[dict(available=True, name='deckcraft-native',
-                                          original_slide_flag='--original-slides', font_check=fonts)])
+                                          original_slide_flag='--original-slides', font_check=fonts), word])
         body = dict(flag='--docx-body', includes_source_sha256=True,
                     expected_source_sha256_flag='--expect-sha256', revision_view=view)
         return dict(document=dict(docx_body=body),
@@ -118,6 +128,68 @@ class PipelineTests(unittest.TestCase):
                     **capabilities, 'rendering': {**capabilities['rendering'], field: missing}})):
                 with self.assertRaisesRegex(ValueError, f'missing native {issue}'):
                     build.audit_conversion_capability(Path('fileforge.exe'))
+
+    def test_host_candidate_requires_native_word_rendering(self):
+        for field, value in [
+                ('missing', None), ('duplicate', None), ('name', 'wordcraft'), ('available', False),
+                ('available', 1), ('feature', 'pptx-render-native'), ('external_processes', True),
+                ('external_processes', None), ('required_flag', '--other'), ('from', ['doc']),
+                ('from', ['docx']), ('from', 'doc,docx'), ('to', ['png', 'jpg']),
+                ('to', ['pdf']), ('to', 'png,jpg,pdf'), ('to', None)]:
+            capabilities = self.host_capabilities()
+            office = capabilities['rendering']['native_office']
+            word = office[-1]
+            if field == 'missing':
+                capabilities['rendering']['backends'] = [office.pop()]
+            elif field == 'duplicate':
+                office.append(word.copy())
+            elif value is None:
+                del word[field]
+            else:
+                word[field] = value
+            with self.subTest(field=field, value=value), patch.object(build, 'run', return_value=json.dumps(capabilities)):
+                with self.assertRaisesRegex(ValueError, 'native Word'):
+                    build.audit_conversion_capability(Path('fileforge.exe'))
+
+    def test_host_candidate_word_pdf_checks_original_manifest_artifact_and_page_tree(self):
+        def render(*args, **kwargs):
+            root = Path(args[args.index('--root') + 1])
+            digest = hashlib.sha256(b'%PDF-fixture').hexdigest()
+            if 'document-info' in args:
+                self.assertIn('--sha256', args)
+                self.assertEqual(root / args[args.index('document-info') + 1], root / 'document.pdf')
+                pagination = dict(count=2 if fault == 'pages' else 1,
+                                  basis='estimate' if fault == 'estimate' else 'verified_page_tree')
+                return json.dumps(dict(status='success', input=dict(sha256=digest),
+                                       document_info=dict(format='pdf', pagination=pagination)))
+            self.assertEqual(args[args.index('--backend') + 1], 'wordcraft-native')
+            self.assertEqual(args[args.index('--to') + 1], 'pdf')
+            self.assertIn('--trusted-input', args)
+            source = root / args[args.index('render') + 1]
+            with ZipFile(source) as doc:
+                self.assertIn('word/document.xml', doc.namelist())
+            original = hashlib.sha256(source.read_bytes()).hexdigest()
+            self.assertEqual(args[args.index('--expect-sha256') + 1], original)
+            job = root / 'rendered'
+            job.mkdir()
+            pdf = job / 'document.pdf'
+            pdf.write_bytes(b'%PDF-changed' if fault == 'artifact' else b'%PDF-fixture')
+            if fault == 'source':
+                source.write_bytes(b'changed')
+            result = dict(status='success', input=dict(sha256=original), engine='wordcraft-native',
+                          output_format='pdf', output_dir=str(job), page_count=1,
+                          outputs=[dict(path=str(pdf), size_bytes=pdf.stat().st_size, sha256=digest)])
+            (job / 'manifest.json').write_text(json.dumps({} if fault == 'manifest' else result))
+            return json.dumps(result)
+
+        for fault in ('source', 'manifest', 'artifact', 'pages', 'estimate', None):
+            with self.subTest(fault=fault), patch.object(build, 'run', side_effect=render) as command:
+                if fault:
+                    with self.assertRaisesRegex(ValueError, 'Word PDF'):
+                        build.smoke_word_pdf(Path('fileforge.exe'))
+                else:
+                    build.smoke_word_pdf(Path('fileforge.exe'))
+                    self.assertEqual(command.call_count, 2)
 
     def test_host_candidate_requires_font_evidence_and_read_only_docx_views(self):
         for scope, field, value in [
@@ -268,8 +340,51 @@ class PipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'notices changed'):
                 build.verify_runtime_notices(binary, bundle, 'glibc-2.28-container')
 
+    def test_host_candidate_unknown_operation_fails_before_build(self):
+        with patch.dict(os.environ, {'FILEFORGE_HOST_OPERATION': 'other'}, clear=True), patch.object(build, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'FILEFORGE_HOST_OPERATION'):
+                github_runtime.main()
+            run.assert_not_called()
+
+    def test_host_candidate_validation_never_packages_even_if_review_clears(self):
+        env = dict(FILEFORGE_PLATFORM='win32-x64', GITHUB_SHA='b' * 40, GITHUB_RUN_ID='123')
+        triple = build.TARGETS[env['FILEFORGE_PLATFORM']]
+        for operation, blockers in (({}, ['Missing source license inventory: fixture']),
+                                    ({'FILEFORGE_HOST_OPERATION': 'validate'}, [])):
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as temp, \
+                    patch.dict(os.environ, env | operation, clear=True):
+                root = Path(temp)
+                (root / 'Cargo.toml').write_text('[workspace.package]\nversion = "0.0.5"\n')
+                binary = root / 'build' / triple / 'release/fileforge.exe'
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b'host fixture')
+                with patch.object(build, 'ROOT', root), patch.object(build, 'OUTPUT', root), \
+                        patch.object(build, 'run', return_value=env['GITHUB_SHA']) as run, \
+                        patch.object(build, 'runtime_mode', return_value='native'), \
+                        patch.object(build, 'prepare_runtime_notices', return_value=(blockers, root / 'bundle')) as collect, \
+                        patch.object(build, 'build_candidate') as compile_step, patch.object(build, 'audit_runtime') as audit, \
+                        patch.object(build, 'audit_conversion_capability') as capabilities, \
+                        patch.object(build, 'smoke_word_pdf') as smoke, \
+                        patch.object(build, 'verify_runtime_notices', return_value={'notices_readback': True}) as read, \
+                        patch.object(github_runtime, 'prepare_archiver') as archiver, \
+                        patch.object(github_runtime, 'make_archive') as archive:
+                    github_runtime.main()
+                run.assert_any_call('cargo', 'fetch', '--locked', '--target', triple, timeout=360)
+                self.assertIsNone(collect.call_args.args[3])
+                self.assertEqual(compile_step.call_args.args[0], (
+                    '--workspace', *build.package_licenses.feature_args('full'), '--release', '--locked',
+                    '--offline', '--target', triple))
+                audit.assert_called_once()
+                capabilities.assert_called_once_with(binary)
+                smoke.assert_called_once_with(binary)
+                read.assert_called_once_with(binary, root / 'bundle', 'native')
+                archiver.assert_not_called()
+                archive.assert_not_called()
+                self.assertFalse((root / 'dist').exists())
+
     def test_host_archive_requires_prepared_and_readable_notices(self):
-        env = dict(FILEFORGE_PLATFORM='linux-x64', GITHUB_SHA='b' * 40, GITHUB_RUN_ID='123')
+        env = dict(FILEFORGE_PLATFORM='linux-x64', GITHUB_SHA='b' * 40, GITHUB_RUN_ID='123',
+                   FILEFORGE_HOST_OPERATION='package')
         for state in ('blocked', 'stale-audit', 'mismatch', 'ok'):
             with self.subTest(state=state), tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, env):
                 root = Path(temp)
@@ -288,6 +403,7 @@ class PipelineTests(unittest.TestCase):
 
                 def compile_worker(common, triple, work):
                     self.assertIn('fileforge-cli/runtime-notices', common[2])
+                    self.assertIn('fileforge-cli/word-render-native', common[2])
                     self.assertTrue(Path(os.environ['FILEFORGE_NOTICES']).is_file())
                     binary = root / 'build' / triple / 'release/fileforge'
                     binary.parent.mkdir(parents=True)
@@ -303,7 +419,7 @@ class PipelineTests(unittest.TestCase):
                         patch.object(build, 'runtime_mode', return_value='glibc-2.28-container'), \
                         patch.object(build.package_licenses, 'collect', side_effect=collect), \
                         patch.object(build, 'build_candidate', side_effect=compile_worker) as compile_step, \
-                        patch.object(build, 'audit_runtime'), patch.object(build, 'audit_conversion_capability'), \
+                        patch.object(build, 'audit_runtime'), patch.object(build, 'audit_host_candidate'), \
                         patch.object(subprocess, 'check_output', side_effect=readback):
                     if state != 'ok':
                         with self.assertRaisesRegex(ValueError, 'blocked|notices changed|audit does not match'):

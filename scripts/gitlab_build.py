@@ -13,6 +13,7 @@ import sys
 import tempfile
 import tomllib
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 import package_licenses
 import runtime_audit
@@ -423,6 +424,13 @@ def audit_conversion_capability(binary):
             or fonts.get('max_missing_families') != 16 or fonts.get('max_family_chars') != 100
             or fonts.get('glyph_coverage_checked') is not False):
         raise ValueError('FileForge host package is missing bounded PPTX font diagnostics')
+    matches = [route for route in rendering['native_office'] if route.get('name') == 'wordcraft-native']
+    word = matches[0] if len(matches) == 1 else {}
+    if (word.get('available') is not True or word.get('feature') != 'word-render-native'
+            or word.get('external_processes') is not False or word.get('required_flag') != '--trusted-input'
+            or not isinstance(word.get('from'), list) or not all(f in word['from'] for f in ('doc', 'docx'))
+            or not isinstance(word.get('to'), list) or not all(f in word['to'] for f in ('pdf', 'png', 'jpg'))):
+        raise ValueError('FileForge host package is missing native Word rendering (wordcraft-native)')
     document = capabilities.get('document')
     body = document.get('docx_body') if isinstance(document, dict) else None
     if (not isinstance(body, dict) or body.get('flag') != '--docx-body'
@@ -437,6 +445,53 @@ def audit_conversion_capability(binary):
             or view.get('result_field') != 'revision_view' or view.get('writes_source') is not False
             or view.get('unsupported_revisions') != 'fail_entire_extraction'):
         raise ValueError('FileForge host package is missing read-only DOCX revision views')
+
+
+def smoke_word_pdf(binary):
+    """Exercise a single blank paragraph without depending on a named font or external Office."""
+    with tempfile.TemporaryDirectory(prefix='ff-word-') as tmp:
+        root = Path(tmp).resolve()
+        source = root / 'smoke.docx'
+        with ZipFile(source, 'w') as doc:
+            doc.writestr('[Content_Types].xml',
+                         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-'
+                         'officedocument.wordprocessingml.document.main+xml"/></Types>')
+            doc.writestr('_rels/.rels',
+                         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                         'relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+            doc.writestr('word/document.xml',
+                         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                         '<w:body><w:p/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>')
+        digest = package_licenses.sha(source.read_bytes())
+        report = json.loads(run(str(binary), '--json', '--root', str(root), 'render', source.name,
+                                '--backend', 'wordcraft-native', '--trusted-input', '--to', 'pdf',
+                                '--expect-sha256', digest, '--output-dir', str(root), capture=True, timeout=60))
+        job = Path(report['output_dir']).resolve()
+        if (job.parent != root or report['status'] != 'success' or report['engine'] != 'wordcraft-native'
+                or report['input']['sha256'] != digest or package_licenses.sha(source.read_bytes()) != digest
+                or report['output_format'] != 'pdf' or report['page_count'] != 1 or len(report['outputs']) != 1
+                or json.loads((job / 'manifest.json').read_bytes()) != report):
+            raise ValueError('Unexpected Word PDF render receipt or manifest')
+        artifact = report['outputs'][0]
+        pdf = job / 'document.pdf'
+        if (Path(artifact['path']) != pdf or pdf.is_symlink() or pdf.stat().st_size != artifact['size_bytes']
+                or package_licenses.sha(pdf.read_bytes()) != artifact['sha256']):
+            raise ValueError('Unexpected Word PDF artifact')
+        info = json.loads(run(str(binary), '--json', '--root', str(job), 'document-info', pdf.name,
+                              '--sha256', capture=True, timeout=15))
+        pagination = info['document_info']['pagination']
+        if (info['status'] != 'success' or info['input']['sha256'] != artifact['sha256']
+                or info['document_info']['format'] != 'pdf' or pagination['basis'] != 'verified_page_tree'
+                or pagination['count'] != 1):
+            raise ValueError('Unexpected Word PDF page tree or digest')
+
+
+def audit_host_candidate(binary):
+    audit_conversion_capability(binary)
+    smoke_word_pdf(binary)
 
 
 def prepare_runtime_notices(triple, work, reports, release_tag, commit):
@@ -520,7 +575,7 @@ def package():
             (reports / 'msvc-link.json').write_text(json.dumps(link_report, indent=2) + '\n',
                                                      encoding='utf-8')
         if mode != 'compile-only':
-            audit_conversion_capability(binary)
+            audit_host_candidate(binary)
             for script in ('scripts/check_image_release.py', 'scripts/smoke_image_release.py'):
                 run(sys.executable, '-B', script, '--binary', str(binary))
             run(sys.executable, '-B', 'tests/corpus/corpus.py', '--binary', str(binary),
@@ -598,7 +653,7 @@ def local_candidate(target, output, check_only, target_dir=None):
             receipt.update(file=name, size=binary.stat().st_size,
                            sha256=hashlib.file_digest(source, 'sha256').hexdigest())
         if f'host: {triple}' in compiler.splitlines():
-            audit_conversion_capability(binary)
+            audit_host_candidate(binary)
             receipt['runtime'] = 'native-capability-smoke'
     (output / 'build.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     print(f'FileForge {target} {command}: {output / "build.json"}')

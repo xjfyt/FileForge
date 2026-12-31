@@ -6,9 +6,12 @@
 
 - `document --docx-body --revision-view accepted|rejected` 可按同一原件摘要读取正文段落中简单插入和删除的两种视图，不改动源文件。遇到不支持的修订整次拒绝。省略视图仍按原有规则读取。[修订边界](docx-extraction.md)
 - 带 `pptx-render-native` 的宿主构建在渲染时提供 `font_check`，报告所选幻灯片文本和表格缺少的字体族，标明检查是否截断。未检查字形覆盖和最终排版，旧程序缺少该字段时无法证明字体齐备。[桌面组件](desktop-office-runtime.md)
-- 宿主候选的能力检查新增上述两项。标准 GitHub CLI 和 MCP 的十二项原生验证与六个宿主包分别执行。宿主包仍需先通过[分发审查](license-packaging.md)，不因本地能力检查通过而自动发布。
+- 宿主 `full` 新增 `word-render-native`。原生候选检查以上两项及 `wordcraft-native` 的 DOC/DOCX 路线，并实际把合成 DOCX 转为单页 PDF，核对清单与产物。历史包和单独构建的 CLI 须按实际能力判断。
+- 标准 GitHub CLI 和 MCP 的十二项原生验证与六个宿主目标分别执行。WordCraft 及相关依赖仍有来源清单缺项。0.0.5 的[分发审查](license-packaging.md)未完成，禁止上传二进制或沿用历史延期。
 
 Windows x64 本地验证使用 Rust 1.99.0 和 `native-webp,mcp,pptx-render-native`，未打包。CLI、DOCX、原生幻灯片、图片测量和 PDF 页图专项共 99 项通过，另行运行的 3 项 Poppler 检查全部通过。缺少 qpdf，未验证外部拆页。隔离的 MiWork 核心与合成数据验证了两种修订视图、过期摘要拒绝、缺少字体的幻灯片回执，以及组件已安装和未安装时的 PDF 读取与选页。此记录只覆盖本地测试，不代表其他平台的 CI 或许可审查结论。
+
+补充核验使用本机 Windows x64 已启用 Word 的 0.0.5 测试程序，宿主能力检查通过。合成的空段落 DOCX 产出一页 PDF，源文件摘要、清单、产物大小及摘要均一致，`document-info` 重读页树也返回一页。此样本未检验字形、复杂版式或最终发行物。
 
 GitHub Actions 使用[六目标原生工作流](../.github/workflows/six-target-build.yml)完成构建、验收和发行。`main` 当前的 FileForge 自有源码使用 [MIT 许可证](../LICENSE)。归档包含第三方组件时，仍须通过[二进制再分发审查](license-packaging.md)。尚未完成的通用或目标专属审查会阻止上传归档和发布 Release。旧版 GitLab/Nexora 的审查延期只适用于各自授权范围。
 
@@ -22,6 +25,14 @@ gh run list --repo xjfyt/FileForge --workflow six-target-build.yml
 ```
 
 手动运行只执行构建和验证，可查看许可审计及运行库诊断。检查时核对此次运行的完整提交 SHA、12 个目标与变体的结论和各自的 runner，避免引用其他运行或版本的结果。
+
+单独验证六个宿主目标时，选择 **Nexora host runtime** 的 `main` 分支和默认操作 `validate`。可用 `target` 指定单一平台。该工作流只接受手动触发，无须重建标准 CLI 和 MCP 两组矩阵。
+
+```sh
+gh workflow run host-runtime.yml --repo xjfyt/FileForge --ref main -f operation=validate -f target=all
+```
+
+`validate` 使用宿主的完整特性、平台基线和声明回读检查，在日志中列出分发阻断数量，验证结束后不打包、不上传。只有显式选择 `package` 且通过该提交的分发审查，才会进入宿主归档和上传流程。验证结果仅适用于对应源码、工具链和目标环境。
 
 ## 二、版本标签和发行条件
 

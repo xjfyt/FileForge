@@ -1,4 +1,4 @@
-"""Build the unsigned Nexora host archive in a native GitHub runner."""
+"""Validate the host on a native runner or explicitly package it after review."""
 import hashlib
 import json
 import os
@@ -13,13 +13,15 @@ from release_archive import archive_format, make_archive, prepare_archiver
 
 
 def main():
+    operation = native.option('FILEFORGE_HOST_OPERATION', 'validate', ('validate', 'package'))
+    package = operation == 'package'
     platform = os.environ['FILEFORGE_PLATFORM']
     triple = native.TARGETS[platform]
     commit = os.environ['GITHUB_SHA']
     if native.run('git', 'rev-parse', 'HEAD', capture=True).strip() != commit:
         raise ValueError('checkout does not match the Actions commit')
     version = tomllib.loads((native.ROOT / 'Cargo.toml').read_text('utf-8'))['workspace']['package']['version']
-    scope = f'github-runtime-v{version}'
+    scope = f'github-runtime-v{version}' if package else None
     # The macos-15-intel runner does not expose hw.optional.arm64.
     # Verify the host and interpreter independently of the Apple Silicon probe.
     if platform == 'darwin-x64':
@@ -36,25 +38,34 @@ def main():
     os.environ.pop('CRAFT_FONTS_REQUIRED', None)
     build = native.OUTPUT / 'build'
     os.environ['CARGO_TARGET_DIR'] = str(build)
-    output = native.ROOT / 'dist' / 'runtime'
-    output.mkdir(parents=True, exist_ok=False)
     native.run('cargo', 'fetch', '--locked', '--target', triple, timeout=360)
     common = ('--workspace', *feature_args(native.FLAVOR), '--release', '--locked', '--offline',
               '--target', triple)
     with tempfile.TemporaryDirectory(prefix='ff-') as temp:
         work = Path(temp)
-        archive_type = archive_format(platform)
-        archiver = prepare_archiver(work) if archive_type == '7z' else None
+        output = native.ROOT / 'dist' / 'runtime' if package else work / 'reports'
+        output.mkdir(parents=True, exist_ok=False)
         blockers, bundle = native.prepare_runtime_notices(triple, work, output, scope, commit)
-        if blockers:
+        if package and blockers:
             raise ValueError(f'FileForge runtime distribution blocked: {blockers}')
+        if not package:
+            missing = sum(issue.startswith('Missing source license inventory:') for issue in blockers)
+            print(f'Validation only. Distribution disabled. Review blockers: {len(blockers)} '
+                  f'(missing source inventories: {missing}).', flush=True)
         link = native.build_candidate(common, triple, work)
         binary = build / triple / 'release' / ('fileforge.exe' if platform.startswith('win32-') else 'fileforge')
         native.audit_runtime(binary, triple, commit, output, work)
-        native.audit_conversion_capability(binary)
+        native.audit_host_candidate(binary)
         evidence = native.verify_runtime_notices(binary, bundle, mode)
         with binary.open('rb') as stream:
             binary_hash = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if not package:
+            print(json.dumps(dict(operation=operation, distribution='disabled', blockers=len(blockers),
+                                  commit=commit, target=triple, runtime=mode, binary_sha256=binary_hash,
+                                  word_pdf_smoke=True, **native.build_profile(), **evidence)))
+            return
+        archive_type = archive_format(platform)
+        archiver = prepare_archiver(work) if archive_type == '7z' else None
         if link:
             link.update(commit=commit, binary_sha256=binary_hash)
             (output / 'msvc-link.json').write_text(json.dumps(link, indent=2) + '\n', encoding='utf-8')

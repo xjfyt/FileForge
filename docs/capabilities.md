@@ -1,6 +1,6 @@
 # FileForge 能力总览与调用指南
 
-这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-12-17。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
+这是当前已实现能力的总入口，面向应用接入与后续维护。范围按 CLI 源码、实际 `capabilities` / `formats`、对应测试核对，更新于 2026-12-31。更细的格式行为见[格式矩阵](format-matrix.md)，MiWork 替换判断见[覆盖对照](miwork-coverage.md)，错误及产物合同见[集成契约](integration-contract.md)。历史实验和路线图不作为当前能力清单。
 
 **PPTX 可以整篇或选页导出 PNG/JPG，也可整篇导出 PDF；旧 PPT 也可以通过 LibreOffice 导出。入口是 `render`。** `convert --to png` 不受支持，不代表 FileForge 不能导图；`extract-image` 则导出文档内原有的图片，不能替代整页导图。
 
@@ -102,6 +102,8 @@ DOCX 可显式 `extract --to text|md`，PPTX 可显式 `extract --to text`，PDF
 | --- | --- | --- | --- |
 | wordcraft-native | doc, docx | png, jpg, pdf | word-render-native |
 | deckcraft-native | pptx | png, jpg, pdf | pptx-render-native |
+
+0.0.5 宿主候选的 `full` 配置同时启用上述两条路线。独立 CLI、MCP 和已安装的旧程序需核对 `native_office` 中相应后端的 `available` 和源、目标格式。DOCX 整篇 PDF 使用 `render --backend wordcraft-native --trusted-input --to pdf`。请先确认输入可信，版式仍需对照原件验收。
 
 DeckCraft 页图仅排版选中的可见页，页码与整篇打印 PDF 一致。选择版本、环境和运行时分发见 [桌面 Office 转换组件](desktop-office-runtime.md)。
 

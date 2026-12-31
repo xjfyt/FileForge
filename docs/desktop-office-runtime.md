@@ -1,6 +1,6 @@
 # 桌面 Office 转换组件
 
-FileForge 以一次性 CLI 任务提供本机转换。基础构建保留文档读取、结构转换和已配置的外部路线。Rust Office 和富文本写入分别按需编译。已有的 MiWork PDF 页图包可继续只启用 `pdf-render-native`。
+FileForge 以一次性 CLI 任务提供本机转换。基础构建保留文档读取、结构转换和已配置的外部路线。0.0.5 宿主 `full` 同时编入 WordCraft 和 DeckCraft，静态 HTML 写入仍按需编译。已有的 MiWork PDF 页图包可继续只启用 `pdf-render-native`。
 
 | Cargo feature | 入口 | 运行依赖 |
 | --- | --- | --- |
@@ -21,6 +21,8 @@ cargo build --locked --profile release-small -p fileforge-cli \
 ## 原生调用
 
 ```sh
+fileforge --json --root "$INPUT_ROOT" render meeting.docx \
+  --backend wordcraft-native --trusted-input --to pdf --output-dir "$OUTPUT_ROOT"
 fileforge --json --root "$INPUT_ROOT" render deck.pptx \
   --backend deckcraft-native --trusted-input --to png --pages 1,3-5 \
   --output-dir "$OUTPUT_ROOT" --max-side 1600

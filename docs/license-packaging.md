@@ -119,9 +119,10 @@ There is deliberately no `--ignore-errors`, `--force`, or implicit approval mode
 The collector:
 
 1. Runs `cargo metadata --locked --offline --filter-platform TARGET`, selecting
-   `fileforge-cli/mcp` for the MCP flavor. The GitLab full flavor uses the same
-   explicit desktop feature list as its build (`native-webp`, `mcp`,
-   `runtime-notices`, and `pptx-render-native`, which enables native PDF rendering). Native document
+   `fileforge-cli/mcp` for the MCP flavor. GitLab and GitHub host builds use the
+   same explicit full feature list as the collector (`native-webp`, `mcp`,
+   `pptx-render-native`, `word-render-native`, and `runtime-notices`). Both Office
+   features enable native PDF rendering. Native document
    conversion is compiled into the CLI and its dependencies are included by the
    locked graph. The audit records the selected features and collects the target-filtered
    workspace graph conservatively, including build/test dependencies. Thus the
@@ -241,6 +242,20 @@ also run separately against all twelve target/flavor combinations. Expected
 failure while the review policy is unresolved is a successful safety test, not
 a completed distribution review.
 
+
+### FileForge 0.0.5 host validation
+
+The full profile now includes WordCraft and its locked Craft Libs revision.
+The reviewed source inventory lacks entries for these sources. Collect the
+resolved graph per target and review the exact source notices, bundled assets,
+toolchain and platform runtimes before distribution. No previous review deferral
+covers 0.0.5. The historical 0.0.4 evidence uses its original feature list.
+
+Manual `validate` runs collect without a release scope. They may compile and
+exercise the host with pending reviews and compare the embedded notice stream
+against the collected bytes. A successful readback only verifies those bytes.
+Validation never stages or uploads archives. The explicit `package` path still
+stops before compilation if the audit reports any blockers.
 
 ### FileForge 0.0.3 GitHub host runtime
 

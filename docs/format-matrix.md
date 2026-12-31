@@ -64,7 +64,7 @@
 
 | 可选组件 | 对应格式 |
 | --- | --- |
-| `word-render-native` | DOC/DOCX 打印与页图，DOC → DOCX，DOCX → DOC/HTML |
+| `word-render-native` | 0.0.5 宿主 `full` 启用。DOC/DOCX → PDF、PNG、JPG，DOC → DOCX，DOCX → DOC/HTML |
 | `pptx-render-native` | PPTX 打印、整篇或选页 PNG/JPG。原生 DeckCraft 返回导出页的 `font_check`，仅检查部分文字所请求的字体族 |
 | `html-word-native` | 静态 UTF-8 HTML → 可编辑 DOCX 或二进制 DOC |
 | Linux x2t 外部运行时 | DOC/PPT/XLS → 对应 OOXML |

@@ -4,7 +4,9 @@
 
 ## 一、标准检查
 
-0.0.5 宿主候选在既有 Markdown、PDF 页框和 PPTX 原页检查之外，还要核对机器能力中的 DOCX 接受和拒绝视图、只读标记、返回字段及 PPTX 字体族诊断范围和上限。运行 `python -B scripts/test_gitlab_build.py` 检查缺字段、错误声明和通过路径，再用编译出的宿主程序执行 `scripts/gitlab_build.py` 中的 `audit_conversion_capability`。标准 CLI 和 MCP 构建无需具备选装的 PPTX 渲染引擎。
+0.0.5 宿主候选在既有 Markdown、PDF 页框和 PPTX 原页检查之外，还要核对机器能力中的 DOCX 接受和拒绝视图、只读标记、返回字段及 PPTX 字体族诊断范围和上限。Word 检查要求 `wordcraft-native` 支持 DOC/DOCX → PDF、PNG、JPG，进程内执行并要求 `--trusted-input`。运行 `python -B scripts/test_gitlab_build.py` 检查缺字段、错误声明、手动验证与分发阻断路径。标准 CLI 和 MCP 构建无需具备这两种原生 Office 渲染引擎。
+
+可执行的宿主候选会调用 `scripts/gitlab_build.py` 中的 `audit_conversion_capability` 和 `smoke_word_pdf`。后者用不依赖指定字体的空段落 DOCX 验证一页 PDF，复核原件摘要、回执、清单、文件大小和 SHA-256，并以 `document-info` 重新读取页树。真实文档还须核对内容、字体和分页。交叉编译无法执行时，须在目标系统补验。
 
 从 `27a2822` 保留 PDF 转 JPEG 和图片测量的定长像素切片。运行 `cargo test --locked -p fileforge-cli --features image-processing,pdf-render-native --test image_measurement --test pdf_page_artifacts`，核对透明像素合成、页图颜色、尺寸和 JPEG 输出。
 

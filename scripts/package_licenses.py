@@ -23,7 +23,7 @@ TARGETS = {
     'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc',
 }
 FULL_FEATURES = ('fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pptx-render-native',
-                 'fileforge-cli/runtime-notices')
+                 'fileforge-cli/word-render-native', 'fileforge-cli/runtime-notices')
 FLAVOR_FEATURES = {
     'default': (),
     'mcp': ('fileforge-cli/mcp',),

@@ -16,6 +16,14 @@ from gitlab_registry import archive_name
 from package_licenses import FULL_FEATURES, keyed, notice_path, sha
 
 
+def expected_features(version):
+    # Historical receipts predate the Word renderer. Keep their exact feature contract.
+    if version in ('0.0.3', '0.0.4'):
+        return ['fileforge-cli/native-webp', 'fileforge-cli/mcp', 'fileforge-cli/pptx-render-native',
+                'fileforge-cli/runtime-notices']
+    return list(FULL_FEATURES)
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -107,7 +115,7 @@ def verify(directory, commit, run):
                 and re.fullmatch('[0-9a-f]{64}', build['notices_sha256'])
                 and build['target'] == native['target'] == audit['target'] == target
                 and build['flavor'] == native['flavor'] == audit['flavor'] == 'full'
-                and build['cargo_features'] == audit['cargo_features'] == list(FULL_FEATURES),
+                and build['cargo_features'] == audit['cargo_features'] == expected_features(version),
                 f'{platform}: build identity')
         require(native['diagnostic_only'] is True and native['distribution_allowed'] is False
                 and native['unrecognized_dependency_count'] == native['rpath_count'] == 0

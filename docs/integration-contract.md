@@ -41,7 +41,10 @@
 | `libreoffice` | DOC / DOCX / PPT / PPTX / XLS / XLSX / ODT / ODS / ODP / RTF | PDF / PNG / JPG |
 | `poppler` | PDF | PNG / JPG |
 | `hayro`（构建 feature `pdf-render-native`） | PDF | PNG / JPG |
+| `wordcraft-native`（构建 feature `word-render-native`） | DOC / DOCX | PDF / PNG / JPG |
 | `deckcraft-native`（构建 feature `pptx-render-native`） | PPTX | PDF / PNG / JPG |
+
+原生 Office 的 `--trusted-input` 也须取得调用方授权。选择 `wordcraft-native` 前检查 `capabilities.rendering.native_office` 中该项可用、支持请求格式且 `external_processes=false`。不传外部 Office 或 Poppler 路径。整篇 PDF 输出一个 `document.pdf`，可用 `--expect-sha256` 绑定原件。
 
 `deckcraft-native` 成功回执与 `manifest.json` 顶层均含 `font_check`。`missing_families` 按导出页扫描顺序列出最多 16 个缺失字体族名，每个最多 100 个字符。非空时 `warnings` 含 `deckcraft_missing_font_family`。超出检查预算、无法解析幻灯片上下文或略过超长及含控制符的名称时 `truncated=true`。其他后端或旧版可省略该字段或返回 null。空列表仅表示在检查范围内未发现缺失字体族，不验证字形覆盖、实际替代字体或视觉保真。详见[检查范围](desktop-office-runtime.md)。
 
