@@ -327,24 +327,33 @@ def audit_runtime(binary, target, commit, reports, work):
 
 
 MSVC_STATIC_CRT = {'libcmt', 'libvcruntime', 'libucrt'}
-MSVC_LINK_MAP_LIMIT = 128 * 1024 * 1024
+MSVC_LINK_MAP_LIMIT = 256 * 1024 * 1024
+MSVC_MAP_LINE_LIMIT = 1024 * 1024
 MSVC_MAP_OBJECT = re.compile(rb'(?i)\b(libcmt|libvcruntime|libucrt):[^\r\n ]+')
 
 
 def msvc_link_report(link_map, repro, target, library_dirs):
     if not link_map.is_file():
         raise ValueError('Missing MSVC link map')
-    map_size = link_map.stat().st_size
-    if not 0 < map_size <= MSVC_LINK_MAP_LIMIT:
-        raise ValueError(f'Invalid MSVC link map size: {map_size} bytes (limit {MSVC_LINK_MAP_LIMIT})')
     map_digest = hashlib.sha256()
     linked_archives = set()
     with link_map.open('rb') as source:
-        for line in source:
+        map_size = os.fstat(source.fileno()).st_size
+        if not 0 < map_size <= MSVC_LINK_MAP_LIMIT:
+            raise ValueError(f'Invalid MSVC link map size: {map_size} bytes (limit {MSVC_LINK_MAP_LIMIT})')
+        seen = 0
+        while line := source.readline(MSVC_MAP_LINE_LIMIT + 1):
+            if len(line) > MSVC_MAP_LINE_LIMIT:
+                raise ValueError('MSVC link map line exceeds the diagnostic input limit')
+            seen += len(line)
+            if seen > map_size:
+                raise ValueError('MSVC link map size changed while reading')
             map_digest.update(line)
-            if linked_archives != MSVC_STATIC_CRT:
+            if linked_archives != MSVC_STATIC_CRT and b'lib' in line.lower():
                 linked_archives.update(match[1].decode('ascii').lower()
                                        for match in MSVC_MAP_OBJECT.finditer(line))
+        if seen != map_size or os.fstat(source.fileno()).st_size != map_size:
+            raise ValueError('MSVC link map size changed while reading')
     if linked_archives != MSVC_STATIC_CRT:
         raise ValueError('Missing MSVC link-map evidence for the static CRT')
     architecture = 'arm64' if target == 'aarch64-pc-windows-msvc' else 'x64'

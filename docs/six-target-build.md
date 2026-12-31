@@ -8,6 +8,8 @@
 
 ## 二、平台基线与静态审计
 
+Windows 宿主启用 Word 后，x64 原生作业生成过 135,216,748 字节的链接映射。映射属于运行器上的诊断输入，按行读取，总量上限 256 MiB，每行最多 1 MiB，读取大小需与打开时一致。对全部字节计算 SHA-256，并继续匹配三个静态 CRT 归档、目标架构、安装版本和摘要。不得将映射原文或本机库路径放入包或诊断报告。此限额不改变可执行文件和用户文档的大小限制。
+
 Word 原生渲染通过系统字体目录使用 CoreText。两种 macOS 架构只识别系统安装名 `/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText`。同名相对路径、其它版本、第三方目录、额外的运行时搜索路径仍不通过。Mach-O 校验失败只报告部署版本、未知依赖数量和搜索路径数量，不打印未识别的本机路径。部署目标保持 12.0，仍须在对应架构实跑单页 DOCX 转 PDF 并回读页树。
 
 基线对齐 [MiWork e855b62 平台兼容性契约](https://github.com/xjfyt/MiWork/blob/e855b62b3c05205cb4d4fa1e3990c97298e2d9ad/docs/04-modules/24-multi-frontend-core/11-platform-compatibility.md)：Windows 10、macOS 12.0、GNU Linux glibc ≤ 2.28。Windows 使用 `+crt-static` 并检查 PE 架构、CUI、ASLR/NX；按 MiWork 的窄检查拒绝 VCRUNTIME/MSVCP/CONCRT 动态依赖及直接导入 `SetProcessDpiAwarenessContext`，不禁止 Windows 10 自带的 UCRT DLL，也不声称完整检查所有 API、延迟导入或动态加载行为。macOS 设置并检查最终 Mach-O 的最低版本为 12.0。Linux 使用对应架构的 manylinux_2_28 容器构建和执行测试；容器 `/tmp` 单独挂载最大 2 GiB 的 tmpfs（权限 1777），并设置 `TMPDIR=/tmp` 与 `FILEFORGE_REQUIRE_ATOMIC_OUTPUT=1`，确保原子输出测试使用受支持的文件系统，不能以 overlayfs 不支持为由静默跳过。tmpfs 允许 rustup 引导程序执行，工具链及构建产物保留在该挂载之外；记录实际测试文件系统信息。这些测试不证明持久存储或断电行为。工作流审计最终 ELF 架构、GLIBC 符号版本、动态依赖及解释器路径；不是 musl 静态包。

@@ -689,10 +689,10 @@ class PipelineTests(unittest.TestCase):
             link_map = root / 'fixture.map'
             with link_map.open('wb') as output:
                 unrelated_symbols = b' 0001:00012345 example_symbol 0000000140013345 rust.obj\r\n' * 16384
-                for _ in range(80):
+                for _ in range(150):
                     output.write(unrelated_symbols)
                 output.write(b' LIBCMT:startup.obj\r\n libvcruntime:eh.obj\r\n libucrt:stdio.obj\r\n')
-            self.assertGreater(link_map.stat().st_size, 64 * 1024 * 1024)
+            self.assertGreater(link_map.stat().st_size, 135216748)
             libraries = [msvc, sdk]
             report = build.msvc_link_report(link_map, repro, target, libraries)
             with link_map.open('rb') as source:
@@ -704,12 +704,21 @@ class PipelineTests(unittest.TestCase):
             self.assertNotIn('Windows Kits', str(report))
             with self.assertRaisesRegex(ValueError, 'Expected one installed x64 MSVC archive'):
                 build.msvc_link_report(link_map, repro, 'x86_64-pc-windows-msvc', libraries)
-            with patch.object(build, 'MSVC_LINK_MAP_LIMIT', 64 * 1024 * 1024):
+            with patch.object(build, 'MSVC_LINK_MAP_LIMIT', 128 * 1024 * 1024):
                 with self.assertRaisesRegex(ValueError, 'Invalid MSVC link map size'):
                     build.msvc_link_report(link_map, repro, target, libraries)
             (repro / 'libucrt.lib').write_bytes(b'different archive')
             with self.assertRaisesRegex(ValueError, 'matching linked bytes for libucrt'):
                 build.msvc_link_report(link_map, repro, target, libraries)
+            # Reject an oversized final line even after all expected objects.
+            link_map.write_bytes(b' LIBCMT:s.obj libvcruntime:e.obj libucrt:f.obj\n' + b'x' * (1024 * 1024 + 1))
+            with self.assertRaisesRegex(ValueError, 'MSVC link map line'):
+                build.msvc_link_report(link_map, repro, target, libraries)
+            link_map.write_bytes(b' LIBCMT:s.obj libvcruntime:e.obj libucrt:f.obj\n')
+            for delta in (-1, 1):
+                with patch.object(build.os, 'fstat', return_value=Mock(st_size=link_map.stat().st_size + delta)):
+                    with self.assertRaisesRegex(ValueError, 'MSVC link map size changed'):
+                        build.msvc_link_report(link_map, repro, target, libraries)
             link_map.write_bytes(b' libcmt:startup.obj\n')
             with self.assertRaisesRegex(ValueError, 'Missing MSVC link-map evidence'):
                 build.msvc_link_report(link_map, repro, target, libraries)
