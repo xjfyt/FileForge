@@ -116,6 +116,23 @@ class RuntimeAuditTests(unittest.TestCase):
                     if name != system:
                         self.assertNotIn(name, json.dumps(report))
 
+    def test_macos_framework_version_is_specific_to_each_system_install_name(self):
+        for arch, machine in [('aarch64', 0x0100000c), ('x86_64', 0x01000007)]:
+            for framework, version in [('Foundation', 'C'), ('AppKit', 'C'), ('CoreFoundation', 'A')]:
+                base = f'/System/Library/Frameworks/{framework}.framework/Versions'
+                system = f'{base}/{version}/{framework}'
+                wrong = 'A' if version == 'C' else 'C'
+                for name in (system, f'{base}/{wrong}/{framework}',
+                             f'{base}/Current/{framework}', f'@rpath/{framework}.framework/{framework}',
+                             system.replace('/System/Library/', '/Library/')):
+                    with self.subTest(arch=arch, name=name):
+                        report = self.collect(arch + '-apple-darwin', macho(machine, name))
+                        self.assertEqual(report['direct_dependencies'], [system] if name == system else [])
+                        self.assertEqual(report['unrecognized_dependency_count'], int(name != system))
+                        self.assertFalse(report['distribution_allowed'])
+                        if name != system:
+                            self.assertNotIn(name, json.dumps(report))
+
     def test_unknown_private_dependency_is_counted_not_exported(self):
         r=self.collect(data=pe(name='C:/Users/private/secret.dll'))
         self.assertEqual(r['direct_dependencies'],[])

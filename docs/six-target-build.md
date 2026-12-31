@@ -8,6 +8,8 @@
 
 ## 二、平台基线与静态审计
 
+按各框架的实际系统安装名核对 Mach-O 直接依赖。Word 字体目录还会经 `fontique` 引入 Foundation。Foundation 与 AppKit 均为 `Versions/C`，CoreFoundation、CoreText、Security、SystemConfiguration 为 `Versions/A`，不可统一拼成 A 或接受任意版本。仅允许对应名称和版本完整匹配的系统路径，未知依赖仍阻断构建。参见 [Apple 开发者论坛的 otool 输出](https://developer.apple.com/forums/thread/835400)。两种架构均需用实际宿主验证。
+
 Windows 宿主启用 Word 后，x64 原生作业生成过 135,216,748 字节的链接映射。映射属于运行器上的诊断输入，按行读取，总量上限 256 MiB，每行最多 1 MiB，读取大小需与打开时一致。对全部字节计算 SHA-256，并继续匹配三个静态 CRT 归档、目标架构、安装版本和摘要。不得将映射原文或本机库路径放入包或诊断报告。此限额不改变可执行文件和用户文档的大小限制。
 
 Word 原生渲染通过系统字体目录使用 CoreText。两种 macOS 架构只识别系统安装名 `/System/Library/Frameworks/CoreText.framework/Versions/A/CoreText`。同名相对路径、其它版本、第三方目录、额外的运行时搜索路径仍不通过。Mach-O 校验失败只报告部署版本、未知依赖数量和搜索路径数量，不打印未识别的本机路径。部署目标保持 12.0，仍须在对应架构实跑单页 DOCX 转 PDF 并回读页树。

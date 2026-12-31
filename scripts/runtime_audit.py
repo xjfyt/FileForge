@@ -30,8 +30,10 @@ WINDOWS_LIBS.add('api-ms-win-core-synch-l1-2-0.dll')
 WINDOWS_LATE_IMPORTS = {'SetProcessDpiAwarenessContext', 'DeriveCapabilitySidsFromName'}
 MAC_LIBS = {'/usr/lib/libSystem.B.dylib', '/usr/lib/libiconv.2.dylib', '/usr/lib/libc++.1.dylib',
     '/usr/lib/libobjc.A.dylib', '/usr/lib/libresolv.9.dylib'}
-MAC_LIBS |= {'/System/Library/Frameworks/' + x + '.framework/Versions/A/' + x
-            for x in ('CoreFoundation', 'Security', 'SystemConfiguration', 'Foundation', 'AppKit', 'CoreText')}
+MAC_LIBS |= {f'/System/Library/Frameworks/{name}.framework/Versions/{version}/{name}'
+             for name, version in (('CoreFoundation', 'A'), ('Security', 'A'),
+                                   ('SystemConfiguration', 'A'), ('CoreText', 'A'),
+                                   ('Foundation', 'C'), ('AppKit', 'C'))}
 KNOWN_LIBS = {'elf': LINUX_LIBS, 'pe': WINDOWS_LIBS, 'macho': MAC_LIBS}
 MAX_BINARY = 128 * 1024 * 1024
 MAX_REPORT = 32 * 1024
